@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
+  computePanelCanvasGeometry,
   FIELD_JOINT_GROUP_COLORS,
   FieldExcavationRound,
   FieldPanelId,
+  FieldPoint2D,
   FieldTunnelLocationItem,
 } from '../engine/fieldMappingEngine';
 import {
@@ -11,6 +13,11 @@ import {
   PhotogrammetryAnalysisResult,
   applyGeologicalFilterToCanvas,
 } from '../engine/aiTunnelReconstructionEngine';
+import {
+  attachWebGLContextLossHandlers,
+  detectSoftwareGl,
+  disposeThreeScene,
+} from '../engine/threeTunnelPbrKit';
 
 export interface Synced3DCameraState {
   theta: number;
@@ -271,6 +278,7 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
 
   const updateCameraPositionRef = useRef<(() => void) | null>(null);
   const externalHoverReticleRef = useRef<THREE.Group | null>(null);
+  const requestRenderRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     controlsRef.current.cameraView = cameraView;
@@ -293,6 +301,7 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
     if (updateCameraPositionRef.current) {
       updateCameraPositionRef.current();
     }
+    requestRenderRef.current?.();
   }, [sharedCameraState, instanceId]);
 
   // Respond to external syncedHoverCoord changes
@@ -301,10 +310,12 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
     const reticle = externalHoverReticleRef.current;
     if (!syncedHoverCoord) {
       reticle.visible = false;
+      requestRenderRef.current?.();
       return;
     }
     reticle.visible = true;
     reticle.position.set(syncedHoverCoord.x, syncedHoverCoord.y, syncedHoverCoord.z);
+    requestRenderRef.current?.();
   }, [syncedHoverCoord]);
 
   useEffect(() => {
@@ -319,15 +330,16 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
     scene.background = new THREE.Color(isLightMode ? 0xdfe6ee : 0x070b12);
 
     const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 1000);
+    const isSoftwareGl = detectSoftwareGl();
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !isSoftwareGl,
       alpha: true,
       powerPreference: 'high-performance',
     });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     container.innerHTML = '';
@@ -838,33 +850,78 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
     tunnelGroup.add(peekingGroup);
 
     if (round.jointTraces && round.jointTraces.length > 0) {
+      const sharedDotGeom = new THREE.SphereGeometry(0.045, 8, 8);
+      const sharedDotMaterials = new Map<string, THREE.MeshBasicMaterial>();
+      const getDotMaterial = (hexColor: string) => {
+        let mat = sharedDotMaterials.get(hexColor);
+        if (!mat) {
+          mat = new THREE.MeshBasicMaterial({ color: hexColor });
+          sharedDotMaterials.set(hexColor, mat);
+        }
+        return mat;
+      };
+
+      const projectPanelPtTo3D = (
+        panel: FieldPanelId,
+        pt: FieldPoint2D,
+        geom: ReturnType<typeof computePanelCanvasGeometry>
+      ): THREE.Vector3 => {
+        const u = Math.max(0, Math.min(1, (pt.x - geom.boxX) / Math.max(1, geom.boxW)));
+        const v = Math.max(0, Math.min(1, (pt.y - geom.boxY) / Math.max(1, geom.boxH)));
+
+        if (panel === 'face') {
+          const x3d = (u - 0.5) * tunnelW;
+          const y3d = (1 - v) * tunnelH;
+          return new THREE.Vector3(x3d, y3d, 0.06);
+        }
+        if (panel === 'left_wall') {
+          // Canonical left_wall: u = 0 is 0m (-pullDepth), u = 1 is Face (0); v = 0 is SPL, v = 1 is invert
+          const z3d = -(1 - u) * pullDepth;
+          const y3d = (1 - v) * splH;
+          return new THREE.Vector3(-halfW + 0.04, y3d, z3d);
+        }
+        if (panel === 'right_wall') {
+          // Canonical right_wall: u = 0 is Face (0), u = 1 is 0m (-pullDepth); v = 0 is SPL, v = 1 is invert
+          const z3d = -u * pullDepth;
+          const y3d = (1 - v) * splH;
+          return new THREE.Vector3(halfW - 0.04, y3d, z3d);
+        }
+        // Crown arch: u = 0 (Left SPL) .. 1 (Right SPL), v = 0 (Face, z=0) .. 1 (0m, z=-pullDepth)
+        const z3d = -v * pullDepth;
+        const angle = (1 - u) * Math.PI;
+        const x3d = (halfW - 0.04) * Math.cos(angle);
+        const y3d = splH + (archH - 0.04) * Math.sin(angle);
+        return new THREE.Vector3(x3d, y3d, z3d);
+      };
+
       round.jointTraces.forEach((trace) => {
         if (!trace.points || trace.points.length < 2) return;
         const color = FIELD_JOINT_GROUP_COLORS[trace.setId]?.stroke || '#f59e0b';
-        const pts3D: THREE.Vector3[] = [];
+        const geom = computePanelCanvasGeometry(trace.panel, location, round);
 
-        trace.points.forEach((pt) => {
-          if (trace.panel === 'face') {
-            const x3d = ((pt.x - 500) / 1000) * tunnelW;
-            const y3d = ((1000 - pt.y) / 1000) * tunnelH;
-            pts3D.push(new THREE.Vector3(x3d, y3d, 0.06));
-          } else if (trace.panel === 'left_wall') {
-            const z3d = -((1000 - pt.x) / 1000) * pullDepth;
-            const y3d = (pt.y / 1000) * splH;
-            pts3D.push(new THREE.Vector3(-halfW + 0.04, y3d, z3d));
-          } else if (trace.panel === 'right_wall') {
-            const z3d = -((1000 - pt.x) / 1000) * pullDepth;
-            const y3d = (pt.y / 1000) * splH;
-            pts3D.push(new THREE.Vector3(halfW - 0.04, y3d, z3d));
-          } else if (trace.panel === 'crown') {
-            const z3d = -((1000 - pt.x) / 1000) * pullDepth;
-            const u = pt.y / 1000;
-            const angle = (1 - u) * Math.PI;
-            const x3d = (halfW - 0.04) * Math.cos(angle);
-            const y3d = splH + (archH - 0.04) * Math.sin(angle);
-            pts3D.push(new THREE.Vector3(x3d, y3d, z3d));
+        // Subdivide in 2D panel space so traces hug curved crown arch and walls smoothly
+        const sourcePts =
+          trace.lineMode === 'linear' && trace.points.length >= 2
+            ? [trace.points[0], trace.points[trace.points.length - 1]]
+            : trace.points;
+        const densePanelPts: FieldPoint2D[] = [sourcePts[0]];
+        const stepPx = trace.panel === 'crown' ? 14 : 24;
+        for (let i = 1; i < sourcePts.length; i++) {
+          const a = sourcePts[i - 1];
+          const b = sourcePts[i];
+          const dist = Math.hypot(b.x - a.x, b.y - a.y);
+          const minDivs = trace.panel === 'crown' && sourcePts.length === 2 ? 28 : 1;
+          const divs = Math.max(minDivs, Math.ceil(dist / stepPx));
+          for (let k = 1; k <= divs; k++) {
+            const t = k / divs;
+            densePanelPts.push({
+              x: a.x + (b.x - a.x) * t,
+              y: a.y + (b.y - a.y) * t,
+            });
           }
-        });
+        }
+
+        const pts3D = densePanelPts.map((pt) => projectPanelPtTo3D(trace.panel, pt, geom));
 
         if (pts3D.length >= 2) {
           const traceGeom = new THREE.BufferGeometry().setFromPoints(pts3D);
@@ -872,14 +929,14 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
           const traceLine = new THREE.Line(traceGeom, traceMat);
           peekingGroup.add(traceLine);
 
-          // Joint vertex spheres
-          const dotGeom = new THREE.SphereGeometry(0.045, 8, 8);
-          const dotMat = new THREE.MeshBasicMaterial({ color });
-          pts3D.forEach((p) => {
-            const dot = new THREE.Mesh(dotGeom, dotMat);
-            dot.position.copy(p);
-            peekingGroup.add(dot);
-          });
+          const dotMat = getDotMaterial(color);
+          const startDot = new THREE.Mesh(sharedDotGeom, dotMat);
+          startDot.position.copy(pts3D[0]);
+          peekingGroup.add(startDot);
+
+          const endDot = new THREE.Mesh(sharedDotGeom, dotMat);
+          endDot.position.copy(pts3D[pts3D.length - 1]);
+          peekingGroup.add(endDot);
         }
       });
     }
@@ -1008,6 +1065,10 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
           panel: hitPanel,
           sourceId: instanceId,
         });
+        requestRender();
+      } else if (hoverReticle.visible) {
+        hoverReticle.visible = false;
+        requestRender();
       }
 
       const c = controlsRef.current;
@@ -1034,6 +1095,7 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
 
       updateCameraPosition();
       broadcastCameraChange();
+      requestRender();
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -1049,6 +1111,7 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
     const onPointerLeave = () => {
       hoverReticle.visible = false;
       onHoverCoordChange?.(null);
+      requestRender();
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -1057,6 +1120,7 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
       controlsRef.current.radius = Math.max(0.2, Math.min(500, controlsRef.current.radius * zoomFactor));
       updateCameraPosition();
       broadcastCameraChange();
+      requestRender();
     };
 
     container.addEventListener('pointerdown', onPointerDown);
@@ -1069,10 +1133,14 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
     container.addEventListener('contextmenu', onContextMenu);
 
-    // 13. Animation Loop
+    // 13. On-Demand / Rotation-Gated Render Loop
     let animId = 0;
-    const animate = () => {
-      animId = requestAnimationFrame(animate);
+    let disposed = false;
+    let contextLost = false;
+
+    const renderFrame = () => {
+      animId = 0;
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
 
       if (isRotating && !controlsRef.current.isDragging && !controlsRef.current.isPanning) {
         controlsRef.current.theta += 0.002;
@@ -1081,22 +1149,64 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
       }
 
       renderer.render(scene, camera);
+
+      if (isRotating) {
+        animId = requestAnimationFrame(renderFrame);
+      }
     };
-    animate();
+
+    function requestRender() {
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
+      if (!animId) {
+        animId = requestAnimationFrame(renderFrame);
+      }
+    }
+
+    requestRenderRef.current = requestRender;
+
+    const detachContextListeners = attachWebGLContextLossHandlers(renderer, {
+      onLost: () => {
+        contextLost = true;
+        if (animId) {
+          cancelAnimationFrame(animId);
+          animId = 0;
+        }
+      },
+      onRestored: () => {
+        contextLost = false;
+        requestRender();
+      },
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestRender();
+      } else if (animId) {
+        cancelAnimationFrame(animId);
+        animId = 0;
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    requestRender();
 
     // 14. Resize Handler
     const handleResize = () => {
-      if (!container) return;
+      if (!container || disposed) return;
       const w = container.clientWidth || 600;
       const h = container.clientHeight || 500;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      requestRender();
     };
     window.addEventListener('resize', handleResize);
 
     return () => {
-      cancelAnimationFrame(animId);
+      disposed = true;
+      requestRenderRef.current = null;
+      if (animId) cancelAnimationFrame(animId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      detachContextListeners();
       window.removeEventListener('resize', handleResize);
       container.removeEventListener('pointerdown', onPointerDown);
       container.removeEventListener('pointermove', onPointerMove);
@@ -1107,6 +1217,7 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
       container.removeEventListener('contextmenu', onContextMenu);
 
       // Clean disposal
+      disposeThreeScene(scene);
       faceGeom.dispose();
       faceMaterial.dispose();
       leftWallGeom.dispose();
@@ -1126,6 +1237,9 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
       ringMat.dispose();
       crossLineGeom.dispose();
       crossLineMat.dispose();
+      if (container.contains(renderer.domElement)) {
+        container.removeChild(renderer.domElement);
+      }
       renderer.dispose();
     };
   }, [
@@ -1156,7 +1270,7 @@ export const Tunnel3DPhotoCanvas: React.FC<Tunnel3DPhotoCanvasProps> = ({
       <div ref={mountRef} className="flex-1 w-full h-full touch-none cursor-grab active:cursor-grabbing" />
 
       {/* Floating 3D Navigation & Spec Controls */}
-      <div className="absolute top-2 left-2 z-10 flex flex-wrap items-center gap-1.5 p-1 rounded-lg bg-slate-900/85 backdrop-blur-sm border border-slate-700/80 text-[10px] text-white shadow-md">
+      <div className="absolute top-2 left-2 z-10 flex flex-wrap items-center gap-1.5 p-1 rounded-lg bg-slate-900/95 border border-slate-700/80 text-[10px] text-white shadow-md">
         <span className="font-bold text-cyan-400 font-mono px-1">3D Tunnel Mesh</span>
         <div className="inline-flex items-center rounded bg-slate-950 p-0.5 border border-slate-800 gap-0.5">
           <button

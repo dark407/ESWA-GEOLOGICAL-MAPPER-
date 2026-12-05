@@ -6,6 +6,11 @@ import {
   generateExactTunnelProfilePoints,
   getCrownArchYAtX,
 } from '../engine/advancedModelingAndAlignmentEngine';
+import {
+  attachWebGLContextLossHandlers,
+  detectSoftwareGl,
+  disposeThreeScene,
+} from '../engine/threeTunnelPbrKit';
 
 export interface KinematicWedge3DViewportProps {
   geometry?: TunnelGeometry;
@@ -96,9 +101,13 @@ export const KinematicWedge3DViewport: React.FC<KinematicWedge3DViewportProps> =
     const maxDim = Math.max(spanW, heightH, pullLengthM * 2);
     camera.position.set(maxDim * 1.25, heightH * 1.15, maxDim * 1.35);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    const isSoftwareGl = detectSoftwareGl();
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
@@ -320,20 +329,59 @@ export const KinematicWedge3DViewport: React.FC<KinematicWedge3DViewportProps> =
     }
     scene.add(boltGroup);
 
-    let reqId: number;
-    const animate = () => {
-      reqId = requestAnimationFrame(animate);
-      controls.update();
+    let reqId = 0;
+    let disposed = false;
+    let contextLost = false;
+
+    const renderFrame = () => {
+      reqId = 0;
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
+      const changed = controls.update();
       renderer.render(scene, camera);
+      if (changed) {
+        reqId = requestAnimationFrame(renderFrame);
+      }
     };
-    animate();
+
+    const requestRender = () => {
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
+      if (!reqId) {
+        reqId = requestAnimationFrame(renderFrame);
+      }
+    };
+
+    controls.addEventListener('change', requestRender);
+    controls.addEventListener('start', requestRender);
+
+    const detachContextListeners = attachWebGLContextLossHandlers(renderer, {
+      onLost: () => {
+        contextLost = true;
+        if (reqId) {
+          cancelAnimationFrame(reqId);
+          reqId = 0;
+        }
+      },
+      onRestored: () => {
+        contextLost = false;
+        requestRender();
+      },
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestRender();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    requestRender();
 
     const handleResize = () => {
-      if (!container) return;
+      if (!container || disposed) return;
       const d = getDims();
       camera.aspect = d.width / d.height;
       camera.updateProjectionMatrix();
       renderer.setSize(d.width, d.height);
+      requestRender();
     };
 
     const resizeObserver = new ResizeObserver(() => handleResize());
@@ -341,9 +389,16 @@ export const KinematicWedge3DViewport: React.FC<KinematicWedge3DViewportProps> =
     window.addEventListener('resize', handleResize);
 
     return () => {
-      cancelAnimationFrame(reqId);
+      disposed = true;
+      if (reqId) cancelAnimationFrame(reqId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      controls.removeEventListener('change', requestRender);
+      controls.removeEventListener('start', requestRender);
+      detachContextListeners();
       resizeObserver.disconnect();
       window.removeEventListener('resize', handleResize);
+      controls.dispose();
+      disposeThreeScene(scene);
       renderer.dispose();
     };
   }, [
@@ -371,7 +426,7 @@ export const KinematicWedge3DViewport: React.FC<KinematicWedge3DViewportProps> =
       <div ref={mountRef} className="w-full h-full min-h-[340px]" />
 
       {/* Top-Left CAD Telemetry Badge */}
-      <div className="absolute top-2.5 left-2.5 bg-white/95 backdrop-blur-xs border border-slate-300 shadow-xs rounded-lg px-2.5 py-1.5 text-[10px] font-mono text-slate-800 pointer-events-none space-y-0.5">
+      <div className="absolute top-2.5 left-2.5 bg-white/95 border border-slate-300 shadow-xs rounded-lg px-2.5 py-1.5 text-[10px] font-mono text-slate-800 pointer-events-none space-y-0.5">
         <div className="text-slate-900 font-bold flex items-center gap-1.5">
           <span
             className={`w-2 h-2 rounded-full inline-block ${

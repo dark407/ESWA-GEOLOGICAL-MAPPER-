@@ -16,6 +16,11 @@ import {
   generateExactTunnelProfilePoints,
 } from '../engine/advancedModelingAndAlignmentEngine';
 import { TunnelGeometry } from '../types/tunnel';
+import {
+  attachWebGLContextLossHandlers,
+  detectSoftwareGl,
+  disposeThreeScene,
+} from '../engine/threeTunnelPbrKit';
 
 export interface RibbonTriangle3D {
   v1: { x: number; y: number; z: number };
@@ -320,9 +325,13 @@ export const SequentialFace3DReconstructionView: React.FC<SequentialFace3DRecons
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 1000);
     camera.position.set(tunnelWidth * 1.85, tunnelHeight * 1.35, spanDrive * 1.05);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    const isSoftwareGl = detectSoftwareGl();
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
@@ -497,20 +506,59 @@ export const SequentialFace3DReconstructionView: React.FC<SequentialFace3DRecons
       );
     }
 
-    let reqId: number;
-    const animate = () => {
-      reqId = requestAnimationFrame(animate);
-      controls.update();
+    let reqId = 0;
+    let disposed = false;
+    let contextLost = false;
+
+    const renderFrame = () => {
+      reqId = 0;
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
+      const changed = controls.update();
       renderer.render(scene, camera);
+      if (changed) {
+        reqId = requestAnimationFrame(renderFrame);
+      }
     };
-    animate();
+
+    const requestRender = () => {
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
+      if (!reqId) {
+        reqId = requestAnimationFrame(renderFrame);
+      }
+    };
+
+    controls.addEventListener('change', requestRender);
+    controls.addEventListener('start', requestRender);
+
+    const detachContextListeners = attachWebGLContextLossHandlers(renderer, {
+      onLost: () => {
+        contextLost = true;
+        if (reqId) {
+          cancelAnimationFrame(reqId);
+          reqId = 0;
+        }
+      },
+      onRestored: () => {
+        contextLost = false;
+        requestRender();
+      },
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestRender();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    requestRender();
 
     const handleResize = () => {
-      if (!container) return;
+      if (!container || disposed) return;
       const d = getDims();
       camera.aspect = d.width / d.height;
       camera.updateProjectionMatrix();
       renderer.setSize(d.width, d.height);
+      requestRender();
     };
 
     const resizeObserver = new ResizeObserver(() => handleResize());
@@ -518,9 +566,16 @@ export const SequentialFace3DReconstructionView: React.FC<SequentialFace3DRecons
     window.addEventListener('resize', handleResize);
 
     return () => {
-      cancelAnimationFrame(reqId);
+      disposed = true;
+      if (reqId) cancelAnimationFrame(reqId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      controls.removeEventListener('change', requestRender);
+      controls.removeEventListener('start', requestRender);
+      detachContextListeners();
       resizeObserver.disconnect();
       window.removeEventListener('resize', handleResize);
+      controls.dispose();
+      disposeThreeScene(scene);
       renderer.dispose();
     };
   }, [
@@ -579,7 +634,7 @@ export const SequentialFace3DReconstructionView: React.FC<SequentialFace3DRecons
           <div ref={mountRef} className="w-full h-full flex-1 min-h-[380px]" />
 
           {/* Top-Left CAD Legend Overlay */}
-          <div className="absolute top-3 left-3 bg-white/95 backdrop-blur-xs border border-slate-300 shadow-xs rounded-lg p-2.5 text-[11px] font-mono space-y-1 pointer-events-none text-slate-800">
+          <div className="absolute top-3 left-3 bg-white/95 border border-slate-300 shadow-xs rounded-lg p-2.5 text-[11px] font-mono space-y-1 pointer-events-none text-slate-800">
             <div className="text-slate-900 font-bold flex items-center gap-1.5">
               <Compass className="w-3.5 h-3.5 text-sky-600" /> 3D SEQUENTIAL FACE CAD RECONSTRUCTION
             </div>

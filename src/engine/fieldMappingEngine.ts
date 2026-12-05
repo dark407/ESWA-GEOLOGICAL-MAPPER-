@@ -163,6 +163,8 @@ export interface FieldLithologyStroke {
   lineMode?: 'smooth' | 'linear';
   foliationDipDirection?: number;
   foliationDipAmount?: number;
+  /** True only after the user sets Dip Direction / Dip Amount on Compass & Inclinometer (undefined treated as measured for legacy data) */
+  orientationMeasured?: boolean;
   /** Whether the stroke forms a closed contour whose enclosed interior is filled with rock pattern/tint */
   isClosed?: boolean;
   /** Enclosed polygon points for closed contour lithology fill */
@@ -225,6 +227,8 @@ export interface FieldJointTrace {
   /** Starts as 'unassigned' (pure black, labeled 'J'); changes color & label when grouped into J1..J5, J-Bedding, J-Random */
   setId: FieldJointGroupingId;
   editedByCompass?: boolean;
+  /** True only after user sets Dip Direction / Dip Amount on Compass & Inclinometer or 3D Inspector */
+  orientationMeasured?: boolean;
   traceLengthM?: number;
   /** Physical metric coordinates in tunnel coordinates:
    *  - left_wall: { x: pullM [0..pull], y: heightAboveFloorM [0..wallHeight] }
@@ -235,6 +239,12 @@ export interface FieldJointTrace {
   metricPoints?: { x: number; y: number }[];
   /** Comprehensive 3D orientation, plane equation, surface intersections, and persistence inspection */
   inspection3D?: Joint3DInspectionData;
+  /** Metadata for cuts reflected onto neighboring tunnel portions via 3D Inspector OK */
+  isProjectedCut?: boolean;
+  projectedFromId?: string;
+  projectedSourceType?: 'joint' | 'dip_surface';
+  projectedPlaneMode?: 'TRACED_LENGTH' | 'CLIPPED' | 'EXTENDED';
+  enabledCutPanels?: Partial<Record<FieldPanelId, boolean>>;
 }
 
 export interface FieldDipPlaneSurface {
@@ -251,9 +261,20 @@ export interface FieldDipPlaneSurface {
   /** Collected directly via Field Inclinometer needle (0 - 90 deg) */
   dipAmount: number;
   strike: number;
+  /** On Crown or Faces/Walls, stores +90 (Inwards/Heading) or -90 (Outwards/Collar) dip sense */
+  crownDipSign?: '+90' | '-90';
+  dipSense?: 'inwards' | 'outwards';
   setId: FieldJointGroupingId;
+  /** True only after user sets Dip Direction / Dip Amount on Compass & Inclinometer or 3D Inspector */
+  orientationMeasured?: boolean;
   /** Comprehensive 3D orientation, plane equation, surface intersections, and persistence inspection */
   inspection3D?: Joint3DInspectionData;
+  /** Metadata for cuts reflected onto neighboring tunnel portions via 3D Inspector OK */
+  isProjectedCut?: boolean;
+  projectedFromId?: string;
+  projectedSourceType?: 'joint' | 'dip_surface';
+  projectedPlaneMode?: 'TRACED_LENGTH' | 'CLIPPED' | 'EXTENDED';
+  enabledCutPanels?: Partial<Record<FieldPanelId, boolean>>;
 }
 
 export interface FieldStructuralFeature {
@@ -264,6 +285,8 @@ export interface FieldStructuralFeature {
   points: FieldPoint2D[];
   dipDirection: number;
   dipAmount: number;
+  /** True only after user sets Dip Direction / Dip Amount on Compass & Inclinometer or 3D Inspector */
+  orientationMeasured?: boolean;
   thicknessCm?: number;
   /** Feature line or shear band thickness in px (2..44) */
   strokeWidthPx?: number;
@@ -1481,7 +1504,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'quartzite',
     defaultMode: 'region_fill',
     colorTint: '#fef9c3',
-    description: 'Metamorphic interlocking quartz grain stipple & cross-ticks',
+    description: 'IS 7422-4 interlocking quartz grain stipple & metamorphic cross-ticks',
   },
   {
     id: 'phyllite',
@@ -1490,7 +1513,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'phyllite',
     defaultMode: 'region_fill',
     colorTint: '#dcfce7',
-    description: 'Fine crenulated / wavy foliated cleavage lines',
+    description: 'IS 7422-4 fine crenulated / wavy phyllitic cleavage curves',
   },
   {
     id: 'schist',
@@ -1499,7 +1522,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'schist',
     defaultMode: 'region_fill',
     colorTint: '#d1fae5',
-    description: 'Continuous wavy schistosity lines with mica flakes',
+    description: 'IS 7422-4 continuous wavy schistosity lines & mica lenses',
   },
   {
     id: 'gneiss',
@@ -1508,7 +1531,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'gneiss',
     defaultMode: 'region_fill',
     colorTint: '#ede9fe',
-    description: 'Alternating gneissic bands & augen lenses',
+    description: 'IS 7422-4 alternating gneissic leucosome/melanosome bands & augen',
   },
   {
     id: 'granite',
@@ -1517,7 +1540,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'granite',
     defaultMode: 'region_fill',
     colorTint: '#ffe4e6',
-    description: 'Massive crystalline + / v isotropic pattern',
+    description: 'IS 7422-2 massive plutonic isotropic "+" and randomly oriented cross-ticks',
   },
   {
     id: 'basalt',
@@ -1526,7 +1549,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'basalt',
     defaultMode: 'region_fill',
     colorTint: '#cbd5e1',
-    description: 'Fine volcanic v-tick & vesicular pattern',
+    description: 'IS 7422-2 fine volcanic "v" / inverted-v tick & vesicular pattern',
   },
   {
     id: 'dolerite',
@@ -1535,7 +1558,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'dolerite',
     defaultMode: 'region_fill',
     colorTint: '#e0e7ff',
-    description: 'Interlocking ophitic lath triangles & diabase ticks',
+    description: 'IS 7422-2 hypabyssal interlocking ophitic lath triangles & bars',
   },
   {
     id: 'limestone',
@@ -1544,7 +1567,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'limestone',
     defaultMode: 'region_fill',
     colorTint: '#e0f2fe',
-    description: 'Standard bedded carbonate block masonry hatch',
+    description: 'IS 7422-3 standard bedded carbonate brickwork masonry courses',
   },
   {
     id: 'dolomite',
@@ -1553,7 +1576,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'dolomite',
     defaultMode: 'region_fill',
     colorTint: '#dbeafe',
-    description: 'Slanted dolomitic block masonry hatch',
+    description: 'IS 7422-3 bedded carbonate brickwork with slanted 65° dolomitic joints',
   },
   {
     id: 'sandstone',
@@ -1562,7 +1585,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'sandstone',
     defaultMode: 'region_fill',
     colorTint: '#ffedd5',
-    description: 'Bedded clastic stipple dots',
+    description: 'IS 7422-3 bedded clastic uniform staggered quartz sand stipple',
   },
   {
     id: 'shale',
@@ -1571,7 +1594,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'shale',
     defaultMode: 'region_fill',
     colorTint: '#e2e8f0',
-    description: 'Fine laminated horizontal fissile dashes',
+    description: 'IS 7422-3 closely spaced staggered horizontal fissile bedding dashes',
   },
   {
     id: 'siltstone',
@@ -1580,7 +1603,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'siltstone',
     defaultMode: 'region_fill',
     colorTint: '#fef3c7',
-    description: 'Alternating short dashes and fine silt dots',
+    description: 'IS 7422-3 alternating short argillaceous dashes and fine sand dots',
   },
   {
     id: 'conglomerate',
@@ -1589,7 +1612,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'conglomerate',
     defaultMode: 'region_fill',
     colorTint: '#fed7aa',
-    description: 'Rounded gravel & pebble clasts with matrix stipple',
+    description: 'IS 7422-3 rounded pebble/cobble clasts within sandy matrix stipple',
   },
   {
     id: 'slate',
@@ -1598,7 +1621,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'slate',
     defaultMode: 'region_fill',
     colorTint: '#f1f5f9',
-    description: 'Closely spaced straight parallel slaty cleavage with cross-slips',
+    description: 'IS 7422-4 continuous close parallel slaty cleavage lines with cross-slips',
   },
   {
     id: 'amphibolite',
@@ -1607,7 +1630,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'amphibolite',
     defaultMode: 'region_fill',
     colorTint: '#ccfbf1',
-    description: 'Hornblende diamond cleavage prisms & nematoblastic lineations',
+    description: 'IS 7422-4 hornblende 120°/60° diamond cleavage prisms & needles',
   },
   {
     id: 'marble',
@@ -1616,7 +1639,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'marble',
     defaultMode: 'region_fill',
     colorTint: '#fae8ff',
-    description: 'Granoblastic interlocking calcite blocks with twin diagonals',
+    description: 'IS 7422-4 interlocking granoblastic carbonate blocks with calcite twin diagonals',
   },
   {
     id: 'migmatite',
@@ -1625,7 +1648,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'migmatite',
     defaultMode: 'region_fill',
     colorTint: '#f3e8ff',
-    description: 'Ptygmatic folded leucosome veins & granitic "+" symbols',
+    description: 'IS 7422-4 ptygmatic folded leucosome S-waves & granitic "+" symbols',
   },
   {
     id: 'charnockite',
@@ -1634,7 +1657,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'charnockite',
     defaultMode: 'region_fill',
     colorTint: '#fce7f3',
-    description: 'Granulite-facies hypersthene-bearing crystalline symbol',
+    description: 'IS 7422-4 granulite-facies hypersthene crossed double-bar & "+" mosaic',
   },
   {
     id: 'gabbro',
@@ -1643,7 +1666,7 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'gabbro',
     defaultMode: 'region_fill',
     colorTint: '#ddd6fe',
-    description: 'Coarse plutonic mafic chevrons & pyroxene cleavage ticks',
+    description: 'IS 7422-2 coarse mafic plutonic heavy "+" and crossed "×" pyroxene laths',
   },
   {
     id: 'serpentinite',
@@ -1652,12 +1675,12 @@ export const FIELD_LITHOLOGY_CATALOG: {
     patternId: 'serpentinite',
     defaultMode: 'region_fill',
     colorTint: '#ecfccb',
-    description: 'Mesh-textured anastomosing serpentine loops',
+    description: 'IS 7422-4 anastomosing mesh-textured serpentine sinusoidal vein loops',
   },
 ];
 
 /**
- * Tool 2: Vein / Band & Foliation Plane Catalog
+ * Tool 2: Vein / Band & Foliation Plane Catalog (IS 7422 Part 4 & Part 5)
  */
 export const FIELD_VEIN_AND_FOLIATION_CATALOG: {
   id: string;
@@ -1675,7 +1698,7 @@ export const FIELD_VEIN_AND_FOLIATION_CATALOG: {
     patternId: 'band_foliation_s1',
     mode: 'vein_band',
     colorTint: '#dcfce7',
-    description: 'Foliation / schistosity band with sigmoidal cleavage symbol & dip direction',
+    description: 'IS 7422-5 foliation / schistosity band with sigmoidal cleavage symbol',
   },
   {
     id: 'bedding_s0',
@@ -1684,7 +1707,7 @@ export const FIELD_VEIN_AND_FOLIATION_CATALOG: {
     patternId: 'band_bedding_s0',
     mode: 'vein_band',
     colorTint: '#fef9c3',
-    description: 'Primary sedimentary bedding band with parallel stratification & dip direction',
+    description: 'IS 7422-3/5 primary sedimentary bedding band with parallel stratification',
   },
   {
     id: 'quartz_vein',
@@ -1693,7 +1716,7 @@ export const FIELD_VEIN_AND_FOLIATION_CATALOG: {
     patternId: 'quartz_vein',
     mode: 'vein_band',
     colorTint: '#ffffff',
-    description: 'Cross-cutting mineral vein band with crystalline cross-ticks & dip direction',
+    description: 'IS 7422-5 cross-cutting mineral vein band with crystalline cross-ticks',
   },
   {
     id: 'shale_vein',
@@ -1702,7 +1725,7 @@ export const FIELD_VEIN_AND_FOLIATION_CATALOG: {
     patternId: 'shale_vein',
     mode: 'vein_band',
     colorTint: '#94a3b8',
-    description: 'Thin laminated argillaceous shale band with fissile dashes & dip direction',
+    description: 'IS 7422-3 thin laminated argillaceous shale band with fissile dashes',
   },
   {
     id: 'pegmatite_vein',
@@ -1711,7 +1734,7 @@ export const FIELD_VEIN_AND_FOLIATION_CATALOG: {
     patternId: 'band_pegmatite',
     mode: 'vein_band',
     colorTint: '#ffe4e6',
-    description: 'Coarse crystalline pegmatite vein band with × / diamond symbols & direction',
+    description: 'IS 7422-2 coarse crystalline pegmatite vein band with × / diamond symbols',
   },
   {
     id: 'mafic_dyke_band',
@@ -1720,7 +1743,7 @@ export const FIELD_VEIN_AND_FOLIATION_CATALOG: {
     patternId: 'band_mafic_dyke',
     mode: 'vein_band',
     colorTint: '#cbd5e1',
-    description: 'Intrusive mafic dyke band with interlocking triangle laths & direction',
+    description: 'IS 7422-2 intrusive mafic dyke band with interlocking triangle laths',
   },
   {
     id: 'shear_zone',
@@ -1729,12 +1752,12 @@ export const FIELD_VEIN_AND_FOLIATION_CATALOG: {
     patternId: 'shear_zone',
     mode: 'vein_band',
     colorTint: '#fecaca',
-    description: 'Crushed breccia / clay gouge shear band with braided ticks & direction',
+    description: 'IS 7422-5 crushed breccia / clay gouge shear band with braided S-C lenses',
   },
 ];
 
 /**
- * Tool 5: Geological & Structural Features Catalog (ISRM / USGS standard symbols)
+ * Tool 5: Geological & Structural Features Catalog (IS 7422 Part 5 / ISRM standard symbols)
  */
 export const FIELD_STRUCTURAL_FEATURE_CATALOG: {
   id: FieldStructuralFeatureType;
@@ -1746,37 +1769,37 @@ export const FIELD_STRUCTURAL_FEATURE_CATALOG: {
     id: 'fault',
     name: 'Fault Plane / Trace (F)',
     shortCode: 'FLT',
-    description: 'Major fault trace with displacement slip arrows & dip tick',
+    description: 'IS 7422-5 fault trace with HW/FW throw bar/half-arrows & optional dip tick',
   },
   {
     id: 'thrust_fault',
     name: 'Thrust / Reverse Fault',
     shortCode: 'THR',
-    description: 'Sawtooth triangles pointing into hanging wall block',
+    description: 'IS 7422-5 sawtooth triangles (thrust) or solid bars (reverse) into HW block',
   },
   {
     id: 'shear_zone',
     name: 'Shear / Crushed Zone (SZ)',
     shortCode: 'SZ',
-    description: 'Anastomosing braided shear lenses & gouge symbol',
+    description: 'IS 7422-5 dual dashed boundaries with braided S-C shear lenses & gouge',
   },
   {
     id: 'fold_axis',
     name: 'Fold Axis / Crenulation Hinge',
     shortCode: 'FLD',
-    description: 'Fold axial trace with opposing limb dip arrows',
+    description: 'IS 7422-5 dash-dot axial trace with anticline/syncline limb arrows',
   },
   {
     id: 'litho_contact',
     name: 'Lithological / Intrusive Contact',
     shortCode: 'CNT',
-    description: 'Geological boundary between distinct rock units',
+    description: 'IS 7422-5 clean inferred dashed boundary between distinct rock units',
   },
   {
     id: 'overbreak_cavity',
     name: 'Overbreak / Wedge Fall Cavity',
     shortCode: 'OVB',
-    description: 'Hachured wedge detachment / cavity boundary',
+    description: 'IS 7422-5 / ISRM hachured wedge detachment / cavity boundary',
   },
 ];
 
@@ -1790,37 +1813,37 @@ export const FIELD_FAULT_SUBTYPE_CATALOG: {
     id: 'normal_fault',
     name: 'Normal Fault',
     shortCode: 'NF',
-    description: 'Hanging wall (HW) moves down relative to Footwall (FW)',
+    description: 'IS 7422-5: Downthrow bar tick & dot on Hanging Wall (HW) side',
   },
   {
     id: 'reverse_fault',
     name: 'Reverse Fault',
     shortCode: 'RF',
-    description: 'Steep compressional fault: Hanging wall (HW) moves up over Footwall (FW)',
+    description: 'IS 7422-5: Solid rectangular bars on upthrown Hanging Wall (HW) side',
   },
   {
     id: 'thrust_fault',
     name: 'Thrust Fault',
     shortCode: 'TF',
-    description: 'Low-angle compressional fault with sawtooth teeth in Hanging Wall (HW)',
+    description: 'IS 7422-5: Filled sawtooth triangles pointing into overriding Hanging Wall (HW)',
   },
   {
     id: 'strike_slip_fault',
     name: 'Strike-Slip Fault',
     shortCode: 'SSF',
-    description: 'Lateral shear displacement along fault plane (Dextral / Sinistral)',
+    description: 'IS 7422-5: Opposing parallel shear half-arrows on opposite sides of fault line',
   },
   {
     id: 'oblique_fault',
     name: 'Oblique-Slip Fault',
     shortCode: 'OSF',
-    description: 'Combined dip-slip (HW/FW) and strike-slip movement along fault plane',
+    description: 'IS 7422-5: Combined HW downthrow bar tick and opposing strike-slip half-arrow',
   },
   {
     id: 'shear_gouge',
     name: 'Fault Gouge / Breccia Zone',
     shortCode: 'FGZ',
-    description: 'Crushed clay gouge & brecciated fault core between HW and FW',
+    description: 'IS 7422-5: Dual dashed shear zone boundaries with braided S-C gouge lenses',
   },
 ];
 
@@ -1834,37 +1857,37 @@ export const FIELD_FOLD_SUBTYPE_CATALOG: {
     id: 'anticline',
     name: 'Anticline Fold',
     shortCode: 'ANT',
-    description: 'Upward-arching fold crest with limbs dipping away from fold axis',
+    description: 'IS 7422-5: Dash-dot axial trace with diverging outward limb arrows (←|→)',
   },
   {
     id: 'syncline',
     name: 'Syncline Fold',
     shortCode: 'SYN',
-    description: 'Downward-trough fold hinge with limbs dipping toward fold axis',
+    description: 'IS 7422-5: Dash-dot axial trace with converging inward limb arrows (→|←)',
   },
   {
     id: 'overturned_fold',
     name: 'Overturned Fold',
     shortCode: 'OVF',
-    description: 'Asymmetric fold with both limbs dipping in same direction & overturned crest',
+    description: 'IS 7422-5: Axial trace with U-bent twin arrows on same limb direction',
   },
   {
     id: 'chevron_fold',
     name: 'Chevron / Kink Fold',
     shortCode: 'CHV',
-    description: 'Sharp angular fold crest/hinge with planar straight limbs',
+    description: 'IS 7422-5: Axial trace with sharp angular V-kink chevron limb ticks',
   },
   {
     id: 'recumbent_fold',
     name: 'Recumbent Fold',
     shortCode: 'REC',
-    description: 'Sub-horizontal axial plane with gently dipping upper & lower limbs',
+    description: 'IS 7422-5: Sub-horizontal axial trace with double-loop recumbent limb arrows',
   },
   {
     id: 'isoclinal_fold',
     name: 'Isoclinal Fold',
     shortCode: 'ISO',
-    description: 'Tight parallel fold limbs sharing parallel dip across fold axis',
+    description: 'IS 7422-5: Axial trace with parallel paired same-way limb dip arrows',
   },
 ];
 
@@ -2043,7 +2066,7 @@ export const FIELD_EXTENDED_ROCK_SUGGESTION_DATABASE: FieldRememberedRockItem[] 
   { id: 'syenite', name: 'Syenite / Monzonite', code: 'SYN', patternId: 'granite', category: 'Igneous (Plutonic)' },
   { id: 'pegmatite', name: 'Pegmatite', code: 'PEG', patternId: 'band_pegmatite', category: 'Igneous (Hypabyssal)' },
   { id: 'aplite', name: 'Aplite', code: 'APL', patternId: 'quartzite', category: 'Igneous (Hypabyssal)' },
-  { id: 'dolerite', name: 'Dolerite / Diabase Dyke', code: 'DLR', patternId: 'basalt', category: 'Igneous (Hypabyssal)' },
+  { id: 'dolerite', name: 'Dolerite / Diabase Dyke', code: 'DLR', patternId: 'dolerite', category: 'Igneous (Hypabyssal)' },
   { id: 'amygdaloidal_basalt', name: 'Amygdaloidal Basalt (Deccan Trap)', code: 'AMB', patternId: 'basalt', category: 'Igneous (Volcanic)' },
   { id: 'vesicular_basalt', name: 'Vesicular Basalt', code: 'VSB', patternId: 'basalt', category: 'Igneous (Volcanic)' },
   { id: 'andesite', name: 'Andesite / Dacite', code: 'AND', patternId: 'basalt', category: 'Igneous (Volcanic)' },
@@ -2163,7 +2186,8 @@ export function resolveRockDisplayInfo(
   else if (lower.includes('phyllite')) patternId = 'phyllite';
   else if (lower.includes('gneiss')) patternId = 'gneiss';
   else if (lower.includes('granite') || lower.includes('diorite') || lower.includes('pegmatite')) patternId = 'granite';
-  else if (lower.includes('basalt') || lower.includes('dolerite')) patternId = 'basalt';
+  else if (lower.includes('dolerite') || lower.includes('diabase')) patternId = 'dolerite';
+  else if (lower.includes('basalt')) patternId = 'basalt';
   else if (lower.includes('limestone')) patternId = 'limestone';
   else if (lower.includes('dolomite') || lower.includes('calc')) patternId = 'dolomite';
   else if (lower.includes('sand')) patternId = 'sandstone';
@@ -3161,50 +3185,19 @@ export function loadFieldMappingStore(
             jointTraces: Array.isArray(r.jointTraces)
               ? r.jointTraces.map((t) => {
                   const pts = Array.isArray(t.points) ? t.points : [];
-                  const isRowVerticalShaft =
-                    (effectiveDomain === 'TUNNEL' ? effectiveSubMode : r.undergroundSubMode) ===
-                    'vertical_shaft';
-                  const isStrikePanel = isStrikeOnlyHorizontalPanel(
-                    t.panel,
-                    isRowVerticalShaft
-                  );
-                  if (pts.length >= 2) {
-                    const recalc = computeTraceOrientationFromTunnelDrive(
-                      pts,
-                      t.panel,
-                      r.tunnelDriveDirection ?? 0,
-                      t.crownDipSign || '+90',
-                      resolvedActiveLocation?.widthM || 8.4,
-                      resolvedActiveLocation?.heightM || 7.2,
-                      isRowVerticalShaft
-                    );
-                    const hasCustomSavedEdit = Boolean(t.editedByCompass || t.inspection3D);
-                    const hasCustomSavedDip =
-                      hasCustomSavedEdit &&
-                      typeof t.dipAmount === 'number' &&
-                      t.dipAmount >= 0 &&
-                      t.dipAmount <= 90;
-                    return {
-                      ...t,
-                      points: pts,
-                      dipDirection:
-                        hasCustomSavedEdit && typeof t.dipDirection === 'number'
-                          ? t.dipDirection
-                          : recalc.dipDirection,
-                      dipAmount: hasCustomSavedDip ? t.dipAmount : recalc.dipAmount,
-                      strike:
-                        hasCustomSavedEdit && typeof t.strike === 'number'
-                          ? t.strike
-                          : recalc.strike,
-                      setId:
-                        t.setId && FIELD_JOINT_GROUP_COLORS[t.setId]
-                          ? t.setId
-                          : 'unassigned',
-                    };
-                  }
                   return {
                     ...t,
                     points: pts,
+                    traceLengthM:
+                      typeof t.traceLengthM === 'number'
+                        ? t.traceLengthM
+                        : pts.length >= 2
+                        ? computeTraceLengthMeters(
+                            pts,
+                            resolvedActiveLocation?.widthM || 8.4,
+                            resolvedActiveLocation?.heightM || 7.2
+                          )
+                        : 0.5,
                     setId:
                       t.setId && FIELD_JOINT_GROUP_COLORS[t.setId]
                         ? t.setId
@@ -3727,11 +3720,28 @@ export function buildDipSurfacePolygonWithOutlineSnap(
  * - In Vertical Shaft mode: 'face' (horizontal shaft floor) is Strike-Only until confirmed in 3D Inspection,
  *   whereas 'crown' is the 2nd Quadrant East-South (90°–180°) vertical wall!
  */
+export function computeTraceLengthMeters(
+  points: FieldPoint2D[],
+  widthM = 8.4,
+  heightM = 7.2
+): number {
+  if (!points || points.length < 2) return 0.5;
+  let totalCanvasLen = 0;
+  for (let i = 1; i < points.length; i++) {
+    totalCanvasLen += Math.hypot(
+      points[i].x - points[i - 1].x,
+      points[i].y - points[i - 1].y
+    );
+  }
+  const avgScaleM = (widthM + heightM) / 2 / 780;
+  return Number(Math.max(0.2, totalCanvasLen * avgScaleM).toFixed(2));
+}
+
 export function isStrikeOnlyHorizontalPanel(
-  panel: FieldPanelId,
-  isVerticalShaft = false
+  _panel: FieldPanelId,
+  _isVerticalShaft = false
 ): boolean {
-  return isVerticalShaft ? panel === 'face' : panel === 'crown';
+  return false;
 }
 
 export function computeTraceOrientationFromTunnelDrive(
@@ -4046,20 +4056,10 @@ export function computeTraceInlineLabelPlacements(
   for (const tr of traces) {
     if (!tr.points || tr.points.length < 2) continue;
     const prefix = tr.label || (tr.setId === 'unassigned' ? 'J' : tr.setId || 'J');
-    const isStrikeOnlyPanel = isStrikeOnlyHorizontalPanel(tr.panel, isVerticalShaft);
-    const isConfirmed3D =
-      isStrikeOnlyPanel &&
-      Boolean(tr.inspection3D && tr.inspection3D.isOrientationComplete !== false);
-    const strikeVal =
-      tr.strike !== undefined
-        ? ((tr.strike % 360) + 360) % 360
-        : ((tr.dipDirection - 90) % 360 + 360) % 360;
-    const crownPair = getCrownStrikePair(strikeVal);
-    const text = isStrikeOnlyPanel
-      ? isConfirmed3D
-        ? `${prefix} ${String(tr.dipDirection).padStart(3, '0')}°/${tr.dipAmount}°`
-        : `${prefix} STR ${crownPair.label}`
-      : `${prefix} ${String(tr.dipDirection).padStart(3, '0')}°/${tr.dipAmount}°`;
+    const isOriMeasured = tr.orientationMeasured !== false;
+    const text = isOriMeasured
+      ? `${prefix} ${String(tr.dipDirection).padStart(3, '0')}°/${tr.dipAmount}°`
+      : `${prefix}`;
 
     const boxW = Math.max(36, Math.round(text.length * (baseFontSize * 0.56) + 8));
     const boxH = Math.max(13, Math.round(baseFontSize + 4));
@@ -9199,7 +9199,7 @@ export function exportContinuousTunnelLogAsA3Pdf(
       ctx.lineTo(mx + nx * 14, my + ny * 14);
       ctx.stroke();
 
-      const badgeText = `${tr.customLabel || tr.setId || 'J1'} (${tr.orientationLabel || `${tr.dipDirectionDeg}/${tr.dipDeg}`})`;
+      const badgeText = `${tr.customLabel || tr.setId || 'J1'} (${(tr as any).panel === 'crown' ? `${(tr as any).dipDirectionDeg || (tr as any).dipDirection || 0}°/${(tr as any).dipDeg || (tr as any).dipAmount || 0}°` : ((tr as any).orientationLabel || `${(tr as any).dipDirectionDeg || (tr as any).dipDirection || 0}/${(tr as any).dipDeg || (tr as any).dipAmount || 0}`)})`;
       ctx.font = 'bold 10.5px Arial, sans-serif';
       const tw = ctx.measureText(badgeText).width;
       ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';

@@ -9,7 +9,6 @@ import {
   computePanelOrientationReferenceMeta,
   computePaylinePolygon,
   computeTraceInlineLabelPlacements,
-  computeTraceOrientationFromTunnelDrive,
   computeTraceScreenDipTickVector,
   FIELD_JOINT_GROUP_COLORS,
   FIELD_JOINT_SET_IDS,
@@ -29,7 +28,6 @@ import {
   FieldWaterMark,
   getExcavationBenchConfig,
   getPanelActiveExcavationBounds,
-  isStrikeOnlyHorizontalPanel,
   pruneFullyErasedLithologyStrokes,
   resolveRockDisplayInfo,
 } from '../engine/fieldMappingEngine';
@@ -38,11 +36,11 @@ import {
 } from 'lucide-react';
 import {
   getTunnelRelativeDirectionLabel,
-  getCrownStrikePair,
   calculatePlaneSurfaceIntersections,
   constructJointPlane,
   deriveAnchorPointFromPoints,
   calculateSurfaceApparentTraceAngles,
+  computeRoofArchArcLengthTable,
   TunnelSpatialGeometry,
 } from '../engine/joint3DInspectorEngine';
 import { getSurfacePanelLabelMap } from '../engine/surfaceMappingEngine';
@@ -57,6 +55,690 @@ import {
   normalizeVerticalShaftExcavationApproach,
   normalizeVerticalShaftHalfSide,
 } from '../engine/verticalShaftEngine';
+
+/**
+ * Pure IS 7422-2 / 7422-3 / 7422-4 SVG Pattern Builder shared by canvas/report <defs>
+ * and inline selector preview swatches.
+ */
+const buildIs7422RockPatternDef = (
+  patId: string,
+  domId: string,
+  rawDensity: number,
+  bg: string,
+  angleDeg: number = 0
+) => {
+  const clampedDensity = Math.max(25, Math.min(220, rawDensity || 85));
+  const s = Number((100 / clampedDensity).toFixed(3));
+  const sc = (val: number) => Number((val * s).toFixed(2));
+
+  const buildPatternNode = () => {
+    switch (patId) {
+      case 'quartzite': {
+        // IS 7422-4: Interlocking quartz grain stipple & metamorphic cross-ticks (+)
+        const w = sc(48);
+        const h = sc(44);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <circle cx={sc(8)} cy={sc(8)} r="1.25" fill="#0f172a" />
+            <circle cx={sc(24)} cy={sc(6)} r="1.15" fill="#0f172a" />
+            <circle cx={sc(40)} cy={sc(10)} r="1.25" fill="#0f172a" />
+            <circle cx={sc(16)} cy={sc(22)} r="1.2" fill="#0f172a" />
+            <circle cx={sc(44)} cy={sc(24)} r="1.15" fill="#0f172a" />
+            <circle cx={sc(6)} cy={sc(34)} r="1.2" fill="#0f172a" />
+            <circle cx={sc(26)} cy={sc(36)} r="1.25" fill="#0f172a" />
+            <circle cx={sc(38)} cy={sc(39)} r="1.15" fill="#0f172a" />
+            <path
+              d={`M${sc(14) - 3.6} ${sc(13)} L${sc(14) + 3.6} ${sc(13)} M${sc(14)} ${sc(13) - 3.6} L${sc(14)} ${sc(13) + 3.6}`}
+              stroke="#0f172a"
+              strokeWidth="1.2"
+            />
+            <path
+              d={`M${sc(33) - 3.6} ${sc(27)} L${sc(33) + 3.6} ${sc(27)} M${sc(33)} ${sc(27) - 3.6} L${sc(33)} ${sc(27) + 3.6}`}
+              stroke="#0f172a"
+              strokeWidth="1.2"
+            />
+          </pattern>
+        );
+      }
+      case 'phyllite': {
+        // IS 7422-4: Fine continuous crenulated / wavy phyllitic cleavage curves
+        const w = sc(48);
+        const h = sc(32);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <path
+              d={`M0 ${sc(6)} Q ${sc(6)} ${sc(2.5)}, ${sc(12)} ${sc(6)} T ${sc(24)} ${sc(6)} T ${sc(36)} ${sc(6)} T ${w} ${sc(6)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.15"
+            />
+            <path
+              d={`M0 ${sc(16)} Q ${sc(6)} ${sc(19.5)}, ${sc(12)} ${sc(16)} T ${sc(24)} ${sc(16)} T ${sc(36)} ${sc(16)} T ${w} ${sc(16)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.15"
+            />
+            <path
+              d={`M0 ${sc(26)} Q ${sc(6)} ${sc(22.5)}, ${sc(12)} ${sc(26)} T ${sc(24)} ${sc(26)} T ${sc(36)} ${sc(26)} T ${w} ${sc(26)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.15"
+            />
+          </pattern>
+        );
+      }
+      case 'schist': {
+        // IS 7422-4: Continuous undulating schistosity lines & fusiform mica lenses
+        const w = sc(56);
+        const h = sc(36);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <path
+              d={`M0 ${sc(9)} C ${sc(14)} ${sc(3)}, ${sc(28)} ${sc(15)}, ${w} ${sc(9)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.35"
+            />
+            <path
+              d={`M0 ${sc(27)} C ${sc(14)} ${sc(21)}, ${sc(28)} ${sc(33)}, ${w} ${sc(27)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.35"
+            />
+            <path
+              d={`M${sc(10)} ${sc(18)} Q ${sc(17)} ${sc(14.5)}, ${sc(24)} ${sc(18)} Q ${sc(17)} ${sc(21.5)}, ${sc(10)} ${sc(18)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.15"
+            />
+            <path
+              d={`M${sc(36)} ${sc(18)} Q ${sc(43)} ${sc(14.5)}, ${sc(50)} ${sc(18)} Q ${sc(43)} ${sc(21.5)}, ${sc(36)} ${sc(18)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.15"
+            />
+          </pattern>
+        );
+      }
+      case 'gneiss': {
+        // IS 7422-4: Alternating gneissic leucosome/melanosome bands & feldspar augen
+        const w = sc(60);
+        const h = sc(40);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            {/* Melanosome heavy foliation bands */}
+            <path
+              d={`M0 ${sc(8)} Q ${sc(15)} ${sc(5)}, ${sc(30)} ${sc(8)} T ${w} ${sc(8)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.9"
+            />
+            <path
+              d={`M0 ${sc(32)} Q ${sc(15)} ${sc(35)}, ${sc(30)} ${sc(32)} T ${w} ${sc(32)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.9"
+            />
+            {/* Dashed leucosome streaks + pinched augen lens */}
+            <line x1={sc(3)} y1={sc(20)} x2={sc(18)} y2={sc(20)} stroke="#0f172a" strokeWidth="1.2" />
+            <path
+              d={`M${sc(21)} ${sc(20)} Q ${sc(30)} ${sc(14)}, ${sc(39)} ${sc(20)} Q ${sc(30)} ${sc(26)}, ${sc(21)} ${sc(20)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.25"
+            />
+            <line x1={sc(42)} y1={sc(20)} x2={sc(57)} y2={sc(20)} stroke="#0f172a" strokeWidth="1.2" />
+          </pattern>
+        );
+      }
+      case 'granite': {
+        // IS 7422-2: Massive plutonic isotropic "+" and randomly oriented cross-ticks
+        const w = sc(48);
+        const h = sc(48);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <g transform={`translate(${sc(12)}, ${sc(12)})`}>
+              <path d="M-4 0 L4 0 M0 -4 L0 4" stroke="#0f172a" strokeWidth="1.35" />
+            </g>
+            <g transform={`translate(${sc(36)}, ${sc(13)}) rotate(32)`}>
+              <path d="M-3.8 0 L3.8 0 M0 -3.8 L0 3.8" stroke="#0f172a" strokeWidth="1.25" />
+            </g>
+            <g transform={`translate(${sc(13)}, ${sc(36)}) rotate(-26)`}>
+              <path d="M-3.8 0 L3.8 0 M0 -3.8 L0 3.8" stroke="#0f172a" strokeWidth="1.25" />
+            </g>
+            <g transform={`translate(${sc(36)}, ${sc(36)}) rotate(12)`}>
+              <path d="M-4 0 L4 0 M0 -4 L0 4" stroke="#0f172a" strokeWidth="1.35" />
+            </g>
+          </pattern>
+        );
+      }
+      case 'basalt': {
+        // IS 7422-2: Fine volcanic "v" / inverted-"v" crow-foot ticks & vesicular specks
+        const w = sc(46);
+        const h = sc(42);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <path
+              d={`M${sc(11) - 3.6} ${sc(12) - 2.6} L${sc(11)} ${sc(12) + 3} L${sc(11) + 3.6} ${sc(12) - 2.6}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.3"
+            />
+            <path
+              d={`M${sc(34) - 3.6} ${sc(12) + 2.6} L${sc(34)} ${sc(12) - 3} L${sc(34) + 3.6} ${sc(12) + 2.6}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.3"
+            />
+            <path
+              d={`M${sc(11) - 3.4} ${sc(32) + 2.6} L${sc(11)} ${sc(32) - 2.8} L${sc(11) + 3.4} ${sc(32) + 2.6}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.25"
+            />
+            <path
+              d={`M${sc(35) - 3.6} ${sc(32) - 2.6} L${sc(35)} ${sc(32) + 3} L${sc(35) + 3.6} ${sc(32) - 2.6}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.3"
+            />
+            <circle cx={sc(23)} cy={sc(22)} r="1.45" fill="none" stroke="#0f172a" strokeWidth="1.05" />
+          </pattern>
+        );
+      }
+      case 'dolerite': {
+        // IS 7422-2: Hypabyssal interlocking ophitic lath triangles & plagioclase bars
+        const w = sc(48);
+        const h = sc(44);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <polygon
+              points={`${sc(13)},${sc(12) - 4.2} ${sc(13) - 4.4},${sc(12) + 3.4} ${sc(13) + 4.4},${sc(12) + 3.4}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.25"
+            />
+            <polygon
+              points={`${sc(36)},${sc(32) + 4.2} ${sc(36) - 4.4},${sc(32) - 3.4} ${sc(36) + 4.4},${sc(32) - 3.4}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.25"
+            />
+            <line x1={sc(30)} y1={sc(10)} x2={sc(41)} y2={sc(16)} stroke="#0f172a" strokeWidth="1.25" />
+            <line x1={sc(38)} y1={sc(8)} x2={sc(33)} y2={sc(18)} stroke="#0f172a" strokeWidth="1.15" />
+            <line x1={sc(8)} y1={sc(34)} x2={sc(19)} y2={sc(29)} stroke="#0f172a" strokeWidth="1.25" />
+            <line x1={sc(12)} y1={sc(27)} x2={sc(16)} y2={sc(37)} stroke="#0f172a" strokeWidth="1.15" />
+          </pattern>
+        );
+      }
+      case 'shale': {
+        // IS 7422-3: Closely spaced staggered horizontal fissile bedding dashes
+        const w = sc(48);
+        const h = sc(28);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <line x1={sc(2)} y1={sc(5)} x2={sc(18)} y2={sc(5)} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(26)} y1={sc(5)} x2={sc(44)} y2={sc(5)} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(13)} y1={sc(14)} x2={sc(31)} y2={sc(14)} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(38)} y1={sc(14)} x2={w} y2={sc(14)} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={0} y1={sc(14)} x2={sc(6)} y2={sc(14)} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(4)} y1={sc(23)} x2={sc(20)} y2={sc(23)} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(28)} y1={sc(23)} x2={sc(45)} y2={sc(23)} stroke="#0f172a" strokeWidth="1.2" />
+          </pattern>
+        );
+      }
+      case 'limestone': {
+        // IS 7422-3: Continuous bedded carbonate brickwork masonry courses
+        const w = sc(56);
+        const h = sc(32);
+        const halfH = sc(16);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <line x1="0" y1={halfH} x2={w} y2={halfH} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1="0" y1={h} x2={w} y2={h} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(14)} y1="0" x2={sc(14)} y2={halfH} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(42)} y1="0" x2={sc(42)} y2={halfH} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(28)} y1={halfH} x2={sc(28)} y2={h} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={w} y1={halfH} x2={w} y2={h} stroke="#0f172a" strokeWidth="1.2" />
+          </pattern>
+        );
+      }
+      case 'dolomite': {
+        // IS 7422-3: Continuous bedded carbonate brickwork with slanted 65° dolomitic joints
+        const w = sc(56);
+        const h = sc(32);
+        const halfH = sc(16);
+        const slant = sc(7.4);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <line x1="0" y1={halfH} x2={w} y2={halfH} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1="0" y1={h} x2={w} y2={h} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(18)} y1="0" x2={sc(18) - slant} y2={halfH} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(46)} y1="0" x2={sc(46) - slant} y2={halfH} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(32)} y1={halfH} x2={sc(32) - slant} y2={h} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(4)} y1={halfH} x2={sc(4) - slant} y2={h} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={w + sc(4)} y1={halfH} x2={w + sc(4) - slant} y2={h} stroke="#0f172a" strokeWidth="1.2" />
+          </pattern>
+        );
+      }
+      case 'slate': {
+        // IS 7422-4: Continuous closely-spaced parallel slaty cleavage lines with cross-slips
+        const w = sc(48);
+        const h = sc(30);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <line x1="0" y1={sc(7)} x2={w} y2={sc(7)} stroke="#0f172a" strokeWidth="1.15" />
+            <line x1="0" y1={sc(17)} x2={w} y2={sc(17)} stroke="#0f172a" strokeWidth="1.15" />
+            <line x1="0" y1={sc(27)} x2={w} y2={sc(27)} stroke="#0f172a" strokeWidth="1.15" />
+            <line x1={sc(12)} y1={sc(7)} x2={sc(16)} y2={sc(2.5)} stroke="#0f172a" strokeWidth="1.05" />
+            <line x1={sc(34)} y1={sc(17)} x2={sc(38)} y2={sc(12.5)} stroke="#0f172a" strokeWidth="1.05" />
+            <line x1={sc(20)} y1={sc(27)} x2={sc(24)} y2={sc(22.5)} stroke="#0f172a" strokeWidth="1.05" />
+          </pattern>
+        );
+      }
+      case 'amphibolite': {
+        // IS 7422-4: Hornblende 120°/60° diamond cleavage prisms & nematoblastic needles
+        const w = sc(54);
+        const h = sc(42);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <polygon
+              points={`${sc(15)},${sc(12) - 4.5} ${sc(15) + 7.5},${sc(12)} ${sc(15)},${sc(12) + 4.5} ${sc(15) - 7.5},${sc(12)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.25"
+            />
+            <line x1={sc(15) - 7.5} y1={sc(12)} x2={sc(15) + 7.5} y2={sc(12)} stroke="#0f172a" strokeWidth="1.0" />
+            <polygon
+              points={`${sc(41)},${sc(31) - 4.5} ${sc(41) + 7.5},${sc(31)} ${sc(41)},${sc(31) + 4.5} ${sc(41) - 7.5},${sc(31)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.25"
+            />
+            <line x1={sc(41) - 7.5} y1={sc(31)} x2={sc(41) + 7.5} y2={sc(31)} stroke="#0f172a" strokeWidth="1.0" />
+            <line x1={sc(34)} y1={sc(11)} x2={sc(48)} y2={sc(11)} stroke="#0f172a" strokeWidth="1.25" />
+            <line x1={sc(8)} y1={sc(31)} x2={sc(22)} y2={sc(31)} stroke="#0f172a" strokeWidth="1.25" />
+          </pattern>
+        );
+      }
+      case 'marble': {
+        // IS 7422-4: Interlocking granoblastic carbonate brickwork blocks with calcite twin diagonals
+        const w = sc(56);
+        const h = sc(34);
+        const halfH = sc(17);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <line x1="0" y1={halfH} x2={w} y2={halfH} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1="0" y1={h} x2={w} y2={h} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(14)} y1="0" x2={sc(14)} y2={halfH} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(42)} y1="0" x2={sc(42)} y2={halfH} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={sc(28)} y1={halfH} x2={sc(28)} y2={h} stroke="#0f172a" strokeWidth="1.2" />
+            <line x1={w} y1={halfH} x2={w} y2={h} stroke="#0f172a" strokeWidth="1.2" />
+            {/* Calcite twin-lamellae diagonals inside blocks */}
+            <line x1={sc(21)} y1={halfH} x2={sc(35)} y2="0" stroke="#0f172a" strokeWidth="1.0" />
+            <line x1={sc(7)} y1={h} x2={sc(21)} y2={halfH} stroke="#0f172a" strokeWidth="1.0" />
+            <line x1={sc(35)} y1={h} x2={sc(49)} y2={halfH} stroke="#0f172a" strokeWidth="1.0" />
+          </pattern>
+        );
+      }
+      case 'migmatite': {
+        // IS 7422-4: Ptygmatic folded leucosome S-waves & granitic "+" symbols
+        const w = sc(58);
+        const h = sc(44);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <path
+              d={`M${sc(6)} ${sc(14)} C ${sc(14)} ${sc(3)}, ${sc(22)} ${sc(25)}, ${sc(30)} ${sc(14)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.3"
+            />
+            <path
+              d={`M${sc(26)} ${sc(34)} C ${sc(34)} ${sc(23)}, ${sc(42)} ${sc(45)}, ${sc(50)} ${sc(34)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.3"
+            />
+            <line x1={sc(4)} y1={sc(34)} x2={sc(18)} y2={sc(34)} stroke="#0f172a" strokeWidth="1.5" />
+            <path
+              d={`M${sc(44) - 3.6} ${sc(14)} L${sc(44) + 3.6} ${sc(14)} M${sc(44)} ${sc(14) - 3.6} L${sc(44)} ${sc(14) + 3.6}`}
+              stroke="#0f172a"
+              strokeWidth="1.2"
+            />
+          </pattern>
+        );
+      }
+      case 'conglomerate': {
+        // IS 7422-3: Rounded pebble/cobble clasts within sandy matrix stipple
+        const w = sc(56);
+        const h = sc(46);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <ellipse cx={sc(15)} cy={sc(13)} rx="6.2" ry="4.2" fill="none" stroke="#0f172a" strokeWidth="1.25" />
+            <ellipse cx={sc(42)} cy={sc(16)} rx="4.4" ry="3.2" fill="none" stroke="#0f172a" strokeWidth="1.2" />
+            <ellipse cx={sc(35)} cy={sc(34)} rx="6.5" ry="4.3" fill="none" stroke="#0f172a" strokeWidth="1.25" />
+            <circle cx={sc(12)} cy={sc(34)} r="2.8" fill="none" stroke="#0f172a" strokeWidth="1.15" />
+            <circle cx={sc(29)} cy={sc(11)} r="1.25" fill="#0f172a" />
+            <circle cx={sc(23)} cy={sc(26)} r="1.25" fill="#0f172a" />
+            <circle cx={sc(49)} cy={sc(32)} r="1.25" fill="#0f172a" />
+            <circle cx={sc(6)} cy={sc(24)} r="1.2" fill="#0f172a" />
+          </pattern>
+        );
+      }
+      case 'siltstone': {
+        // IS 7422-3: Alternating short argillaceous dashes and fine sand dots
+        const w = sc(48);
+        const h = sc(32);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <line x1={sc(4)} y1={sc(8)} x2={sc(16)} y2={sc(8)} stroke="#0f172a" strokeWidth="1.2" />
+            <circle cx={sc(25)} cy={sc(8)} r="1.3" fill="#0f172a" />
+            <line x1={sc(33)} y1={sc(8)} x2={sc(44)} y2={sc(8)} stroke="#0f172a" strokeWidth="1.2" />
+            <circle cx={sc(10)} cy={sc(22)} r="1.3" fill="#0f172a" />
+            <line x1={sc(18)} y1={sc(22)} x2={sc(30)} y2={sc(22)} stroke="#0f172a" strokeWidth="1.2" />
+            <circle cx={sc(39)} cy={sc(22)} r="1.3" fill="#0f172a" />
+          </pattern>
+        );
+      }
+      case 'charnockite': {
+        // IS 7422-4: Granulite-facies hypersthene crossed double-bar (#) & "+" mosaic
+        const w = sc(52);
+        const h = sc(44);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            {/* Hypersthene crossed double-bar (#) */}
+            <path
+              d={`M${sc(14) - 2} ${sc(14) - 4.5} L${sc(14) - 2} ${sc(14) + 4.5} M${sc(14) + 2} ${sc(14) - 4.5} L${sc(14) + 2} ${sc(14) + 4.5} M${sc(14) - 4.5} ${sc(14) - 2} L${sc(14) + 4.5} ${sc(14) - 2} M${sc(14) - 4.5} ${sc(14) + 2} L${sc(14) + 4.5} ${sc(14) + 2}`}
+              stroke="#0f172a"
+              strokeWidth="1.15"
+            />
+            <path
+              d={`M${sc(39) - 2} ${sc(31) - 4.5} L${sc(39) - 2} ${sc(31) + 4.5} M${sc(39) + 2} ${sc(31) - 4.5} L${sc(39) + 2} ${sc(31) + 4.5} M${sc(39) - 4.5} ${sc(31) - 2} L${sc(39) + 4.5} ${sc(31) - 2} M${sc(39) - 4.5} ${sc(31) + 2} L${sc(39) + 4.5} ${sc(31) + 2}`}
+              stroke="#0f172a"
+              strokeWidth="1.15"
+            />
+            {/* Mosaic "+" symbols */}
+            <path
+              d={`M${sc(38) - 3.6} ${sc(12)} L${sc(38) + 3.6} ${sc(12)} M${sc(38)} ${sc(12) - 3.6} L${sc(38)} ${sc(12) + 3.6}`}
+              stroke="#0f172a"
+              strokeWidth="1.2"
+            />
+            <path
+              d={`M${sc(14) - 3.6} ${sc(33)} L${sc(14) + 3.6} ${sc(33)} M${sc(14)} ${sc(33) - 3.6} L${sc(14)} ${sc(33) + 3.6}`}
+              stroke="#0f172a"
+              strokeWidth="1.2"
+            />
+          </pattern>
+        );
+      }
+      case 'gabbro': {
+        // IS 7422-2: Coarse mafic plutonic heavy "+" and crossed "×" pyroxene laths
+        const w = sc(50);
+        const h = sc(44);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            {/* Heavy mafic "+" */}
+            <path
+              d={`M${sc(13) - 4.5} ${sc(13)} L${sc(13) + 4.5} ${sc(13)} M${sc(13)} ${sc(13) - 4.5} L${sc(13)} ${sc(13) + 4.5}`}
+              stroke="#0f172a"
+              strokeWidth="1.9"
+            />
+            <path
+              d={`M${sc(38) - 4.5} ${sc(33)} L${sc(38) + 4.5} ${sc(33)} M${sc(38)} ${sc(33) - 4.5} L${sc(38)} ${sc(33) + 4.5}`}
+              stroke="#0f172a"
+              strokeWidth="1.9"
+            />
+            {/* Bold crossed "×" pyroxene laths */}
+            <path
+              d={`M${sc(37) - 4} ${sc(12) - 4} L${sc(37) + 4} ${sc(12) + 4} M${sc(37) - 4} ${sc(12) + 4} L${sc(37) + 4} ${sc(12) - 4}`}
+              stroke="#0f172a"
+              strokeWidth="1.6"
+            />
+            <path
+              d={`M${sc(13) - 4} ${sc(33) - 4} L${sc(13) + 4} ${sc(33) + 4} M${sc(13) - 4} ${sc(33) + 4} L${sc(13) + 4} ${sc(33) - 4}`}
+              stroke="#0f172a"
+              strokeWidth="1.6"
+            />
+          </pattern>
+        );
+      }
+      case 'serpentinite': {
+        // IS 7422-4: Anastomosing mesh-textured serpentine sinusoidal vein loops
+        const w = sc(52);
+        const h = sc(38);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <path
+              d={`M0 ${sc(10)} Q ${sc(13)} ${sc(2)}, ${sc(26)} ${sc(10)} T ${w} ${sc(10)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.2"
+            />
+            <path
+              d={`M0 ${sc(10)} Q ${sc(13)} ${sc(18)}, ${sc(26)} ${sc(10)} T ${w} ${sc(10)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.2"
+            />
+            <path
+              d={`M0 ${sc(29)} Q ${sc(13)} ${sc(21)}, ${sc(26)} ${sc(29)} T ${w} ${sc(29)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.2"
+            />
+            <path
+              d={`M0 ${sc(29)} Q ${sc(13)} ${sc(37)}, ${sc(26)} ${sc(29)} T ${w} ${sc(29)}`}
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="1.2"
+            />
+            <circle cx={sc(13)} cy={sc(10)} r="1.15" fill="#0f172a" />
+            <circle cx={sc(39)} cy={sc(29)} r="1.15" fill="#0f172a" />
+          </pattern>
+        );
+      }
+      case 'sandstone':
+      default: {
+        // IS 7422-3: Uniform staggered quartz sand stipple dots (no dashes)
+        const w = sc(40);
+        const h = sc(32);
+        return (
+          <pattern key={domId} id={domId} width={w} height={h} patternUnits="userSpaceOnUse">
+            <rect width={w} height={h} fill={bg} fillOpacity="0.96" />
+            <circle cx={sc(6)} cy={sc(6)} r="1.35" fill="#0f172a" />
+            <circle cx={sc(20)} cy={sc(6)} r="1.25" fill="#0f172a" />
+            <circle cx={sc(34)} cy={sc(6)} r="1.35" fill="#0f172a" />
+            <circle cx={sc(13)} cy={sc(16)} r="1.3" fill="#0f172a" />
+            <circle cx={sc(27)} cy={sc(16)} r="1.3" fill="#0f172a" />
+            <circle cx={sc(6)} cy={sc(26)} r="1.35" fill="#0f172a" />
+            <circle cx={sc(20)} cy={sc(26)} r="1.25" fill="#0f172a" />
+            <circle cx={sc(34)} cy={sc(26)} r="1.35" fill="#0f172a" />
+          </pattern>
+        );
+      }
+    }
+  };
+
+  const patEl = buildPatternNode();
+  const rotAngle = Math.round(angleDeg || 0);
+  if (rotAngle !== 0 && React.isValidElement(patEl)) {
+    return React.cloneElement(patEl as React.ReactElement<{ patternTransform?: string }>, {
+      patternTransform: `rotate(${rotAngle}, 500, 500)`,
+    });
+  }
+  return patEl;
+};
+
+/**
+ * Small inline IS 7422 Lithology Pattern Swatch for selector buttons & legends
+ */
+export const FieldLithologyPatternPreviewSvg: React.FC<{
+  patternId: string;
+  colorTint?: string;
+  colorMode?: 'bw' | 'color';
+}> = ({ patternId, colorTint = '#f8fafc', colorMode = 'color' }) => {
+  const uid = React.useId().replace(/:/g, '');
+  const patDomId = `lith-sw-${uid}-${patternId}`;
+  const bg = colorMode === 'color' ? colorTint : '#ffffff';
+  return (
+    <svg viewBox="0 0 36 22" className="w-8 h-5 shrink-0 rounded border border-slate-600 bg-white">
+      <defs>{buildIs7422RockPatternDef(patternId, patDomId, 115, bg, 0)}</defs>
+      <rect x="0" y="0" width="36" height="22" fill={`url(#${patDomId})`} />
+    </svg>
+  );
+};
+
+/**
+ * Small inline IS 7422-5 Structural & Geological Feature Symbol Preview for selector buttons
+ */
+export const FieldStructuralFeatureSymbolPreviewSvg: React.FC<{
+  featureType: FieldStructuralFeature['featureType'];
+  faultSubType?: FieldStructuralFeature['faultSubType'];
+  foldSubType?: FieldStructuralFeature['foldSubType'];
+  colorMode?: 'bw' | 'color';
+}> = ({ featureType, faultSubType, foldSubType, colorMode = 'color' }) => {
+  const isColor = colorMode === 'color';
+  const isFaultLike = featureType === 'fault' || featureType === 'thrust_fault';
+  const isFold = featureType === 'fold_axis';
+  const col = isColor
+    ? isFaultLike
+      ? '#b91c1c'
+      : featureType === 'shear_zone'
+      ? '#9333ea'
+      : isFold
+      ? '#0284c7'
+      : '#0f172a'
+    : '#0f172a';
+
+  const resolvedFault =
+    faultSubType || (featureType === 'thrust_fault' ? 'thrust_fault' : 'normal_fault');
+
+  return (
+    <svg viewBox="0 0 42 22" className="w-9 h-5 shrink-0 rounded border border-slate-600 bg-white">
+      {featureType === 'shear_zone' || (isFaultLike && resolvedFault === 'shear_gouge') ? (
+        <g stroke={col} fill="none">
+          <rect x="2" y="6" width="38" height="10" fill={isColor ? '#f3e8ff' : '#e2e8f0'} stroke="none" />
+          <line x1="2" y1="6" x2="40" y2="6" strokeWidth="1.4" strokeDasharray="4,2" />
+          <line x1="2" y1="16" x2="40" y2="16" strokeWidth="1.4" strokeDasharray="4,2" />
+          <path d="M8 11 Q 15 7, 21 11 Q 15 15, 8 11 M21 11 Q 28 7, 35 11 Q 28 15, 21 11" strokeWidth="1.2" />
+        </g>
+      ) : isFaultLike ? (
+        <g stroke={col} fill={col}>
+          <line x1="2" y1="12" x2="40" y2="12" strokeWidth="2.1" />
+          {resolvedFault === 'thrust_fault' && (
+            <>
+              <polygon points="11,12 14,5 17,12" />
+              <polygon points="26,12 29,5 32,12" />
+            </>
+          )}
+          {resolvedFault === 'reverse_fault' && (
+            <>
+              <rect x="11" y="6.5" width="5.5" height="5.5" />
+              <rect x="26" y="6.5" width="5.5" height="5.5" />
+            </>
+          )}
+          {resolvedFault === 'strike_slip_fault' && (
+            <g fill="none" strokeWidth="1.5" strokeLinecap="round">
+              <path d="M9 8 L32 8 L27 4.5" />
+              <path d="M33 16 L10 16 L15 19.5" />
+            </g>
+          )}
+          {resolvedFault === 'oblique_fault' && (
+            <>
+              <line x1="21" y1="12" x2="21" y2="5.5" strokeWidth="1.6" />
+              <circle cx="21" cy="5.5" r="1.8" />
+              <path d="M6 16.5 L20 16.5 L16.5 19.5" fill="none" strokeWidth="1.4" />
+              <path d="M36 7.5 L25 7.5 L28.5 4.5" fill="none" strokeWidth="1.4" />
+            </>
+          )}
+          {(resolvedFault === 'normal_fault' || resolvedFault === 'normal') && (
+            <>
+              <line x1="14" y1="12" x2="14" y2="5.5" strokeWidth="1.6" />
+              <circle cx="14" cy="5.5" r="1.9" />
+              <line x1="28" y1="12" x2="28" y2="5.5" strokeWidth="1.6" />
+              <circle cx="28" cy="5.5" r="1.9" />
+            </>
+          )}
+        </g>
+      ) : isFold ? (
+        <g stroke={col} fill={col}>
+          <line x1="2" y1="11" x2="40" y2="11" strokeWidth="1.8" strokeDasharray="8,3,2,3" />
+          {foldSubType === 'syncline' ? (
+            <>
+              <line x1="21" y1="3" x2="21" y2="19" strokeWidth="1.4" />
+              <polygon points="21,10 18.5,6 23.5,6" />
+              <polygon points="21,12 18.5,16 23.5,16" />
+            </>
+          ) : foldSubType === 'overturned_fold' ? (
+            <g fill="none" strokeWidth="1.4" strokeLinecap="round">
+              <path d="M16 18 L16 6 Q 21 2, 26 6 L26 17" />
+              <polygon points="16,19 14,15.5 18,15.5" fill={col} />
+              <polygon points="26,19 24,15.5 28,15.5" fill={col} />
+            </g>
+          ) : foldSubType === 'chevron_fold' ? (
+            <g fill="none" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M11 6 L16 11 L11 16" />
+              <path d="M31 6 L26 11 L31 16" />
+            </g>
+          ) : foldSubType === 'recumbent_fold' ? (
+            <g fill="none" strokeWidth="1.4" strokeLinecap="round">
+              <path d="M14 17 C 14 4, 21 4, 21 11 C 21 18, 28 18, 28 5" />
+              <polygon points="14,19 12,15.5 16,15.5" fill={col} />
+              <polygon points="28,3 26,6.5 30,6.5" fill={col} />
+            </g>
+          ) : foldSubType === 'isoclinal_fold' ? (
+            <>
+              <line x1="17" y1="4" x2="17" y2="18" strokeWidth="1.4" />
+              <polygon points="17,19 14.8,15 19.2,15" />
+              <line x1="25" y1="4" x2="25" y2="18" strokeWidth="1.4" />
+              <polygon points="25,19 22.8,15 27.2,15" />
+            </>
+          ) : (
+            <>
+              <line x1="21" y1="4" x2="21" y2="18" strokeWidth="1.4" />
+              <polygon points="21,2.5 18.5,6.5 23.5,6.5" />
+              <polygon points="21,19.5 18.5,15.5 23.5,15.5" />
+            </>
+          )}
+        </g>
+      ) : featureType === 'overbreak_cavity' ? (
+        <g stroke={col} fill="none">
+          <line x1="2" y1="14" x2="40" y2="14" strokeWidth="1.9" strokeDasharray="5,3" />
+          <line x1="8" y1="14" x2="8" y2="5" strokeWidth="1.4" />
+          <line x1="15" y1="14" x2="15" y2="8.5" strokeWidth="1.3" />
+          <line x1="22" y1="14" x2="22" y2="5" strokeWidth="1.4" />
+          <line x1="29" y1="14" x2="29" y2="8.5" strokeWidth="1.3" />
+          <line x1="36" y1="14" x2="36" y2="5" strokeWidth="1.4" />
+        </g>
+      ) : (
+        <g stroke={col} fill="none">
+          <line x1="2" y1="12" x2="40" y2="12" strokeWidth="1.8" strokeDasharray="7,4" />
+          <line x1="14" y1="12" x2="14" y2="7.5" strokeWidth="1.2" />
+          <line x1="28" y1="12" x2="28" y2="7.5" strokeWidth="1.2" />
+        </g>
+      )}
+    </svg>
+  );
+};
 
 /**
  * Geological SVG Hatch Patterns
@@ -103,8 +785,6 @@ export const FieldMonochromeGeologicalPatterns: React.FC<{
       ? alternatingStrokes
       : alternateStrokes;
 
-  // Helper to render any rock lithology pattern with its own individual density, custom colour & orientation angle
-  // (reducing density increases tile spacing while keeping symbol size constant, angleDeg applies patternTransform rotation)
   const renderRockPatternDef = (
     patId: string,
     domId: string,
@@ -112,9 +792,6 @@ export const FieldMonochromeGeologicalPatterns: React.FC<{
     overrideColor?: string,
     angleDeg: number = 0
   ) => {
-    const clampedDensity = Math.max(25, Math.min(220, rawDensity || 85));
-    const s = Number((100 / clampedDensity).toFixed(3));
-    const sc = (val: number) => Number((val * s).toFixed(2));
     const rockEntry = FIELD_LITHOLOGY_CATALOG.find(
       (r) => r.patternId === patId || r.id === patId
     );
@@ -125,488 +802,7 @@ export const FieldMonochromeGeologicalPatterns: React.FC<{
       rockEntry?.colorTint ||
       '#f8fafc';
     const bg = isColor ? chosenColor : '#ffffff';
-
-    const buildPatternNode = () => {
-      switch (patId) {
-      case 'quartzite':
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(56)}
-            height={sc(56)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(56)} height={sc(56)} fill={bg} fillOpacity="0.96" />
-            <circle cx={sc(12)} cy={sc(14)} r="1.45" fill="#0f172a" />
-            <circle cx={sc(42)} cy={sc(18)} r="1.35" fill="#0f172a" />
-            <circle cx={sc(26)} cy={sc(40)} r="1.45" fill="#0f172a" />
-            <circle cx={sc(46)} cy={sc(44)} r="1.25" fill="#0f172a" />
-            <path
-              d={`M${sc(16) - 4} ${sc(36)} L${sc(16) + 4} ${sc(36)} M${sc(16)} ${sc(36) - 4} L${sc(16)} ${sc(36) + 4}`}
-              stroke="#0f172a"
-              strokeWidth="1.2"
-            />
-            <path
-              d={`M${sc(40) - 4} ${sc(10)} L${sc(40) + 4} ${sc(10)} M${sc(40)} ${sc(10) - 4} L${sc(40)} ${sc(10) + 4}`}
-              stroke="#0f172a"
-              strokeWidth="1.15"
-            />
-          </pattern>
-        );
-      case 'phyllite':
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(68)}
-            height={sc(44)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(68)} height={sc(44)} fill={bg} fillOpacity="0.96" />
-            <path
-              d={`M${sc(18) - 10} ${sc(14)} Q ${sc(18) - 5} ${sc(14) - 3.5}, ${sc(18)} ${sc(14)} T ${sc(18) + 10} ${sc(14)}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-            <path
-              d={`M${sc(50) - 10} ${sc(14)} Q ${sc(50) - 5} ${sc(14) - 3.5}, ${sc(50)} ${sc(14)} T ${sc(50) + 10} ${sc(14)}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-            <path
-              d={`M${sc(34) - 10} ${sc(34)} Q ${sc(34) - 5} ${sc(34) - 3.5}, ${sc(34)} ${sc(34)} T ${sc(34) + 10} ${sc(34)}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-          </pattern>
-        );
-      case 'schist':
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(72)}
-            height={sc(48)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(72)} height={sc(48)} fill={bg} fillOpacity="0.96" />
-            <path
-              d={`M${sc(20) - 11} ${sc(14)} C ${sc(20) - 5} ${sc(14) - 4}, ${sc(20) + 5} ${sc(14) + 4}, ${sc(20) + 11} ${sc(14)}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.3"
-            />
-            <path
-              d={`M${sc(54) - 11} ${sc(14)} C ${sc(54) - 5} ${sc(14) - 4}, ${sc(54) + 5} ${sc(14) + 4}, ${sc(54) + 11} ${sc(14)}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.3"
-            />
-            <path
-              d={`M${sc(37) - 11} ${sc(38)} C ${sc(37) - 5} ${sc(38) - 4}, ${sc(37) + 5} ${sc(38) + 4}, ${sc(37) + 11} ${sc(38)}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.3"
-            />
-            <line
-              x1={sc(27) - 5}
-              y1={sc(26) - 1.8}
-              x2={sc(27) + 5}
-              y2={sc(26) + 1.8}
-              stroke="#0f172a"
-              strokeWidth="1.2"
-            />
-          </pattern>
-        );
-      case 'gneiss':
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(74)}
-            height={sc(52)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(74)} height={sc(52)} fill={bg} fillOpacity="0.96" />
-            <path
-              d={`M${sc(18) - 9} ${sc(12)} L${sc(18) + 9} ${sc(12)} M${sc(56) - 9} ${sc(12)} L${sc(56) + 9} ${sc(12)}`}
-              stroke="#0f172a"
-              strokeWidth="1.3"
-            />
-            <ellipse
-              cx={sc(37)}
-              cy={sc(26)}
-              rx="9.5"
-              ry="4.2"
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-            <path
-              d={`M${sc(16) - 9} ${sc(42)} L${sc(16) + 9} ${sc(42)} M${sc(54) - 9} ${sc(42)} L${sc(54) + 9} ${sc(42)}`}
-              stroke="#0f172a"
-              strokeWidth="1.3"
-            />
-          </pattern>
-        );
-      case 'granite':
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(60)}
-            height={sc(60)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(60)} height={sc(60)} fill={bg} fillOpacity="0.96" />
-            <path
-              d={`M${sc(16) - 4} ${sc(16)} L${sc(16) + 4} ${sc(16)} M${sc(16)} ${sc(16) - 4} L${sc(16)} ${sc(16) + 4}`}
-              stroke="#0f172a"
-              strokeWidth="1.3"
-            />
-            <path
-              d={`M${sc(44) - 4} ${sc(17) - 3.2} L${sc(44)} ${sc(17) + 3.2} L${sc(44) + 4} ${sc(17) - 3.2}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-            <path
-              d={`M${sc(42) - 4} ${sc(42)} L${sc(42) + 4} ${sc(42)} M${sc(42)} ${sc(42) - 4} L${sc(42)} ${sc(42) + 4}`}
-              stroke="#0f172a"
-              strokeWidth="1.3"
-            />
-            <path
-              d={`M${sc(18) - 4} ${sc(45) - 3.2} L${sc(18)} ${sc(45) + 3.2} L${sc(18) + 4} ${sc(45) - 3.2}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-          </pattern>
-        );
-      case 'basalt':
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(54)}
-            height={sc(54)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(54)} height={sc(54)} fill={bg} fillOpacity="0.96" />
-            <path
-              d={`M${sc(16) - 4} ${sc(17) - 3.2} L${sc(16)} ${sc(17) + 3.2} L${sc(16) + 4} ${sc(17) - 3.2}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.35"
-            />
-            <path
-              d={`M${sc(38) - 4} ${sc(39) - 3.2} L${sc(38)} ${sc(39) + 3.2} L${sc(38) + 4} ${sc(39) - 3.2}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.35"
-            />
-            <circle cx={sc(38)} cy={sc(16)} r="1.4" fill="#0f172a" />
-            <circle cx={sc(16)} cy={sc(38)} r="1.4" fill="#0f172a" />
-          </pattern>
-        );
-      case 'dolerite':
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(58)}
-            height={sc(50)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(58)} height={sc(50)} fill={bg} fillOpacity="0.96" />
-            <polygon
-              points={`${sc(16)},${sc(15) - 4.2} ${sc(16) - 4.5},${sc(15) + 3.8} ${sc(16) + 4.5},${sc(15) + 3.8}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-            <polygon
-              points={`${sc(42)},${sc(35) + 4.2} ${sc(42) - 4.5},${sc(35) - 3.8} ${sc(42) + 4.5},${sc(35) - 3.8}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-            <line x1={sc(36)} y1={sc(14)} x2={sc(46)} y2={sc(18)} stroke="#0f172a" strokeWidth="1.2" />
-            <line x1={sc(14)} y1={sc(36)} x2={sc(24)} y2={sc(32)} stroke="#0f172a" strokeWidth="1.2" />
-          </pattern>
-        );
-      case 'shale':
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(60)}
-            height={sc(40)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(60)} height={sc(40)} fill={bg} fillOpacity="0.96" />
-            <line x1={sc(8)} y1={sc(10)} x2={sc(24)} y2={sc(10)} stroke="#0f172a" strokeWidth="1.25" />
-            <line x1={sc(34)} y1={sc(10)} x2={sc(50)} y2={sc(10)} stroke="#0f172a" strokeWidth="1.25" />
-            <line x1={sc(18)} y1={sc(22)} x2={sc(36)} y2={sc(22)} stroke="#0f172a" strokeWidth="1.25" />
-            <line x1={sc(10)} y1={sc(34)} x2={sc(26)} y2={sc(34)} stroke="#0f172a" strokeWidth="1.25" />
-            <line x1={sc(38)} y1={sc(34)} x2={sc(54)} y2={sc(34)} stroke="#0f172a" strokeWidth="1.25" />
-          </pattern>
-        );
-      case 'limestone':
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(68)}
-            height={sc(44)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(68)} height={sc(44)} fill={bg} fillOpacity="0.96" />
-            <path
-              d={`M${sc(20) - 12} ${sc(14)} L${sc(20) + 12} ${sc(14)} M${sc(20)} ${sc(14) - 5.5} L${sc(20)} ${sc(14) + 5.5}`}
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-            <path
-              d={`M${sc(52) - 12} ${sc(34)} L${sc(52) + 12} ${sc(34)} M${sc(52)} ${sc(34) - 5.5} L${sc(52)} ${sc(34) + 5.5}`}
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-          </pattern>
-        );
-      case 'dolomite':
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(68)}
-            height={sc(44)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(68)} height={sc(44)} fill={bg} fillOpacity="0.96" />
-            <path
-              d={`M${sc(20) - 12} ${sc(14)} L${sc(20) + 12} ${sc(14)} M${sc(20) + 3} ${sc(14) - 5.5} L${sc(20) - 3} ${sc(14) + 5.5}`}
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-            <path
-              d={`M${sc(52) - 12} ${sc(34)} L${sc(52) + 12} ${sc(34)} M${sc(52) + 3} ${sc(34) - 5.5} L${sc(52) - 3} ${sc(34) + 5.5}`}
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-          </pattern>
-        );
-      case 'slate':
-        // Slate / Argillite (SLT): Closely-spaced straight parallel slaty cleavage lines with oblique cleavage ticks
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(64)}
-            height={sc(40)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(64)} height={sc(40)} fill={bg} fillOpacity="0.96" />
-            <line x1={sc(8)} y1={sc(12)} x2={sc(28)} y2={sc(12)} stroke="#0f172a" strokeWidth="1.25" />
-            <line x1={sc(18)} y1={sc(12)} x2={sc(22)} y2={sc(8)} stroke="#0f172a" strokeWidth="1.1" />
-            <line x1={sc(38)} y1={sc(12)} x2={sc(58)} y2={sc(12)} stroke="#0f172a" strokeWidth="1.25" />
-            <line x1={sc(48)} y1={sc(12)} x2={sc(52)} y2={sc(8)} stroke="#0f172a" strokeWidth="1.1" />
-            <line x1={sc(22)} y1={sc(30)} x2={sc(44)} y2={sc(30)} stroke="#0f172a" strokeWidth="1.25" />
-            <line x1={sc(33)} y1={sc(30)} x2={sc(37)} y2={sc(26)} stroke="#0f172a" strokeWidth="1.1" />
-          </pattern>
-        );
-      case 'amphibolite':
-        // Amphibolite (AMP): Hornblende 120°/60° diamond cleavage rhomb prisms + nematoblastic needles
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(66)}
-            height={sc(48)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(66)} height={sc(48)} fill={bg} fillOpacity="0.96" />
-            <polygon
-              points={`${sc(18)},${sc(14) - 4.5} ${sc(18) + 7.5},${sc(14)} ${sc(18)},${sc(14) + 4.5} ${sc(18) - 7.5},${sc(14)}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-            <line x1={sc(18) - 7.5} y1={sc(14)} x2={sc(18) + 7.5} y2={sc(14)} stroke="#0f172a" strokeWidth="1.0" />
-            <polygon
-              points={`${sc(48)},${sc(34) - 4.5} ${sc(48) + 7.5},${sc(34)} ${sc(48)},${sc(34) + 4.5} ${sc(48) - 7.5},${sc(34)}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-            <line x1={sc(48) - 7.5} y1={sc(34)} x2={sc(48) + 7.5} y2={sc(34)} stroke="#0f172a" strokeWidth="1.0" />
-            <line x1={sc(42)} y1={sc(14)} x2={sc(54)} y2={sc(14)} stroke="#0f172a" strokeWidth="1.2" />
-            <line x1={sc(12)} y1={sc(34)} x2={sc(24)} y2={sc(34)} stroke="#0f172a" strokeWidth="1.2" />
-          </pattern>
-        );
-      case 'marble':
-        // Marble / Calc-Silicate (MRB): Interlocking crystalline carbonate blocks with twin lamellae diagonals
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(68)}
-            height={sc(46)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(68)} height={sc(46)} fill={bg} fillOpacity="0.96" />
-            <rect
-              x={sc(10)}
-              y={sc(8)}
-              width="16"
-              height="10"
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.2"
-            />
-            <line x1={sc(10) + 3} y1={sc(8) + 10} x2={sc(10) + 13} y2={sc(8)} stroke="#0f172a" strokeWidth="1.0" />
-            <rect
-              x={sc(42)}
-              y={sc(26)}
-              width="16"
-              height="10"
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.2"
-            />
-            <line x1={sc(42) + 3} y1={sc(26) + 10} x2={sc(42) + 13} y2={sc(26)} stroke="#0f172a" strokeWidth="1.0" />
-          </pattern>
-        );
-      case 'migmatite':
-        // Migmatite (MIG): Ptygmatic folded leucosome S-waves & gneissic dashes
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(70)}
-            height={sc(50)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(70)} height={sc(50)} fill={bg} fillOpacity="0.96" />
-            <path
-              d={`M${sc(14)} ${sc(16)} C ${sc(22)} ${sc(6)}, ${sc(26)} ${sc(26)}, ${sc(34)} ${sc(16)}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.3"
-            />
-            <path
-              d={`M${sc(38)} ${sc(36)} C ${sc(46)} ${sc(26)}, ${sc(50)} ${sc(46)}, ${sc(58)} ${sc(36)}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.3"
-            />
-            <path
-              d={`M${sc(50) - 3.5} ${sc(16)} L${sc(50) + 3.5} ${sc(16)} M${sc(50)} ${sc(16) - 3.5} L${sc(50)} ${sc(16) + 3.5}`}
-              stroke="#0f172a"
-              strokeWidth="1.15"
-            />
-          </pattern>
-        );
-      case 'conglomerate':
-        // Conglomerate / Tuff / Breccia (CNG): Rounded clast pebbles + matrix stipples
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(64)}
-            height={sc(50)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(64)} height={sc(50)} fill={bg} fillOpacity="0.96" />
-            <ellipse cx={sc(18)} cy={sc(16)} rx="6" ry="4" fill="none" stroke="#0f172a" strokeWidth="1.25" />
-            <ellipse cx={sc(46)} cy={sc(34)} rx="6.5" ry="4.2" fill="none" stroke="#0f172a" strokeWidth="1.25" />
-            <circle cx={sc(44)} cy={sc(14)} r="1.4" fill="#0f172a" />
-            <circle cx={sc(20)} cy={sc(36)} r="1.4" fill="#0f172a" />
-          </pattern>
-        );
-      case 'siltstone':
-        // Siltstone (SLT): Alternating fine dots and short bedding dashes
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(58)}
-            height={sc(42)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(58)} height={sc(42)} fill={bg} fillOpacity="0.96" />
-            <line x1={sc(10)} y1={sc(14)} x2={sc(24)} y2={sc(14)} stroke="#0f172a" strokeWidth="1.2" />
-            <circle cx={sc(36)} cy={sc(14)} r="1.35" fill="#0f172a" />
-            <circle cx={sc(16)} cy={sc(32)} r="1.35" fill="#0f172a" />
-            <line x1={sc(30)} y1={sc(32)} x2={sc(46)} y2={sc(32)} stroke="#0f172a" strokeWidth="1.2" />
-          </pattern>
-        );
-      case 'charnockite':
-      case 'gabbro':
-      case 'serpentinite':
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(60)}
-            height={sc(52)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(60)} height={sc(52)} fill={bg} fillOpacity="0.96" />
-            <polygon
-              points={`${sc(18)},${sc(14) - 4} ${sc(18) - 4.5},${sc(14) + 4} ${sc(18) + 4.5},${sc(14) + 4}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-            <polygon
-              points={`${sc(44)},${sc(36) + 4} ${sc(44) - 4.5},${sc(36) - 4} ${sc(44) + 4.5},${sc(36) - 4}`}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.25"
-            />
-            <line x1={sc(38)} y1={sc(14)} x2={sc(48)} y2={sc(14)} stroke="#0f172a" strokeWidth="1.2" />
-          </pattern>
-        );
-      case 'sandstone':
-      default:
-        return (
-          <pattern
-            key={domId}
-            id={domId}
-            width={sc(54)}
-            height={sc(42)}
-            patternUnits="userSpaceOnUse"
-          >
-            <rect width={sc(54)} height={sc(42)} fill={bg} fillOpacity="0.96" />
-            <circle cx={sc(12)} cy={sc(12)} r="1.45" fill="#0f172a" />
-            <circle cx={sc(38)} cy={sc(14)} r="1.35" fill="#0f172a" />
-            <circle cx={sc(24)} cy={sc(28)} r="1.45" fill="#0f172a" />
-            <line
-              x1={sc(27) - 8}
-              y1={sc(38)}
-              x2={sc(27) + 8}
-              y2={sc(38)}
-              stroke="#0f172a"
-              strokeWidth="1.15"
-            />
-          </pattern>
-        );
-      }
-    };
-
-    const patEl = buildPatternNode();
-    const rotAngle = Math.round(angleDeg || 0);
-    if (rotAngle !== 0 && React.isValidElement(patEl)) {
-      return React.cloneElement(patEl as React.ReactElement<{ patternTransform?: string }>, {
-        patternTransform: `rotate(${rotAngle}, 500, 500)`,
-      });
-    }
-    return patEl;
+    return buildIs7422RockPatternDef(patId, domId, rawDensity, bg, angleDeg);
   };
 
   const baseRockPatterns = [
@@ -926,19 +1122,22 @@ export const FieldMonochromeGeologicalPatterns: React.FC<{
         />
       </pattern>
 
-      {/* Quartz / Calcite Vein Band: constant-size cross-vein ticks with adjustable band spacing */}
+      {/* Quartz / Calcite Vein Band: IS 7422-5 euhedral crystalline diamond & cross-vein ticks */}
       <pattern
         id={`${prefix}-quartz_vein`}
-        width={scb(48)}
-        height={scb(48)}
+        width={scb(44)}
+        height={scb(40)}
         patternUnits="userSpaceOnUse"
       >
-        <rect width={scb(48)} height={scb(48)} fill="#ffffff" fillOpacity="0.95" />
-        <path
-          d={`M${scb(24) - 8} ${scb(24) + 8} L${scb(24) + 8} ${scb(24) - 8} M${scb(24) - 4} ${scb(24) - 6} L${scb(24) + 4} ${scb(24) + 2}`}
+        <rect width={scb(44)} height={scb(40)} fill="#ffffff" fillOpacity="0.95" />
+        <polygon
+          points={`${scb(22)},${scb(10)} ${scb(30)},${scb(20)} ${scb(22)},${scb(30)} ${scb(14)},${scb(20)}`}
+          fill="none"
           stroke="#1e293b"
           strokeWidth="1.15"
         />
+        <line x1={scb(14)} y1={scb(20)} x2={scb(30)} y2={scb(20)} stroke="#1e293b" strokeWidth="1.0" />
+        <line x1={scb(22)} y1={scb(10)} x2={scb(22)} y2={scb(30)} stroke="#1e293b" strokeWidth="1.0" />
       </pattern>
 
       {/* Pegmatite / Aplite Vein Band: constant-size × and diamond crystalline symbols with adjustable band spacing */}
@@ -994,24 +1193,33 @@ export const FieldMonochromeGeologicalPatterns: React.FC<{
         />
       </pattern>
 
-      {/* Shear / Fault Gouge Band: constant-size braided shear ticks with adjustable band spacing */}
+      {/* Shear / Fault Gouge Band: IS 7422-5 braided S-C shear phacoid lenses */}
       <pattern
         id={`${prefix}-shear_zone`}
         width={scb(48)}
-        height={scb(48)}
+        height={scb(36)}
         patternUnits="userSpaceOnUse"
       >
         <rect
           width={scb(48)}
-          height={scb(48)}
+          height={scb(36)}
           fill={isColor ? '#fee2e2' : '#cbd5e1'}
           fillOpacity="0.92"
         />
         <path
-          d={`M${scb(24) - 8} ${scb(24) + 8} L${scb(24) + 8} ${scb(24) - 8} M${scb(24) - 5} ${scb(24) - 5} L${scb(24) + 5} ${scb(24) + 5}`}
+          d={`M0 ${scb(18)} Q ${scb(12)} ${scb(8)}, ${scb(24)} ${scb(18)} T ${scb(48)} ${scb(18)}`}
+          fill="none"
           stroke="#0f172a"
           strokeWidth="1.2"
         />
+        <path
+          d={`M0 ${scb(18)} Q ${scb(12)} ${scb(28)}, ${scb(24)} ${scb(18)} T ${scb(48)} ${scb(18)}`}
+          fill="none"
+          stroke="#0f172a"
+          strokeWidth="1.2"
+        />
+        <line x1={scb(9)} y1={scb(21)} x2={scb(15)} y2={scb(15)} stroke="#0f172a" strokeWidth="1.05" />
+        <line x1={scb(33)} y1={scb(21)} x2={scb(39)} y2={scb(15)} stroke="#0f172a" strokeWidth="1.05" />
       </pattern>
 
       {/* Dip Plane Surface exposed facet shading */}
@@ -1390,17 +1598,13 @@ export const FieldVeinFoliationBandSvgElement: React.FC<{
     }
   }
 
-  // Midpoint orientation tick & label (computed accurately from trace geometry if not stored)
-  const fallbackOri =
-    st.foliationDipDirection === undefined || st.foliationDipAmount === undefined
-      ? computeTraceOrientationFromTunnelDrive(
-          pts,
-          st.panel,
-          round.tunnelDriveDirection
-        )
-      : null;
-  const dipDir = st.foliationDipDirection ?? fallbackOri?.dipDirection ?? 135;
-  const dipAmt = st.foliationDipAmount ?? fallbackOri?.dipAmount ?? 60;
+  // Midpoint orientation tick & label (only shown after user feeds Dip Direction & Dip Amount)
+  const isOriMeasured =
+    st.orientationMeasured !== false &&
+    st.foliationDipDirection !== undefined &&
+    st.foliationDipAmount !== undefined;
+  const dipDir = st.foliationDipDirection ?? 135;
+  const dipAmt = st.foliationDipAmount ?? 60;
   const {
     mid,
     ux: tickUx,
@@ -1511,21 +1715,25 @@ export const FieldVeinFoliationBandSvgElement: React.FC<{
         })
       )}
 
-      {/* 5. Dip Direction Tick & Inline Label */}
-      <line
-        x1={mid.x}
-        y1={mid.y}
-        x2={tickX}
-        y2={tickY}
-        stroke={outlineColor}
-        strokeWidth={isReportSheet ? 2.4 : 2.9}
-      />
-      <circle
-        cx={tickX}
-        cy={tickY}
-        r={isReportSheet ? 2.2 : 2.8}
-        fill={outlineColor}
-      />
+      {/* 5. Dip Direction Tick & Inline Label (dip values shown only after manual Compass input) */}
+      {isOriMeasured && (
+        <>
+          <line
+            x1={mid.x}
+            y1={mid.y}
+            x2={tickX}
+            y2={tickY}
+            stroke={outlineColor}
+            strokeWidth={isReportSheet ? 2.4 : 2.9}
+          />
+          <circle
+            cx={tickX}
+            cy={tickY}
+            r={isReportSheet ? 2.2 : 2.8}
+            fill={outlineColor}
+          />
+        </>
+      )}
       <text
         x={mid.x}
         y={mid.y - halfW - (isReportSheet ? 5 : 7)}
@@ -1539,7 +1747,9 @@ export const FieldVeinFoliationBandSvgElement: React.FC<{
         strokeWidth={isReportSheet ? '3' : '3.6'}
         paintOrder="stroke"
       >
-        {rockMeta.code} {String(dipDir).padStart(3, '0')}°/{dipAmt}°
+        {isOriMeasured
+          ? `${rockMeta.code} ${String(dipDir).padStart(3, '0')}°/${dipAmt}°`
+          : rockMeta.code}
       </text>
     </g>
   );
@@ -1561,9 +1771,8 @@ interface FieldLiveCompassInclinometerProps {
   showSetSelector?: boolean;
   onChangeDipDirection: (nextDipDir: number) => void;
   onChangeDipAmount: (nextDipAmount: number) => void;
-  onChangeCrownDipSign: (nextSign: '+90' | '-90') => void;
+  onChangeCrownDipSign?: (nextSign: '+90' | '-90') => void;
   onChangeSetId: (nextSet: FieldJointGroupingId) => void;
-  onRecalculateFromTrace?: () => void;
   isRealtimeCompassEnabled?: boolean;
   onToggleRealtimeCompass?: (nextEnabled: boolean) => void;
   onOpenRealtimeCompass?: () => void;
@@ -1572,9 +1781,8 @@ interface FieldLiveCompassInclinometerProps {
 /**
  * Stagnant Tunnel-Drive Compass & Inclinometer Dial
  * - Outer compass frame is fixed ("stagnant") with Tunnel Drive Direction at the top (12 o'clock).
- * - Inner needle is rotatable by dragging directly on the dial or tapping +/- buttons.
- * - Live-reflects drawn Joint Trace dip direction & dip amount AND allows editing them,
- *   and serves as the primary measurement instrument when recording a Dip Plane Surface or Foliation Plane.
+ * - Inner needle is rotatable by dragging directly on the dial, tapping +/- buttons, or typing degrees.
+ * - Used across ALL panels (Face, Crown, Left Wall, Right Wall) & Dip Plane Surfaces for manual entry.
  */
 export const FieldLiveCompassInclinometer: React.FC<
   FieldLiveCompassInclinometerProps
@@ -1584,8 +1792,6 @@ export const FieldLiveCompassInclinometer: React.FC<
   activePanel,
   dipDirection,
   dipAmount,
-  strike,
-  crownDipSign,
   selectedSetId,
   activeToolMode,
   modeLabel,
@@ -1594,9 +1800,7 @@ export const FieldLiveCompassInclinometer: React.FC<
   showSetSelector = false,
   onChangeDipDirection,
   onChangeDipAmount,
-  onChangeCrownDipSign,
   onChangeSetId,
-  onRecalculateFromTrace,
   isRealtimeCompassEnabled = true,
   onToggleRealtimeCompass,
   onOpenRealtimeCompass,
@@ -1668,19 +1872,7 @@ export const FieldLiveCompassInclinometer: React.FC<
   const incTipX = incPivotX + incRadius * Math.cos(incRad);
   const incTipY = incPivotY + incRadius * Math.sin(incRad);
 
-  const isCrown = activePanel === 'crown';
-  const crownStrike = ((safeDipDir - 90) % 360 + 360) % 360;
-  const crownStrikePair = getCrownStrikePair(crownStrike);
   const relDirLabel = getTunnelRelativeDirectionLabel(safeDipDir);
-
-  // Strike vector angle in SVG dial coordinates for Crown
-  const strikeRelativeDeg = (((crownStrike - panelTopAz) % 360) + 360) % 360;
-  const strikeRad1 = ((strikeRelativeDeg - 90) * Math.PI) / 180;
-  const strikeRad2 = strikeRad1 + Math.PI;
-  const sTip1X = 75 + 48 * Math.cos(strikeRad1);
-  const sTip1Y = 75 + 48 * Math.sin(strikeRad1);
-  const sTip2X = 75 + 48 * Math.cos(strikeRad2);
-  const sTip2Y = 75 + 48 * Math.sin(strikeRad2);
 
   return (
     <div className="flex flex-col gap-2 bg-slate-900 text-slate-100 rounded-xl p-2.5 border border-slate-700 select-none">
@@ -1688,28 +1880,18 @@ export const FieldLiveCompassInclinometer: React.FC<
         <div className="flex items-center gap-1.5">
           <Compass className="w-4 h-4 text-amber-400" />
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-100">
-            {isCrown ? 'Crown Strike & Clinometer' : 'Tunnel-Relative Compass & Clinometer'}
+            Tunnel-Relative Compass &amp; Clinometer
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          <span className="text-[10px] font-mono text-amber-300 truncate max-w-[130px]">
+          <span className="text-[10px] font-mono text-amber-300 truncate max-w-[140px]">
             {selectedItemLabel
               ? `Editing ${selectedItemLabel}`
               : modeLabel ||
                 (activeToolMode === 'dip_surface'
                   ? 'Dip Surface Mode'
-                  : 'Live Trace Ori')}
+                  : 'Manual Compass Entry')}
           </span>
-          {onRecalculateFromTrace && (
-            <button
-              type="button"
-              onClick={onRecalculateFromTrace}
-              title="Re-calculate exact Dip Direction and Dip Amount from trace geometry"
-              className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-extrabold text-[9px] hover:bg-amber-400 shrink-0 cursor-pointer"
-            >
-              Auto Trace
-            </button>
-          )}
         </div>
       </div>
 
@@ -1788,40 +1970,27 @@ export const FieldLiveCompassInclinometer: React.FC<
         </div>
       )}
 
-      {/* Side-by-Side Compass/Strike & Clinometer Dials */}
+      {/* Side-by-Side Compass & Clinometer Dials (Enabled on ALL panels including Crown) */}
       <div className="grid grid-cols-2 gap-2 items-center">
-        {/* 1. TUNNEL-RELATIVE COMPASS (FACE/WALLS) OR DUAL-STRIKE AXIS DIAL (CROWN) */}
+        {/* 1. TUNNEL-RELATIVE COMPASS (Dip Direction 000°-360° across All Panels) */}
         <div className="flex flex-col items-center bg-slate-950/80 rounded-lg p-1.5 border border-slate-800">
           <div className="text-[10px] font-mono text-slate-400 mb-0.5 truncate max-w-[150px]">
-            {isCrown ? (
-              <>
-                Strike: <strong className="text-amber-400">{crownStrikePair.label}</strong>
-              </>
-            ) : (
-              <>
-                Dip: <strong className="text-amber-400">{String(safeDipDir).padStart(3, '0')}° ({relDirLabel})</strong>
-              </>
-            )}
+            Dip: <strong className="text-amber-400">{String(safeDipDir).padStart(3, '0')}° ({relDirLabel})</strong>
           </div>
           <svg
             ref={compassSvgRef}
             viewBox="0 0 150 150"
-            className={`w-20 h-20 sm:w-24 sm:h-24 xl:w-28 xl:h-28 touch-none ${
-              isCrown ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
-            }`}
+            className="w-20 h-20 sm:w-24 sm:h-24 xl:w-28 xl:h-28 touch-none cursor-grab active:cursor-grabbing"
             onPointerDown={(e) => {
-              if (isCrown) return; // Crown must NOT provide direct dip-direction editing
               e.currentTarget.setPointerCapture(e.pointerId);
               setDraggingCompass(true);
               updateCompassFromPointer(e.clientX, e.clientY);
             }}
             onPointerMove={(e) => {
-              if (isCrown || !draggingCompass) return;
+              if (!draggingCompass) return;
               updateCompassFromPointer(e.clientX, e.clientY);
             }}
-            onPointerUp={() => {
-              if (!isCrown) setDraggingCompass(false);
-            }}
+            onPointerUp={() => setDraggingCompass(false)}
           >
             <circle
               cx="75"
@@ -1890,95 +2059,61 @@ export const FieldLiveCompassInclinometer: React.FC<
               {String(q3Drive).padStart(3, '0')}° BACK
             </text>
 
-            {isCrown ? (
-              /* Crown Mode: Collinear Bidirectional Dual Strike Needles (Differing by exactly 180°) */
-              <g>
-                {/* Collinear strike axis bar */}
-                <line
-                  x1={sTip1X}
-                  y1={sTip1Y}
-                  x2={sTip2X}
-                  y2={sTip2Y}
-                  stroke="#f59e0b"
-                  strokeWidth="3.2"
-                  strokeLinecap="round"
-                />
-                {/* Arrowhead 1 */}
-                <circle cx={sTip1X} cy={sTip1Y} r="5" fill="#38bdf8" stroke="#ffffff" strokeWidth="1.2" />
-                {/* Arrowhead 2 (opposite direction) */}
-                <circle cx={sTip2X} cy={sTip2Y} r="5" fill="#f59e0b" stroke="#ffffff" strokeWidth="1.2" />
-                <circle cx="75" cy="75" r="5.5" fill="#f8fafc" stroke="#0f172a" strokeWidth="1.8" />
-              </g>
-            ) : (
-              /* Face/Wall Mode: Rotatable Dip-Direction Pointer */
-              <g>
-                <polygon
-                  points={`${tailX},${tailY} ${sideLx},${sideLy} ${sideRx},${sideRy}`}
-                  fill="#94a3b8"
-                  stroke="#0f172a"
-                  strokeWidth="1"
-                />
-                <polygon
-                  points={`${tipX},${tipY} ${sideLx},${sideLy} ${sideRx},${sideRy}`}
-                  fill="#f59e0b"
-                  stroke="#fef3c7"
-                  strokeWidth="1.2"
-                />
-                <circle
-                  cx={tipX}
-                  cy={tipY}
-                  r="4.5"
-                  fill="#ef4444"
-                  stroke="#ffffff"
-                  strokeWidth="1.2"
-                />
-                <circle
-                  cx="75"
-                  cy="75"
-                  r="5.5"
-                  fill="#f8fafc"
-                  stroke="#0f172a"
-                  strokeWidth="1.8"
-                />
-              </g>
-            )}
+            {/* Rotatable Dip-Direction Pointer */}
+            <g>
+              <polygon
+                points={`${tailX},${tailY} ${sideLx},${sideLy} ${sideRx},${sideRy}`}
+                fill="#94a3b8"
+                stroke="#0f172a"
+                strokeWidth="1"
+              />
+              <polygon
+                points={`${tipX},${tipY} ${sideLx},${sideLy} ${sideRx},${sideRy}`}
+                fill="#f59e0b"
+                stroke="#fef3c7"
+                strokeWidth="1.2"
+              />
+              <circle
+                cx={tipX}
+                cy={tipY}
+                r="4.5"
+                fill="#ef4444"
+                stroke="#ffffff"
+                strokeWidth="1.2"
+              />
+              <circle
+                cx="75"
+                cy="75"
+                r="5.5"
+                fill="#f8fafc"
+                stroke="#0f172a"
+                strokeWidth="1.8"
+              />
+            </g>
           </svg>
 
-          {isCrown ? (
-            <div className="flex flex-col items-center w-full mt-1 px-1 text-center">
-              <span className="text-[10px] font-mono font-bold text-amber-400">
-                {crownStrikePair.label}
-              </span>
-              <span className="text-[8px] text-slate-400 italic">
-                Crown Strike Axis (No Dip Edit)
-              </span>
-            </div>
-          ) : (
-            <>
-              <div className="flex items-center justify-between w-full mt-1 px-1">
-                <button
-                  type="button"
-                  onClick={() => onChangeDipDirection((safeDipDir - 2 + 360) % 360)}
-                  className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-[10px] font-mono cursor-pointer"
-                  title="Decrease Dip Direction"
-                >
-                  ◄
-                </button>
-                <span className="text-xs font-mono font-bold text-amber-400">
-                  {String(safeDipDir).padStart(3, '0')}°
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onChangeDipDirection((safeDipDir + 2) % 360)}
-                  className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-[10px] font-mono cursor-pointer"
-                  title="Increase Dip Direction"
-                >
-                  ►
-                </button>
-              </div>
-              <span className="text-[9px] text-slate-400">{relDirLabel} (000°–360°)</span>
-            </>
-          )}
+          <div className="flex items-center justify-between w-full mt-1 px-1">
+            <button
+              type="button"
+              onClick={() => onChangeDipDirection((safeDipDir - 2 + 360) % 360)}
+              className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-[10px] font-mono cursor-pointer"
+              title="Decrease Dip Direction"
+            >
+              ◄
+            </button>
+            <span className="text-xs font-mono font-bold text-amber-400">
+              {String(safeDipDir).padStart(3, '0')}°
+            </span>
+            <button
+              type="button"
+              onClick={() => onChangeDipDirection((safeDipDir + 2) % 360)}
+              className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-[10px] font-mono cursor-pointer"
+              title="Increase Dip Direction"
+            >
+              ►
+            </button>
+          </div>
+          <span className="text-[9px] text-slate-400">{relDirLabel} (000°–360°)</span>
         </div>
 
         {/* 2. FIELD INCLINOMETER (Dip Amount 0-90° across All Panels) */}
@@ -2089,31 +2224,24 @@ export const FieldLiveCompassInclinometer: React.FC<
         </div>
       </div>
 
-      {/* Direct Numeric Fine Edit Row */}
+      {/* Direct Numeric Fine Edit Row (Enabled on all panels including Crown) */}
       <div className="grid grid-cols-2 gap-2 pt-0.5">
-        {isCrown ? (
-          <div className="flex items-center justify-between bg-slate-800/80 px-2 py-1 rounded text-[10px] font-mono">
-            <span className="text-slate-400">Strike:</span>
-            <span className="font-bold text-amber-300">{crownStrikePair.label}</span>
-          </div>
-        ) : (
-          <label className="flex items-center justify-between bg-slate-800/80 px-2 py-1 rounded text-[10px] font-mono">
-            <span className="text-slate-400">Dip Dir°:</span>
-            <input
-              type="number"
-              min={0}
-              max={360}
-              value={dipDirection}
-              onChange={(e) =>
-                onChangeDipDirection(
-                  ((parseInt(e.target.value, 10) || 0) % 360 + 360) % 360
-                )
-              }
-              className="w-12 text-right font-bold text-amber-300 bg-transparent focus:outline-none"
-            />
-          </label>
-        )}
-        <label className="flex items-center justify-between bg-slate-800/80 px-2 py-1 rounded text-[10px] font-mono">
+        <label className="flex items-center justify-between bg-slate-800/80 px-2 py-1 rounded text-[10px] font-mono border border-slate-700/70 focus-within:border-amber-400">
+          <span className="text-slate-400">Dip Dir°:</span>
+          <input
+            type="number"
+            min={0}
+            max={360}
+            value={dipDirection}
+            onChange={(e) =>
+              onChangeDipDirection(
+                ((parseInt(e.target.value, 10) || 0) % 360 + 360) % 360
+              )
+            }
+            className="w-12 text-right font-bold text-amber-300 bg-transparent focus:outline-none"
+          />
+        </label>
+        <label className="flex items-center justify-between bg-slate-800/80 px-2 py-1 rounded text-[10px] font-mono border border-slate-700/70 focus-within:border-emerald-400">
           <span className="text-slate-400">Dip Amt°:</span>
           <input
             type="number"
@@ -2148,14 +2276,12 @@ export const FieldLiveCompassInclinometer: React.FC<
               {activePanel === 'face'
                 ? 'Face Apparent Trace:'
                 : activePanel === 'crown'
-                ? 'Crown Roof Trace:'
+                ? 'Crown Apparent Trace:'
                 : 'Sidewall Trace:'}
             </span>
             <div className="flex items-center gap-1.5">
               <strong className="text-amber-300 font-bold">
-                {activePanel === 'crown'
-                  ? `STRIKE ${Math.round(matrix.strikeRhrDeg)}°`
-                  : `${panelInfo.apparentDipDeg}°`}
+                {`${panelInfo.apparentDipDeg}°`}
               </strong>
               <span
                 className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold ${
@@ -2335,6 +2461,7 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
       ? 'TF'
       : 'FLT';
   const faultRole = feature.faultElementRole || 'fault_complete';
+  const isFootWallRole = faultRole === 'footwall' || faultRole === 'foot_wall';
   const hwSign = feature.flipHwFw ? -1 : 1;
   const hwUx = tickUx * hwSign;
   const hwUy = tickUy * hwSign;
@@ -2343,26 +2470,98 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
   const hwOffset = (isCompactStrip ? 16 : 26) * Math.sqrt(symSizeScale);
   const hwPt = { x: mid.x + hwUx * hwOffset, y: mid.y + hwUy * hwOffset };
   const fwPt = { x: mid.x + fwUx * hwOffset, y: mid.y + fwUy * hwOffset };
+
+  // Orient polyline normal consistently onto the true Hanging Wall side
+  const midSegIdx = Math.max(
+    0,
+    Math.min(feature.points.length - 2, Math.floor((feature.points.length - 1) / 2))
+  );
+  const midSegA = feature.points[midSegIdx];
+  const midSegB = feature.points[midSegIdx + 1];
+  const midSegLen = Math.hypot(midSegB.x - midSegA.x, midSegB.y - midSegA.y) || 1;
+  const midSegNx = -(midSegB.y - midSegA.y) / midSegLen;
+  const midSegNy = (midSegB.x - midSegA.x) / midSegLen;
+  const hwNormalSign = midSegNx * hwUx + midSegNy * hwUy >= 0 ? 1 : -1;
+
+  const rawFaultSub =
+    feature.faultSubType ||
+    (feature.featureType === 'thrust_fault'
+      ? 'thrust_fault'
+      : feature.featureType === 'shear_zone'
+      ? 'shear_gouge'
+      : 'normal_fault');
+  const resolvedFaultSub =
+    rawFaultSub === 'normal'
+      ? 'normal_fault'
+      : rawFaultSub === 'thrust'
+      ? 'thrust_fault'
+      : rawFaultSub;
+
+  const isShearZoneFeature =
+    feature.featureType === 'shear_zone' ||
+    (isFaultLike && resolvedFaultSub === 'shear_gouge');
+
   const isReverseOrThrust =
-    feature.faultSubType === 'reverse_fault' ||
-    feature.faultSubType === 'thrust_fault' ||
+    resolvedFaultSub === 'reverse_fault' ||
+    resolvedFaultSub === 'thrust_fault' ||
     feature.featureType === 'thrust_fault';
 
+  // Build dual boundary rail paths for Shear / Fault Gouge Zones (IS 7422-5)
+  const shearHalfBand = Math.max(
+    isCompactStrip ? 4.5 : 8.5,
+    (isCompactStrip ? 5.5 : 10) * symSizeScale
+  );
+  const shearLeftPts: { x: number; y: number }[] = [];
+  const shearRightPts: { x: number; y: number }[] = [];
+  if (isShearZoneFeature) {
+    for (let i = 0; i < feature.points.length; i++) {
+      const pPrev = feature.points[Math.max(0, i - 1)];
+      const pNext = feature.points[Math.min(feature.points.length - 1, i + 1)];
+      const l = Math.hypot(pNext.x - pPrev.x, pNext.y - pPrev.y) || 1;
+      const nx = -(pNext.y - pPrev.y) / l;
+      const ny = (pNext.x - pPrev.x) / l;
+      shearLeftPts.push({
+        x: feature.points[i].x + nx * shearHalfBand,
+        y: feature.points[i].y + ny * shearHalfBand,
+      });
+      shearRightPts.push({
+        x: feature.points[i].x - nx * shearHalfBand,
+        y: feature.points[i].y - ny * shearHalfBand,
+      });
+    }
+  }
+  const shearLeftD =
+    shearLeftPts.length > 1
+      ? isLinear
+        ? shearLeftPts
+            .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+            .join(' ')
+        : buildSmoothSvgPath(shearLeftPts)
+      : '';
+  const shearRightD =
+    shearRightPts.length > 1
+      ? isLinear
+        ? shearRightPts
+            .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+            .join(' ')
+        : buildSmoothSvgPath(shearRightPts)
+      : '';
+
   // Fold sub-type & Axis / Limb / Crest calculation
+  const foldSub = feature.foldSubType || 'anticline';
   const foldTypeShort =
-    feature.foldSubType === 'syncline'
+    foldSub === 'syncline'
       ? 'SYN'
-      : feature.foldSubType === 'overturned_fold'
+      : foldSub === 'overturned_fold'
       ? 'OVF'
-      : feature.foldSubType === 'chevron_fold'
+      : foldSub === 'chevron_fold'
       ? 'CHV'
-      : feature.foldSubType === 'recumbent_fold'
+      : foldSub === 'recumbent_fold'
       ? 'REC'
-      : feature.foldSubType === 'isoclinal_fold'
+      : foldSub === 'isoclinal_fold'
       ? 'ISO'
       : 'ANT';
   const foldRole = feature.foldElementRole || 'fold_complete';
-  const isSyncline = feature.foldSubType === 'syncline';
   const limbOffset = (isCompactStrip ? 15 : 24) * Math.sqrt(symSizeScale);
   const limb1Pt = { x: mid.x + tickUx * limbOffset, y: mid.y + tickUy * limbOffset };
   const limb2Pt = { x: mid.x - tickUx * limbOffset, y: mid.y - tickUy * limbOffset };
@@ -2370,7 +2569,7 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
   const computedFeatureTitle = isFaultLike
     ? faultRole === 'hanging_wall'
       ? `HW (${faultTypeShort})`
-      : faultRole === 'footwall'
+      : isFootWallRole
       ? `FW (${faultTypeShort})`
       : faultRole === 'fault_plane'
       ? `FP (${faultTypeShort})`
@@ -2387,52 +2586,184 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
 
   return (
     <g onClick={onClick} className={onClick ? 'cursor-pointer' : undefined}>
-      {(feature.featureType === 'shear_zone' ||
-        (isFaultLike && feature.faultSubType === 'shear_gouge')) && (
+      {/* IS 7422-5 Shear Zone / Fault Gouge Zone: gouge band backdrop + dual dashed shear boundaries */}
+      {isShearZoneFeature && (
+        <g>
+          <path
+            d={d}
+            fill="none"
+            stroke={isColor ? '#f3e8ff' : '#cbd5e1'}
+            strokeOpacity="0.65"
+            strokeWidth={shearHalfBand * 2}
+            strokeLinecap="round"
+          />
+          {shearLeftD && (
+            <path
+              d={shearLeftD}
+              fill="none"
+              stroke={strokeCol}
+              strokeWidth={Math.max(1.2, baseStrokeW * 0.48)}
+              strokeDasharray="7,4"
+              strokeLinecap="round"
+            />
+          )}
+          {shearRightD && (
+            <path
+              d={shearRightD}
+              fill="none"
+              stroke={strokeCol}
+              strokeWidth={Math.max(1.2, baseStrokeW * 0.48)}
+              strokeDasharray="7,4"
+              strokeLinecap="round"
+            />
+          )}
+        </g>
+      )}
+      {!isShearZoneFeature && (
         <path
           d={d}
           fill="none"
-          stroke={isColor ? '#f3e8ff' : '#cbd5e1'}
-          strokeWidth={Math.max(isCompactStrip ? 5 : 10, (isCompactStrip ? 9 : 18) * symSizeScale)}
+          stroke={strokeCol}
+          strokeWidth={isSelected ? baseStrokeW + 1.5 : baseStrokeW}
+          strokeDasharray={
+            feature.featureType === 'litho_contact'
+              ? '10,6'
+              : isFold && foldRole === 'fold_limb'
+              ? '8,4'
+              : isFold && foldRole === 'fold_crest'
+              ? '4,4'
+              : isFold
+              ? '14,5,3,5'
+              : feature.featureType === 'overbreak_cavity'
+              ? '7,4'
+              : isFaultLike && (faultRole === 'hanging_wall' || isFootWallRole)
+              ? '8,4'
+              : undefined
+          }
           strokeLinecap="round"
+          strokeLinejoin="round"
         />
       )}
-      <path
-        d={d}
-        fill="none"
-        stroke={strokeCol}
-        strokeWidth={isSelected ? baseStrokeW + 1.5 : baseStrokeW}
-        strokeDasharray={
-          feature.featureType === 'litho_contact'
-            ? '10,6'
-            : isFold && foldRole === 'fold_limb'
-            ? '8,4'
-            : isFold && foldRole === 'fold_crest'
-            ? '4,4'
-            : isFold
-            ? '14,5,3,5'
-            : feature.featureType === 'overbreak_cavity'
-            ? '6,4'
-            : isFaultLike && (faultRole === 'hanging_wall' || faultRole === 'footwall')
-            ? '8,4'
-            : undefined
-        }
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      {/* Sawtooth / Structural ticks along Fault Plane scaled by symbolSize and symbolDensity */}
-      {(isFaultLike || feature.featureType === 'overbreak_cavity') &&
+
+      {/* IS 7422-5 Fault Subtype Symbols along Fault Plane */}
+      {isFaultLike &&
+        !isShearZoneFeature &&
         faultRole !== 'hanging_wall' &&
-        faultRole !== 'footwall' &&
+        !isFootWallRole &&
         tickPts.map((tp, idx) => {
-          const h = (feature.featureType === 'fault' ? 8.5 : 10.5) * symSizeScale * hwSign;
-          const w = (feature.featureType === 'fault' ? 5 : 6.5) * symSizeScale;
+          const hwNx = tp.nx * hwNormalSign;
+          const hwNy = tp.ny * hwNormalSign;
+
+          if (resolvedFaultSub === 'thrust_fault') {
+            // IS 7422-5 Thrust Fault: filled sawtooth triangles pointing into overriding HW block
+            const th = 10.5 * symSizeScale;
+            const tw = 6 * symSizeScale;
+            return (
+              <polygon
+                key={idx}
+                points={`${tp.x + hwNx * th},${tp.y + hwNy * th} ${tp.x - tp.tx * tw},${tp.y - tp.ty * tw} ${tp.x + tp.tx * tw},${tp.y + tp.ty * tw}`}
+                fill={strokeCol}
+              />
+            );
+          }
+
+          if (resolvedFaultSub === 'reverse_fault') {
+            // IS 7422-5 Reverse Fault: solid rectangular bars on upthrown HW side
+            const bh = 7.2 * symSizeScale;
+            const bw = 4.2 * symSizeScale;
+            return (
+              <polygon
+                key={idx}
+                points={`${tp.x - tp.tx * bw},${tp.y - tp.ty * bw} ${tp.x + tp.tx * bw},${tp.y + tp.ty * bw} ${tp.x + tp.tx * bw + hwNx * bh},${tp.y + tp.ty * bw + hwNy * bh} ${tp.x - tp.tx * bw + hwNx * bh},${tp.y - tp.ty * bw + hwNy * bh}`}
+                fill={strokeCol}
+              />
+            );
+          }
+
+          if (resolvedFaultSub === 'strike_slip_fault') {
+            // IS 7422-5 Strike-Slip Fault: opposing parallel shear half-arrows on opposite sides
+            const off = 5.2 * symSizeScale;
+            const halfLen = 9.5 * symSizeScale;
+            const barb = 4.5 * symSizeScale;
+            const ax1 = tp.x + hwNx * off;
+            const ay1 = tp.y + hwNy * off;
+            const ax2 = tp.x - hwNx * off;
+            const ay2 = tp.y - hwNy * off;
+            const sw = Math.max(1.3, baseStrokeW * 0.48);
+            return (
+              <g key={idx} stroke={strokeCol} strokeWidth={sw} fill="none" strokeLinecap="round" strokeLinejoin="round">
+                <path
+                  d={`M ${ax1 - tp.tx * halfLen} ${ay1 - tp.ty * halfLen} L ${ax1 + tp.tx * halfLen} ${ay1 + tp.ty * halfLen} L ${ax1 + tp.tx * (halfLen - barb) + hwNx * barb} ${ay1 + tp.ty * (halfLen - barb) + hwNy * barb}`}
+                />
+                <path
+                  d={`M ${ax2 + tp.tx * halfLen} ${ay2 + tp.ty * halfLen} L ${ax2 - tp.tx * halfLen} ${ay2 - tp.ty * halfLen} L ${ax2 - tp.tx * (halfLen - barb) - hwNx * barb} ${ay2 - tp.ty * (halfLen - barb) - hwNy * barb}`}
+                />
+              </g>
+            );
+          }
+
+          if (resolvedFaultSub === 'oblique_fault') {
+            // IS 7422-5 Oblique-Slip Fault: HW downthrow bar+dot & opposing strike-slip half-arrow
+            const barLen = 8.5 * symSizeScale;
+            const off = 5.5 * symSizeScale;
+            const halfLen = 8.5 * symSizeScale;
+            const barb = 4.0 * symSizeScale;
+            const sw = Math.max(1.3, baseStrokeW * 0.48);
+            const tipX = tp.x + hwNx * barLen;
+            const tipY = tp.y + hwNy * barLen;
+            const ax1 = tp.x + hwNx * off + tp.tx * (5 * symSizeScale);
+            const ay1 = tp.y + hwNy * off + tp.ty * (5 * symSizeScale);
+            const ax2 = tp.x - hwNx * off - tp.tx * (3 * symSizeScale);
+            const ay2 = tp.y - hwNy * off - tp.ty * (3 * symSizeScale);
+            return (
+              <g key={idx} stroke={strokeCol} strokeWidth={sw} fill="none" strokeLinecap="round" strokeLinejoin="round">
+                <line x1={tp.x} y1={tp.y} x2={tipX} y2={tipY} />
+                <circle cx={tipX} cy={tipY} r={2.3 * symSizeScale} fill={strokeCol} stroke="none" />
+                <path
+                  d={`M ${ax1 - tp.tx * halfLen * 0.6} ${ay1 - tp.ty * halfLen * 0.6} L ${ax1 + tp.tx * halfLen * 0.7} ${ay1 + tp.ty * halfLen * 0.7} L ${ax1 + tp.tx * (halfLen * 0.7 - barb) + hwNx * barb} ${ay1 + tp.ty * (halfLen * 0.7 - barb) + hwNy * barb}`}
+                />
+                <path
+                  d={`M ${ax2 + tp.tx * halfLen * 0.7} ${ay2 + tp.ty * halfLen * 0.7} L ${ax2 - tp.tx * halfLen * 0.7} ${ay2 - tp.ty * halfLen * 0.7} L ${ax2 - tp.tx * (halfLen * 0.7 - barb) - hwNx * barb} ${ay2 - tp.ty * (halfLen * 0.7 - barb) - hwNy * barb}`}
+                />
+              </g>
+            );
+          }
+
+          // IS 7422-5 Normal Fault (default): perpendicular downthrow bar tick & filled dot on HW side
+          const barLen = 8.8 * symSizeScale;
+          const tipX = tp.x + hwNx * barLen;
+          const tipY = tp.y + hwNy * barLen;
           return (
-            <polygon
-              key={idx}
-              points={`${tp.x + tp.nx * h},${tp.y + tp.ny * h} ${tp.x - tp.tx * w},${tp.y - tp.ty * w} ${tp.x + tp.tx * w},${tp.y + tp.ty * w}`}
-              fill={strokeCol}
-            />
+            <g key={idx}>
+              <line
+                x1={tp.x}
+                y1={tp.y}
+                x2={tipX}
+                y2={tipY}
+                stroke={strokeCol}
+                strokeWidth={Math.max(1.4, baseStrokeW * 0.52)}
+                strokeLinecap="round"
+              />
+              <circle cx={tipX} cy={tipY} r={2.5 * symSizeScale} fill={strokeCol} />
+            </g>
+          );
+        })}
+
+      {/* IS 7422-5 / ISRM Overbreak / Cavity Boundary: open alternating hachure ticks into cavity side */}
+      {feature.featureType === 'overbreak_cavity' &&
+        tickPts.map((tp, idx) => {
+          const hwNx = tp.nx * hwNormalSign;
+          const hwNy = tp.ny * hwNormalSign;
+          const hMain = 9.5 * symSizeScale;
+          const hSub = 5.5 * symSizeScale;
+          const sw = Math.max(1.2, baseStrokeW * 0.5);
+          const subX = tp.x + tp.tx * (8 * symSizeScale);
+          const subY = tp.y + tp.ty * (8 * symSizeScale);
+          return (
+            <g key={idx} stroke={strokeCol} strokeWidth={sw} strokeLinecap="round">
+              <line x1={tp.x} y1={tp.y} x2={tp.x + hwNx * hMain} y2={tp.y + hwNy * hMain} />
+              <line x1={subX} y1={subY} x2={subX + hwNx * hSub} y2={subY + hwNy * hSub} />
+            </g>
           );
         })}
 
@@ -2441,7 +2772,7 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
         isFaultLike &&
         (faultRole === 'fault_complete' ||
           faultRole === 'hanging_wall' ||
-          faultRole === 'footwall') &&
+          isFootWallRole) &&
         feature.showHwFw !== false && (
           <g>
             {(faultRole === 'fault_complete' || faultRole === 'hanging_wall') && (
@@ -2473,11 +2804,11 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
                 </text>
               </g>
             )}
-            {(faultRole === 'fault_complete' || faultRole === 'footwall') && (
+            {(faultRole === 'fault_complete' || isFootWallRole) && (
               <g
                 transform={`translate(${
-                  faultRole === 'footwall' ? mid.x : fwPt.x
-                }, ${faultRole === 'footwall' ? mid.y - 18 : fwPt.y})`}
+                  isFootWallRole ? mid.x : fwPt.x
+                }, ${isFootWallRole ? mid.y - 18 : fwPt.y})`}
               >
                 <rect
                   x="-22"
@@ -2505,33 +2836,41 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
           </g>
         )}
 
-      {feature.featureType === 'shear_zone' &&
+      {/* IS 7422-5 Shear Zone / Fault Gouge Braided S-C Lenses */}
+      {isShearZoneFeature &&
         tickPts.map((tp, idx) => {
-          const sx = 6 * symSizeScale;
-          const sy = 5 * symSizeScale;
+          const lx = 11 * symSizeScale;
+          const ly = shearHalfBand * 0.72;
+          const sw = Math.max(1.15, baseStrokeW * 0.45);
           return (
-            <line
-              key={idx}
-              x1={tp.x - tp.nx * sy - tp.tx * sx}
-              y1={tp.y - tp.ny * sy - tp.ty * sx}
-              x2={tp.x + tp.nx * sy + tp.tx * sx}
-              y2={tp.y + tp.ny * sy + tp.ty * sx}
-              stroke={strokeCol}
-              strokeWidth={Math.max(1.2, baseStrokeW * 0.55)}
-            />
+            <g key={idx} stroke={strokeCol} strokeWidth={sw} fill="none" strokeLinecap="round">
+              <path
+                d={`M ${tp.x - tp.tx * lx} ${tp.y - tp.ty * lx} Q ${tp.x + tp.nx * ly} ${tp.y + tp.ny * ly}, ${tp.x + tp.tx * lx} ${tp.y + tp.ty * lx} Q ${tp.x - tp.nx * ly} ${tp.y - tp.ny * ly}, ${tp.x - tp.tx * lx} ${tp.y - tp.ty * lx}`}
+              />
+              <line
+                x1={tp.x - tp.nx * (ly * 0.55) - tp.tx * (lx * 0.38)}
+                y1={tp.y - tp.ny * (ly * 0.55) - tp.ty * (lx * 0.38)}
+                x2={tp.x + tp.nx * (ly * 0.55) + tp.tx * (lx * 0.38)}
+                y2={tp.y + tp.ny * (ly * 0.55) + tp.ty * (lx * 0.38)}
+              />
+            </g>
           );
         })}
 
-      {/* Fold Axis, Fold Limb & Fold Crest Symbols */}
+      {/* IS 7422-5 Fold Axis, Subtype Symbols, Fold Limb & Fold Crest Symbols */}
       {isFold &&
         tickPts.map((tp, idx) => {
           const aLen = 10 * symSizeScale;
           const aHead = 4 * symSizeScale;
+          const hwNx = tp.nx * hwNormalSign;
+          const hwNy = tp.ny * hwNormalSign;
+          const sw = Math.max(1.2, baseStrokeW * 0.5);
+
           if (foldRole === 'fold_crest') {
             return (
               <path
                 key={idx}
-                d={`M ${tp.x - tp.tx * 7} ${tp.y - tp.ty * 7} Q ${tp.x + tp.nx * 9 * symSizeScale} ${tp.y + tp.ny * 9 * symSizeScale}, ${tp.x + tp.tx * 7} ${tp.y + tp.ty * 7}`}
+                d={`M ${tp.x - tp.tx * 7} ${tp.y - tp.ty * 7} Q ${tp.x + hwNx * 9 * symSizeScale} ${tp.y + hwNy * 9 * symSizeScale}, ${tp.x + tp.tx * 7} ${tp.y + tp.ty * 7}`}
                 fill="none"
                 stroke={strokeCol}
                 strokeWidth={isCompactStrip ? '1.3' : '2'}
@@ -2544,13 +2883,138 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
                 key={idx}
                 x1={tp.x}
                 y1={tp.y}
-                x2={tp.x + tp.nx * 8 * symSizeScale}
-                y2={tp.y + tp.ny * 8 * symSizeScale}
+                x2={tp.x + hwNx * 8 * symSizeScale}
+                y2={tp.y + hwNy * 8 * symSizeScale}
                 stroke={strokeCol}
                 strokeWidth={isCompactStrip ? '1.3' : '2'}
               />
             );
           }
+
+          if (foldSub === 'overturned_fold') {
+            // IS 7422-5 Overturned Fold: U-bent twin arrows curving around to point on same limb side
+            const spanT = 4.5 * symSizeScale;
+            const reachN = 10.5 * symSizeScale;
+            const loopN = 14.5 * symSizeScale;
+            const p1x = tp.x - tp.tx * spanT;
+            const p1y = tp.y - tp.ty * spanT;
+            const p2x = tp.x + tp.tx * spanT;
+            const p2y = tp.y + tp.ty * spanT;
+            const tip1x = p1x + hwNx * reachN;
+            const tip1y = p1y + hwNy * reachN;
+            const tip2x = p2x + hwNx * reachN;
+            const tip2y = p2y + hwNy * reachN;
+            const c1x = p1x - hwNx * loopN;
+            const c1y = p1y - hwNy * loopN;
+            const c2x = p2x - hwNx * loopN;
+            const c2y = p2y - hwNy * loopN;
+            return (
+              <g key={idx}>
+                <path
+                  d={`M ${tip1x} ${tip1y} L ${p1x - hwNx * 6 * symSizeScale} ${p1y - hwNy * 6 * symSizeScale} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2x - hwNx * 6 * symSizeScale} ${p2y - hwNy * 6 * symSizeScale} L ${tip2x} ${tip2y}`}
+                  fill="none"
+                  stroke={strokeCol}
+                  strokeWidth={sw}
+                  strokeLinecap="round"
+                />
+                <polygon
+                  points={`${tip1x + hwNx * aHead},${tip1y + hwNy * aHead} ${tip1x - tp.tx * aHead * 0.8},${tip1y - tp.ty * aHead * 0.8} ${tip1x + tp.tx * aHead * 0.8},${tip1y + tp.ty * aHead * 0.8}`}
+                  fill={strokeCol}
+                />
+                <polygon
+                  points={`${tip2x + hwNx * aHead},${tip2y + hwNy * aHead} ${tip2x - tp.tx * aHead * 0.8},${tip2y - tp.ty * aHead * 0.8} ${tip2x + tp.tx * aHead * 0.8},${tip2y + tp.ty * aHead * 0.8}`}
+                  fill={strokeCol}
+                />
+              </g>
+            );
+          }
+
+          if (foldSub === 'chevron_fold') {
+            // IS 7422-5 Chevron / Kink Fold: sharp angular V-kink chevron limb ticks straddling the axis
+            const kinkT = 6.5 * symSizeScale;
+            const wingN = 8.5 * symSizeScale;
+            return (
+              <g key={idx} fill="none" stroke={strokeCol} strokeWidth={sw * 1.15} strokeLinecap="round" strokeLinejoin="round">
+                <path
+                  d={`M ${tp.x - tp.tx * kinkT - hwNx * wingN} ${tp.y - tp.ty * kinkT - hwNy * wingN} L ${tp.x} ${tp.y} L ${tp.x - tp.tx * kinkT + hwNx * wingN} ${tp.y - tp.ty * kinkT + hwNy * wingN}`}
+                />
+                <path
+                  d={`M ${tp.x + tp.tx * (kinkT * 0.85) - hwNx * (wingN * 0.75)} ${tp.y + tp.ty * (kinkT * 0.85) - hwNy * (wingN * 0.75)} L ${tp.x + tp.tx * (kinkT * 1.45)} ${tp.y + tp.ty * (kinkT * 1.45)} L ${tp.x + tp.tx * (kinkT * 0.85) + hwNx * (wingN * 0.75)} ${tp.y + tp.ty * (kinkT * 0.85) + hwNy * (wingN * 0.75)}`}
+                />
+              </g>
+            );
+          }
+
+          if (foldSub === 'recumbent_fold') {
+            // IS 7422-5 Recumbent Fold: double-loop recumbent limb arrows across sub-horizontal trace
+            const spanT = 6 * symSizeScale;
+            const reachN = 10 * symSizeScale;
+            const axStart = tp.x - tp.tx * spanT - hwNx * reachN;
+            const ayStart = tp.y - tp.ty * spanT - hwNy * reachN;
+            const axEnd = tp.x + tp.tx * spanT + hwNx * reachN;
+            const ayEnd = tp.y + tp.ty * spanT + hwNy * reachN;
+            return (
+              <g key={idx}>
+                <path
+                  d={`M ${axStart} ${ayStart} C ${tp.x - tp.tx * spanT + hwNx * reachN * 1.2} ${tp.y - tp.ty * spanT + hwNy * reachN * 1.2}, ${tp.x + tp.tx * spanT - hwNx * reachN * 1.2} ${tp.y + tp.ty * spanT - hwNy * reachN * 1.2}, ${axEnd} ${ayEnd}`}
+                  fill="none"
+                  stroke={strokeCol}
+                  strokeWidth={sw}
+                  strokeLinecap="round"
+                />
+                <polygon
+                  points={`${axStart - hwNx * aHead},${ayStart - hwNy * aHead} ${axStart - tp.tx * aHead * 0.85},${ayStart - tp.ty * aHead * 0.85} ${axStart + tp.tx * aHead * 0.85},${ayStart + tp.ty * aHead * 0.85}`}
+                  fill={strokeCol}
+                />
+                <polygon
+                  points={`${axEnd + hwNx * aHead},${ayEnd + hwNy * aHead} ${axEnd - tp.tx * aHead * 0.85},${ayEnd - tp.ty * aHead * 0.85} ${axEnd + tp.tx * aHead * 0.85},${ayEnd + tp.ty * aHead * 0.85}`}
+                  fill={strokeCol}
+                />
+              </g>
+            );
+          }
+
+          if (foldSub === 'isoclinal_fold') {
+            // IS 7422-5 Isoclinal Fold: parallel paired same-way limb dip arrows
+            const sepT = 3.8 * symSizeScale;
+            const p1x = tp.x - tp.tx * sepT;
+            const p1y = tp.y - tp.ty * sepT;
+            const p2x = tp.x + tp.tx * sepT;
+            const p2y = tp.y + tp.ty * sepT;
+            const tip1x = p1x + hwNx * aLen;
+            const tip1y = p1y + hwNy * aLen;
+            const tip2x = p2x + hwNx * aLen;
+            const tip2y = p2y + hwNy * aLen;
+            return (
+              <g key={idx}>
+                <line
+                  x1={p1x - hwNx * (aLen * 0.65)}
+                  y1={p1y - hwNy * (aLen * 0.65)}
+                  x2={tip1x}
+                  y2={tip1y}
+                  stroke={strokeCol}
+                  strokeWidth={sw}
+                />
+                <line
+                  x1={p2x - hwNx * (aLen * 0.65)}
+                  y1={p2y - hwNy * (aLen * 0.65)}
+                  x2={tip2x}
+                  y2={tip2y}
+                  stroke={strokeCol}
+                  strokeWidth={sw}
+                />
+                <polygon
+                  points={`${tip1x + hwNx * aHead},${tip1y + hwNy * aHead} ${tip1x - tp.tx * aHead * 0.8},${tip1y - tp.ty * aHead * 0.8} ${tip1x + tp.tx * aHead * 0.8},${tip1y + tp.ty * aHead * 0.8}`}
+                  fill={strokeCol}
+                />
+                <polygon
+                  points={`${tip2x + hwNx * aHead},${tip2y + hwNy * aHead} ${tip2x - tp.tx * aHead * 0.8},${tip2y - tp.ty * aHead * 0.8} ${tip2x + tp.tx * aHead * 0.8},${tip2y + tp.ty * aHead * 0.8}`}
+                  fill={strokeCol}
+                />
+              </g>
+            );
+          }
+
           return (
             <g key={idx}>
               <line
@@ -2559,9 +3023,9 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
                 x2={tp.x + tp.nx * aLen}
                 y2={tp.y + tp.ny * aLen}
                 stroke={strokeCol}
-                strokeWidth={Math.max(1.2, baseStrokeW * 0.5)}
+                strokeWidth={sw}
               />
-              {isSyncline ? (
+              {foldSub === 'syncline' ? (
                 <>
                   <polygon
                     points={`${tp.x + tp.nx * 2},${tp.y + tp.ny * 2} ${tp.x + tp.nx * (2 + aHead) - tp.tx * aHead},${tp.y + tp.ny * (2 + aHead) - tp.ty * aHead} ${tp.x + tp.nx * (2 + aHead) + tp.tx * aHead},${tp.y + tp.ny * (2 + aHead) + tp.ty * aHead}`}
@@ -2671,30 +3135,36 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
 
       {feature.featureType === 'litho_contact' &&
         tickPts.map((tp, idx) => {
-          const cLen = 5.5 * symSizeScale;
+          const cLen = 4.8 * symSizeScale;
+          const hwNx = tp.nx * hwNormalSign;
+          const hwNy = tp.ny * hwNormalSign;
           return (
             <line
               key={idx}
               x1={tp.x}
               y1={tp.y}
-              x2={tp.x + tp.nx * cLen}
-              y2={tp.y + tp.ny * cLen}
+              x2={tp.x + hwNx * cLen}
+              y2={tp.y + hwNy * cLen}
               stroke={strokeCol}
-              strokeWidth={Math.max(1.1, baseStrokeW * 0.5)}
+              strokeWidth={Math.max(1.1, baseStrokeW * 0.45)}
             />
           );
         })}
 
-      {/* Perpendicular Dip Direction Tick & Tip Dot at Midpoint */}
-      <line
-        x1={mid.x}
-        y1={mid.y}
-        x2={tickX}
-        y2={tickY}
-        stroke={strokeCol}
-        strokeWidth={isCompactStrip ? '1.5' : '2.4'}
-      />
-      <circle cx={tickX} cy={tickY} r={(isCompactStrip ? 1.8 : 2.4) * Math.sqrt(symSizeScale)} fill={strokeCol} />
+      {/* Perpendicular Dip Direction Tick & Tip Dot at Midpoint (only after manual Compass input) */}
+      {feature.orientationMeasured !== false && (
+        <>
+          <line
+            x1={mid.x}
+            y1={mid.y}
+            x2={tickX}
+            y2={tickY}
+            stroke={strokeCol}
+            strokeWidth={isCompactStrip ? '1.5' : '2.4'}
+          />
+          <circle cx={tickX} cy={tickY} r={(isCompactStrip ? 1.8 : 2.4) * Math.sqrt(symSizeScale)} fill={strokeCol} />
+        </>
+      )}
 
       {/* Clean inline structural label placed directly ON the feature line at its free segment */}
       <g transform={`translate(${inlineLabelSample.x.toFixed(1)}, ${inlineLabelSample.y.toFixed(1)}) rotate(${inlineLabelSample.deg.toFixed(1)})`}>
@@ -2711,8 +3181,9 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
           strokeWidth={isCompactStrip ? '2.5' : '3.4'}
           paintOrder="stroke"
         >
-          {computedFeatureTitle} {String(feature.dipDirection).padStart(3, '0')}°/
-          {feature.dipAmount}°
+          {feature.orientationMeasured !== false
+            ? `${computedFeatureTitle} ${String(feature.dipDirection).padStart(3, '0')}°/${feature.dipAmount}°`
+            : computedFeatureTitle}
         </text>
       </g>
     </g>
@@ -3153,19 +3624,23 @@ export const FieldDipSurfaceSvgElement: React.FC<{
           strokeDasharray="6,3"
         />
       )}
-      {/* Dip facet orientation symbol & clean interior text (NO bulky box) */}
-      <circle cx={centroid.x} cy={centroid.y - 8} r="3" fill={groupColor} />
-      <line
-        x1={centroid.x}
-        y1={centroid.y - 8}
-        x2={arrowX}
-        y2={arrowY}
-        stroke={groupColor}
-        strokeWidth="2"
-      />
+      {/* Dip facet orientation symbol & clean interior text (dip values shown only after manual Compass input) */}
+      {surface.orientationMeasured !== false && (
+        <>
+          <circle cx={centroid.x} cy={centroid.y - 8} r="3" fill={groupColor} />
+          <line
+            x1={centroid.x}
+            y1={centroid.y - 8}
+            x2={arrowX}
+            y2={arrowY}
+            stroke={groupColor}
+            strokeWidth="2"
+          />
+        </>
+      )}
       <text
         x={centroid.x}
-        y={centroid.y + 8}
+        y={surface.orientationMeasured !== false ? centroid.y + 8 : centroid.y + 4}
         textAnchor="middle"
         fontSize="12"
         fontWeight="bold"
@@ -3175,8 +3650,11 @@ export const FieldDipSurfaceSvgElement: React.FC<{
         strokeWidth="3.5"
         paintOrder="stroke"
       >
-        {setPrefix}
-        {String(surface.dipDirection).padStart(3, '0')}°/{surface.dipAmount}°
+        {surface.orientationMeasured !== false
+          ? `${setPrefix}${String(surface.dipDirection).padStart(3, '0')}°/${surface.dipAmount}°`
+          : surface.setId === 'unassigned'
+          ? 'Dip'
+          : surface.setId}
       </text>
     </g>
   );
@@ -3304,8 +3782,11 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
   rememberedRocks?: FieldRememberedRockItem[];
   colorMode?: 'color' | 'bw';
   topStripOnly?: boolean;
+  hideLegend?: boolean;
   customViewBox?: string;
+  svgClassName?: string;
   interactiveOverlay?: React.ReactNode;
+  fullSvgOverlay?: React.ReactNode;
   onSvgPointerDown?: (e: React.PointerEvent<SVGSVGElement>) => void;
   onSvgPointerMove?: (e: React.PointerEvent<SVGSVGElement>) => void;
   onSvgPointerUp?: (e: React.PointerEvent<SVGSVGElement>) => void;
@@ -3316,8 +3797,11 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
   rememberedRocks = [],
   colorMode = 'color',
   topStripOnly = false,
+  hideLegend = false,
   customViewBox,
+  svgClassName,
   interactiveOverlay,
+  fullSvgOverlay,
   onSvgPointerDown,
   onSvgPointerMove,
   onSvgPointerUp,
@@ -3540,7 +4024,8 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
               sx = Math.max(0, Math.min(1, mp.y / wallHeightM));
               sy = Math.max(0, Math.min(1, (pullLengthM - mp.x) / pullLengthM));
             } else if (panel === 'crown') {
-              sx = Math.max(0, Math.min(1, mp.x / widthM));
+              const crownSpanM = Math.max(0.5, computeCrownLengthMeters(location) || widthM);
+              sx = Math.max(0, Math.min(1, mp.x / crownSpanM));
               sy = Math.max(0, Math.min(1, (pullLengthM - mp.y) / pullLengthM));
             } else if (panel === 'right_wall' || panel === 'shaft_sn') {
               sx = Math.max(0, Math.min(1, (wallHeightM - mp.y) / wallHeightM));
@@ -3564,7 +4049,11 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
       panelGeom
     ) {
       const faceTraces = round.jointTraces.filter(
-        (t) => t.panel === 'face' && t.points && t.points.length >= 2
+        (t) =>
+          t.panel === 'face' &&
+          !t.isProjectedCut &&
+          t.points &&
+          t.points.length >= 2
       );
       const spatialGeom: TunnelSpatialGeometry = {
         widthM: location.widthM,
@@ -3572,9 +4061,26 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
         wallHeightM: location.wallHeightM || location.heightM * 0.58,
         pullLengthM: round.pullLengthMeters || 3.5,
         driveAzimuthDeg: round.tunnelDriveDirection || 0,
+        tunnelShape: location.shape as any,
+        mappingDomain: location.mappingDomain,
+        hasLeftWall: faceGeom.hasLeftWall,
+        hasRightWall: faceGeom.hasRightWall,
+        hasCrown: faceGeom.hasCrown,
       };
+      const archTable = computeRoofArchArcLengthTable(spatialGeom);
       for (const ft of faceTraces) {
         if (typeof ft.dipDirection !== 'number' || typeof ft.dipAmount !== 'number') continue;
+        if (ft.enabledCutPanels?.[panel] === false) continue;
+        if (
+          round.jointTraces.some(
+            (existing) =>
+              existing.isProjectedCut &&
+              existing.projectedFromId === ft.id &&
+              existing.panel === panel
+          )
+        ) {
+          continue;
+        }
         const anchor = deriveAnchorPointFromPoints(ft.points, 'face', spatialGeom);
         const plane = constructJointPlane(
           ft.dipDirection,
@@ -3592,8 +4098,6 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
 
         if (panel === 'left_wall' && inter.leftWall && inter.leftWall.lengthM > 0.05) {
           seg = inter.leftWall;
-          // seg.p1.x, seg.p2.x is pull distance [0..pullLengthM]
-          // seg.p1.y, seg.p2.y is height from floor [0..wallHeightM]
           const sx1 = Math.max(0, Math.min(1, seg.p1.y / spatialGeom.wallHeightM));
           const sy1 = Math.max(0, Math.min(1, 1 - seg.p1.x / spatialGeom.pullLengthM));
           const sx2 = Math.max(0, Math.min(1, seg.p2.y / spatialGeom.wallHeightM));
@@ -3609,27 +4113,42 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
         } else if (panel === 'crown' && inter.crown && inter.crown.lengthM > 0.05) {
           seg = inter.crown;
           if (inter.crown.curvedPoints && inter.crown.curvedPoints.length >= 2) {
-            const mappedCurve = inter.crown.curvedPoints.map((cp) => {
-              const sx = Math.max(0, Math.min(1, cp.y / spatialGeom.widthM));
-              const sy = Math.max(0, Math.min(1, 1 - cp.x / spatialGeom.pullLengthM));
-              return {
-                x: Number((targetBoxX + sx * targetBoxW).toFixed(1)),
-                y: Number((targetBoxY + sy * targetBoxH).toFixed(1)),
-              };
-            });
+            const mapCrownPts = (pts: { x: number; y: number; arcU?: number }[]) =>
+              pts.map((cp) => {
+                const sx = Math.max(0, Math.min(1, cp.arcU ?? archTable.yToArcU(cp.y)));
+                const sy = Math.max(0, Math.min(1, 1 - cp.x / spatialGeom.pullLengthM));
+                return {
+                  x: Number((targetBoxX + sx * targetBoxW).toFixed(1)),
+                  y: Number((targetBoxY + sy * targetBoxH).toFixed(1)),
+                };
+              });
             projectedFaceTraces.push({
               ...ft,
               id: `proj-${panel}-${ft.id}`,
               panel,
-              points: mappedCurve,
+              points: mapCrownPts(inter.crown.curvedPoints),
+              isProjectedCut: true,
+              projectedFromId: ft.id,
             });
+            if (inter.crown.secondaryCurvedSegments) {
+              inter.crown.secondaryCurvedSegments.forEach((sec, secIdx) => {
+                if (sec.points2D.length >= 2) {
+                  projectedFaceTraces.push({
+                    ...ft,
+                    id: `proj-${panel}-${ft.id}-s${secIdx}`,
+                    panel,
+                    points: mapCrownPts(sec.points2D),
+                    isProjectedCut: true,
+                    projectedFromId: ft.id,
+                  });
+                }
+              });
+            }
             seg = undefined;
           } else {
-            // seg.p1.x, seg.p2.x is pull distance [0..pullLengthM]
-            // seg.p1.y, seg.p2.y is lateral position from Left Springline [0..widthM]
-            const sx1 = Math.max(0, Math.min(1, seg.p1.y / spatialGeom.widthM));
+            const sx1 = Math.max(0, Math.min(1, archTable.yToArcU(seg.p1.y)));
             const sy1 = Math.max(0, Math.min(1, 1 - seg.p1.x / spatialGeom.pullLengthM));
-            const sx2 = Math.max(0, Math.min(1, seg.p2.y / spatialGeom.widthM));
+            const sx2 = Math.max(0, Math.min(1, archTable.yToArcU(seg.p2.y)));
             const sy2 = Math.max(0, Math.min(1, 1 - seg.p2.x / spatialGeom.pullLengthM));
             p1Mapped = {
               x: Number((targetBoxX + sx1 * targetBoxW).toFixed(1)),
@@ -3642,8 +4161,6 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
           }
         } else if (panel === 'right_wall' && inter.rightWall && inter.rightWall.lengthM > 0.05) {
           seg = inter.rightWall;
-          // seg.p1.x, seg.p2.x is pull distance [0..pullLengthM]
-          // seg.p1.y, seg.p2.y is height from floor [0..wallHeightM], 0 at floor -> sx=1; wallHeightM at springline -> sx=0
           const sx1 = Math.max(0, Math.min(1, 1 - seg.p1.y / spatialGeom.wallHeightM));
           const sy1 = Math.max(0, Math.min(1, 1 - seg.p1.x / spatialGeom.pullLengthM));
           const sx2 = Math.max(0, Math.min(1, 1 - seg.p2.y / spatialGeom.wallHeightM));
@@ -3664,6 +4181,8 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
             id: `proj-${panel}-${ft.id}`,
             panel,
             points: [p1Mapped, p2Mapped],
+            isProjectedCut: true,
+            projectedFromId: ft.id,
           });
         }
       }
@@ -3914,14 +4433,7 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
             ? Math.max(0.95, Math.min(1.9, rawTrW * 0.45))
             : Math.max(1.1, Math.min(2.6, rawTrW * 0.65));
           const lbl = inlineLabels[tr.id];
-          const isStrikeOnlyTr = isStrikeOnlyHorizontalPanel(
-            tr.panel,
-            isVerticalShaftForTraces
-          );
-          const isConfirmed3D =
-            isStrikeOnlyTr &&
-            Boolean(tr.inspection3D && tr.inspection3D.isOrientationComplete !== false);
-          const showDipTick = !isStrikeOnlyTr || isConfirmed3D;
+          const showDipTick = tr.orientationMeasured !== false;
           const {
             mid,
             ux: tickUx,
@@ -3942,6 +4454,13 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
                 fill="none"
                 stroke={strokeColor}
                 strokeWidth={trW}
+                strokeDasharray={
+                  tr.isProjectedCut
+                    ? tr.projectedSourceType === 'dip_surface'
+                      ? '4,3'
+                      : '5,3'
+                    : undefined
+                }
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -4139,7 +4658,9 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
   const stripY = rawStripY;
   const legendBoxY = Math.round(faceTargetY + faceTargetH + 26);
   const legendBoxH = 34 + legendRows * 20;
-  const fullReportSvgH = Math.max(540, Math.round(legendBoxY + legendBoxH + 16));
+  const fullReportSvgH = hideLegend
+    ? Math.max(460, Math.round(faceTargetY + faceTargetH + 22))
+    : Math.max(540, Math.round(legendBoxY + legendBoxH + 16));
 
   return (
     <svg
@@ -4153,9 +4674,12 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
       onPointerMove={onSvgPointerMove}
       onPointerUp={onSvgPointerUp}
       onPointerCancel={onSvgPointerUp}
-      className={`w-full h-auto select-none touch-none ${
-        topStripOnly ? 'bg-transparent' : 'bg-white'
-      }`}
+      className={
+        svgClassName ||
+        `w-full h-auto select-none touch-none ${
+          topStripOnly ? 'bg-transparent' : 'bg-white'
+        }`
+      }
     >
       <FieldMonochromeGeologicalPatterns
         prefix="sheetpat"
@@ -5338,6 +5862,8 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
           })()}
 
           {/* Legend Box Positioned Directly BELOW BOTH the Strip and Tunnel Face */}
+          {!hideLegend && (
+            <>
           <rect
             x={legendBoxX}
             y={legendBoxY}
@@ -5481,8 +6007,11 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
               No joint sets mapped on canvas
             </text>
           )}
+            </>
+          )}
         </g>
       )}
+      {fullSvgOverlay}
     </svg>
   );
 };

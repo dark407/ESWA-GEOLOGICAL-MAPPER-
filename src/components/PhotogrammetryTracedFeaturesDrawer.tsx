@@ -208,7 +208,15 @@ export const PhotogrammetryTracedFeaturesDrawer: React.FC<PhotogrammetryTracedFe
                     </td>
 
                     <td className="py-1.5 px-2">
-                      {joint.strike != null && joint.dip != null ? (
+                      {joint.surface === 'crown' ? (
+                        joint.dipDirection != null && joint.dip != null ? (
+                          <span className="text-amber-300 font-mono">
+                            {formatAccurateAngle(joint.dipDirection)}° / {formatAccurateAngle(joint.dip)}°
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">—</span>
+                        )
+                      ) : joint.strike != null && joint.dip != null ? (
                         <span>
                           {formatAccurateAngle(joint.strike)}° / {formatAccurateAngle(joint.dip)}°
                         </span>

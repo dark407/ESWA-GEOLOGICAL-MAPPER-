@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Cloud, CloudOff, LogOut, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Cloud, CloudOff, HardDrive, LogOut, RefreshCw, ShieldCheck } from 'lucide-react';
 import {
   EngineeringSyncStatus,
   flushPendingEngineeringQueue,
@@ -14,6 +14,10 @@ import {
   signOutGoogleAccount,
   syncUserWorkspaceToCloud,
 } from '../engine/userCloudAndPackageEngine';
+import {
+  firestoreQuotaExceeded,
+  resetCloudSyncGuards,
+} from '../firebase';
 
 export interface GoogleCloudSyncHeaderControlProps {
   googleUser: GoogleUserAccountInfo | null | undefined;
@@ -36,10 +40,36 @@ export const GoogleCloudSyncHeaderControl: React.FC<
     getEngineeringSyncStatus()
   );
   const [isBusy, setIsBusy] = useState(false);
+  const [feedbackNote, setFeedbackNote] = useState<string | null>(null);
 
   useEffect(() => {
     return subscribeEngineeringSyncStatus(setSyncStatus);
   }, []);
+
+  const showTempNote = (msg: string) => {
+    setFeedbackNote(msg);
+    window.setTimeout(() => {
+      setFeedbackNote((prev) => (prev === msg ? null : prev));
+    }, 5000);
+  };
+
+  const runFullTwoWayGmailSync = async (user: GoogleUserAccountInfo) => {
+    resetCloudSyncGuards();
+    // 1. Pull cloud data from any other app using this Gmail first & merge safely into local storage
+    const pullRes = await pullUserWorkspaceFromCloud();
+    // 2. Flush queued edits and push the merged complete local workspace to this Gmail account
+    await flushPendingEngineeringQueue({ allowCloud: true });
+    const pushRes = await syncUserWorkspaceToCloud(user);
+    await pullEngineeringModulesFromServerAndCloud({ allowCloud: true });
+
+    if (pullRes.quotaExceeded || pushRes.quotaExceeded || firestoreQuotaExceeded) {
+      showTempNote('Quota limit — saved locally');
+    } else if (pushRes.synced || pullRes.pulled) {
+      showTempNote('Synced');
+    } else {
+      showTempNote('Local saved');
+    }
+  };
 
   const handleSignIn = async () => {
     setIsBusy(true);
@@ -47,9 +77,7 @@ export const GoogleCloudSyncHeaderControl: React.FC<
       const res = await signInWithGoogleAccount({ preferPopup: true });
       if (res.user) {
         onUserChanged?.(res.user);
-        await flushPendingEngineeringQueue();
-        await syncUserWorkspaceToCloud(res.user);
-        await pullEngineeringModulesFromServerAndCloud();
+        await runFullTwoWayGmailSync(res.user);
       } else if (res.requiresEmailPrompt) {
         onOpenSettingsAccount?.();
       }
@@ -59,14 +87,10 @@ export const GoogleCloudSyncHeaderControl: React.FC<
   };
 
   const handleManualSync = async () => {
+    if (!googleUser) return;
     setIsBusy(true);
     try {
-      await flushPendingEngineeringQueue();
-      if (googleUser) {
-        await syncUserWorkspaceToCloud(googleUser);
-        await pullUserWorkspaceFromCloud();
-      }
-      await pullEngineeringModulesFromServerAndCloud();
+      await runFullTwoWayGmailSync(googleUser);
     } finally {
       setIsBusy(false);
     }
@@ -77,6 +101,7 @@ export const GoogleCloudSyncHeaderControl: React.FC<
     try {
       await signOutGoogleAccount();
       onUserChanged?.(null);
+      setFeedbackNote(null);
     } finally {
       setIsBusy(false);
     }
@@ -106,26 +131,23 @@ export const GoogleCloudSyncHeaderControl: React.FC<
             ? { borderColor: `${accentBorderColor}45` }
             : undefined
         }
-        title="Optional Google Sign-In for cloud sync across devices (works 100% offline with 1-PC license too)"
+        title="Default: Local Storage Only (0 cloud quota used). Add your Gmail and click Sync to access your data in another app with the same Gmail account."
       >
-        <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-white text-[10px] font-black text-sky-700 border border-slate-300 shrink-0">
-          G
-        </span>
+        <HardDrive className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`} />
         <span className="font-semibold">
-          {isBusy ? 'Connecting...' : 'Google Sign-In'}
+          {isBusy ? 'Connecting...' : 'Local Only · Add Gmail'}
         </span>
       </button>
     );
   }
 
-  const stateBadgeLabel =
-    syncStatus.state === 'syncing' || isBusy
-      ? 'Syncing'
-      : syncStatus.cloudConnected
-      ? 'Cloud+Local'
-      : syncStatus.serverMirrorConnected
-      ? 'Local+Server'
-      : 'Offline Ready';
+  const stateBadgeLabel = isBusy
+    ? 'Syncing'
+    : feedbackNote
+    ? feedbackNote
+    : syncStatus.cloudConnected
+    ? 'Gmail Sync'
+    : 'Local Safe';
 
   return (
     <div
@@ -139,7 +161,7 @@ export const GoogleCloudSyncHeaderControl: React.FC<
       <ShieldCheck className={`w-3.5 h-3.5 shrink-0 ${accentText}`} />
       <span
         className="max-w-[125px] truncate font-semibold"
-        title={`${googleUser.displayName} (${googleUser.email})`}
+        title={`${googleUser.displayName} (${googleUser.email}) — Local storage primary; click Sync to push/pull with this Gmail`}
       >
         {googleUser.email}
       </span>
@@ -162,12 +184,15 @@ export const GoogleCloudSyncHeaderControl: React.FC<
         type="button"
         disabled={isBusy}
         onClick={handleManualSync}
-        className={`p-1 rounded transition-colors cursor-pointer ${
-          isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-600'
+        className={`px-1.5 py-0.5 rounded text-[10px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+          isDark
+            ? 'bg-slate-800 hover:bg-slate-700 text-emerald-300'
+            : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200'
         }`}
-        title="Sync projects, core logs, monitoring & blast assessments now"
+        title="Push local data to your Gmail account and pull data from other apps using the same Gmail"
       >
-        <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
+        <RefreshCw className={`w-3 h-3 ${isBusy ? 'animate-spin' : ''}`} />
+        <span>Sync</span>
       </button>
 
       <button
@@ -177,7 +202,7 @@ export const GoogleCloudSyncHeaderControl: React.FC<
         className={`p-1 rounded transition-colors cursor-pointer ${
           isDark ? 'hover:bg-slate-800 text-rose-400' : 'hover:bg-rose-50 text-rose-600'
         }`}
-        title="Sign out Google Cloud Sync (keeps offline 1-PC workstation active)"
+        title="Disconnect Gmail and stay in 100% Local Storage Only mode"
       >
         <LogOut className="w-3.5 h-3.5" />
       </button>

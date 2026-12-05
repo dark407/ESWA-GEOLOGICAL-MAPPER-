@@ -3,8 +3,12 @@ import {
   auth,
   db,
   firestoreCloudPermissionDenied,
+  firestoreQuotaExceeded,
   getApiBase,
   handleFirestoreError,
+  isCloudFirestoreAvailable,
+  isGmailCloudSyncEnabled,
+  isQuotaOrRateLimitError,
   OperationType,
 } from '../firebase';
 
@@ -47,7 +51,12 @@ function notifySyncStatus(partial: Partial<EngineeringSyncStatus>): void {
   currentSyncStatus = {
     ...currentSyncStatus,
     ...partial,
-    cloudConnected: Boolean(auth.currentUser && !firestoreCloudPermissionDenied),
+    cloudConnected: Boolean(
+      auth.currentUser &&
+        isGmailCloudSyncEnabled() &&
+        !firestoreCloudPermissionDenied &&
+        !firestoreQuotaExceeded
+    ),
   };
   listeners.forEach((cb) => {
     try {
@@ -66,7 +75,12 @@ function notifySyncStatus(partial: Partial<EngineeringSyncStatus>): void {
 export function getEngineeringSyncStatus(): EngineeringSyncStatus {
   return {
     ...currentSyncStatus,
-    cloudConnected: Boolean(auth.currentUser && !firestoreCloudPermissionDenied),
+    cloudConnected: Boolean(
+      auth.currentUser &&
+        isGmailCloudSyncEnabled() &&
+        !firestoreCloudPermissionDenied &&
+        !firestoreQuotaExceeded
+    ),
   };
 }
 
@@ -133,7 +147,13 @@ function enqueuePendingSync(item: PendingSyncItem): void {
 
 async function ensureUserWorkspaceParentDoc(): Promise<string | null> {
   const user = auth.currentUser;
-  if (!user || !user.uid || firestoreCloudPermissionDenied) return null;
+  if (
+    !user ||
+    !user.uid ||
+    !isCloudFirestoreAvailable()
+  ) {
+    return null;
+  }
   if (!user.emailVerified) return null;
   const uid = user.uid;
   const docRef = doc(db, 'user_workspaces', uid);
@@ -253,46 +273,19 @@ export async function syncEngineeringModuleRecord(
 ): Promise<void> {
   const id = sanitizeFirestoreDocId(rawId);
   const updatedAtIso = new Date().toISOString();
-  notifySyncStatus({ state: 'syncing' });
 
-  const srvOk = await mirrorToExpressServer('upsert', module, id, payload);
-
-  const uid = await ensureUserWorkspaceParentDoc();
-  let cloudOk = false;
-  if (uid && !firestoreCloudPermissionDenied) {
-    const path = `user_workspaces/${uid}/${module}/${id}`;
-    try {
-      const cloudDoc = buildValidatedCloudDocument(module, id, uid, payload);
-      await setDoc(doc(db, 'user_workspaces', uid, module, id), cloudDoc);
-      cloudOk = true;
-    } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.WRITE, path);
-      } catch {
-        // Structured error logged cleanly
-      }
-    }
-  }
-
-  if (!srvOk && !cloudOk) {
-    enqueuePendingSync({
-      module,
-      id,
-      action: 'upsert',
-      record: payload,
-      updatedAtIso,
-    });
-    notifySyncStatus({
-      state: 'offline_queued',
-      serverMirrorConnected: srvOk,
-    });
-    return;
-  }
+  // Strictly Local-First: queue changes locally without burning cloud quota on every edit.
+  // Cloud sync runs only when the user explicitly adds Gmail and clicks Sync.
+  enqueuePendingSync({
+    module,
+    id,
+    action: 'upsert',
+    record: payload,
+    updatedAtIso,
+  });
 
   notifySyncStatus({
-    state: cloudOk || srvOk ? 'synced' : 'local_only',
-    lastSyncedAtIso: updatedAtIso,
-    serverMirrorConnected: srvOk,
+    state: isGmailCloudSyncEnabled() ? 'offline_queued' : 'local_only',
     lastError: null,
   });
 }
@@ -302,58 +295,93 @@ export async function deleteEngineeringModuleRecord(
   rawId: string
 ): Promise<void> {
   const id = sanitizeFirestoreDocId(rawId);
-  const srvOk = await mirrorToExpressServer('delete', module, id);
-  const user = auth.currentUser;
-  if (user && user.uid && user.emailVerified && !firestoreCloudPermissionDenied) {
-    const path = `user_workspaces/${user.uid}/${module}/${id}`;
-    try {
-      await deleteDoc(doc(db, 'user_workspaces', user.uid, module, id));
-    } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.DELETE, path);
-      } catch {
-        // Logged cleanly
-      }
-    }
-  }
-  if (!srvOk && typeof navigator !== 'undefined' && !navigator.onLine) {
-    enqueuePendingSync({
-      module,
-      id,
-      action: 'delete',
-      updatedAtIso: new Date().toISOString(),
-    });
-  }
+  enqueuePendingSync({
+    module,
+    id,
+    action: 'delete',
+    updatedAtIso: new Date().toISOString(),
+  });
+  notifySyncStatus({
+    state: isGmailCloudSyncEnabled() ? 'offline_queued' : 'local_only',
+    lastError: null,
+  });
 }
 
-export async function flushPendingEngineeringQueue(): Promise<number> {
+export async function flushPendingEngineeringQueue(options?: {
+  allowCloud?: boolean;
+}): Promise<number> {
+  if (!options?.allowCloud) {
+    return 0;
+  }
   const queue = loadPendingQueue();
   if (queue.length === 0) return 0;
+
+  notifySyncStatus({ state: 'syncing', lastError: null });
   let flushed = 0;
   const remaining: PendingSyncItem[] = [];
+  const uid = await ensureUserWorkspaceParentDoc();
+  let lastErrMsg: string | null = null;
+
   for (const item of queue) {
+    let cloudOk = false;
+    let srvOk = false;
     if (item.action === 'delete') {
-      const ok = await mirrorToExpressServer('delete', item.module, item.id);
-      if (ok) flushed++;
-      else remaining.push(item);
+      srvOk = await mirrorToExpressServer('delete', item.module, item.id);
+      if (uid && isCloudFirestoreAvailable()) {
+        const path = `user_workspaces/${uid}/${item.module}/${item.id}`;
+        try {
+          await deleteDoc(doc(db, 'user_workspaces', uid, item.module, item.id));
+          cloudOk = true;
+        } catch (err) {
+          if (isQuotaOrRateLimitError(err)) {
+            lastErrMsg = 'Cloud quota limit reached — changes saved locally.';
+          }
+          try {
+            handleFirestoreError(err, OperationType.DELETE, path);
+          } catch {
+            // Logged cleanly
+          }
+        }
+      }
     } else if (item.record) {
-      const ok = await mirrorToExpressServer('upsert', item.module, item.id, item.record);
-      if (ok) flushed++;
-      else remaining.push(item);
+      srvOk = await mirrorToExpressServer('upsert', item.module, item.id, item.record);
+      if (uid && isCloudFirestoreAvailable()) {
+        const path = `user_workspaces/${uid}/${item.module}/${item.id}`;
+        try {
+          const cloudDoc = buildValidatedCloudDocument(item.module, item.id, uid, item.record);
+          await setDoc(doc(db, 'user_workspaces', uid, item.module, item.id), cloudDoc);
+          cloudOk = true;
+        } catch (err) {
+          if (isQuotaOrRateLimitError(err)) {
+            lastErrMsg = 'Cloud quota limit reached — changes saved locally.';
+          }
+          try {
+            handleFirestoreError(err, OperationType.WRITE, path);
+          } catch {
+            // Logged cleanly
+          }
+        }
+      }
+    }
+
+    if (cloudOk || (srvOk && !uid)) {
+      flushed++;
+    } else {
+      remaining.push(item);
     }
   }
   savePendingQueue(remaining);
-  if (flushed > 0) {
-    notifySyncStatus({
-      state: 'synced',
-      lastSyncedAtIso: new Date().toISOString(),
-      serverMirrorConnected: true,
-    });
-  }
+  notifySyncStatus({
+    state: remaining.length === 0 ? 'synced' : 'offline_queued',
+    lastSyncedAtIso: flushed > 0 ? new Date().toISOString() : currentSyncStatus.lastSyncedAtIso,
+    lastError: lastErrMsg,
+  });
   return flushed;
 }
 
-export async function pullEngineeringModulesFromServerAndCloud(): Promise<{
+export async function pullEngineeringModulesFromServerAndCloud(options?: {
+  allowCloud?: boolean;
+}): Promise<{
   projects: Record<string, unknown>[];
   core_logs: Record<string, unknown>[];
   monitoring: Record<string, unknown>[];
@@ -370,6 +398,10 @@ export async function pullEngineeringModulesFromServerAndCloud(): Promise<{
     monitoring: [],
     blast_assessments: [],
   };
+
+  if (!options?.allowCloud) {
+    return result;
+  }
 
   try {
     const ownerScope = getWorkstationOwnerScope();
@@ -397,7 +429,12 @@ export async function pullEngineeringModulesFromServerAndCloud(): Promise<{
   }
 
   const user = auth.currentUser;
-  if (user && user.uid && user.emailVerified && !firestoreCloudPermissionDenied) {
+  if (
+    user &&
+    user.uid &&
+    user.emailVerified &&
+    isCloudFirestoreAvailable()
+  ) {
     const modules: EngineeringModuleName[] = [
       'projects',
       'core_logs',

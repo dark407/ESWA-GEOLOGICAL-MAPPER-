@@ -988,26 +988,51 @@ export async function initializeDesktopRuntimeBridge(): Promise<void> {
   //    reliably on Android APK (via native ACTION_CREATE_DOCUMENT dialog) and desktop.
   try {
     const activeBlobStore = new Map<string, Blob>();
+    const activeBlobTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const origCreateObjectURL = URL.createObjectURL.bind(URL);
     const origRevokeObjectURL = URL.revokeObjectURL.bind(URL);
 
-    URL.createObjectURL = function (obj: Blob | MediaSource): string {
-      const url = origCreateObjectURL(obj);
-      if (obj instanceof Blob) {
-        activeBlobStore.set(url, obj);
+    const purgeBlobEntry = (url: string, revokeUnderlying = false) => {
+      const existingTimer = activeBlobTimers.get(url);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        activeBlobTimers.delete(url);
       }
-      return url;
-    };
-
-    URL.revokeObjectURL = function (url: string): void {
-      // Delay revocation so asynchronous FileReader / native Android bridges never lose the Blob
-      setTimeout(() => {
-        activeBlobStore.delete(url);
+      activeBlobStore.delete(url);
+      if (revokeUnderlying) {
         try {
           origRevokeObjectURL(url);
         } catch {
           // Ignore
         }
+      }
+    };
+
+    URL.createObjectURL = function (obj: Blob | MediaSource): string {
+      const url = origCreateObjectURL(obj);
+      if (obj instanceof Blob) {
+        // Cap in-memory Blob retention to prevent multi-hour export/preview OOM leaks
+        if (activeBlobStore.size >= 24) {
+          const oldestUrl = activeBlobStore.keys().next().value;
+          if (oldestUrl) {
+            purgeBlobEntry(oldestUrl, false);
+          }
+        }
+        activeBlobStore.set(url, obj);
+        // Auto-release cached Blob reference after 3 minutes so unrevoked temp URLs cannot accumulate indefinitely
+        const expireTimer = setTimeout(() => {
+          activeBlobTimers.delete(url);
+          activeBlobStore.delete(url);
+        }, 180000);
+        activeBlobTimers.set(url, expireTimer);
+      }
+      return url;
+    };
+
+    URL.revokeObjectURL = function (url: string): void {
+      // Delay revocation briefly so asynchronous FileReader / native Android bridges never lose the Blob
+      setTimeout(() => {
+        purgeBlobEntry(url, true);
       }, 15000);
     };
 

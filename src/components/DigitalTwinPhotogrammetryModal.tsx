@@ -2,6 +2,11 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
+  attachWebGLContextLossHandlers,
+  detectSoftwareGl,
+  disposeThreeScene,
+} from '../engine/threeTunnelPbrKit';
+import {
   Camera,
   Box,
   Layers,
@@ -613,12 +618,13 @@ export const DigitalTwinPhotogrammetryModal: React.FC<DigitalTwinPhotogrammetryM
     camera.position.set(W * 0.5, H * 0.58, -pullL * 1.45);
     cameraRef.current = camera;
 
+    const isSoftwareGl = detectSoftwareGl();
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
     });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
@@ -677,19 +683,46 @@ export const DigitalTwinPhotogrammetryModal: React.FC<DigitalTwinPhotogrammetryM
     hoverCursorGroup.visible = false;
 
     let rafId: number | null = null;
+    let disposed = false;
+    let contextLost = false;
+
     const requestRender = () => {
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
       if (rafId !== null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
-        renderer.render(scene, camera);
+        if (!disposed && !contextLost && document.visibilityState !== 'hidden') {
+          renderer.render(scene, camera);
+        }
       });
     };
     requestRenderRef.current = requestRender;
 
     controls.addEventListener('change', requestRender);
 
+    const detachContextListeners = attachWebGLContextLossHandlers(renderer, {
+      onLost: () => {
+        contextLost = true;
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      },
+      onRestored: () => {
+        contextLost = false;
+        requestRender();
+      },
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestRender();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     const ro = new ResizeObserver(() => {
-      if (!container || !renderer || !camera) return;
+      if (!container || !renderer || !camera || disposed) return;
       const cw = Math.max(200, container.clientWidth);
       const ch = Math.max(200, container.clientHeight);
       camera.aspect = cw / ch;
@@ -702,11 +735,21 @@ export const DigitalTwinPhotogrammetryModal: React.FC<DigitalTwinPhotogrammetryM
     requestRender();
 
     return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      detachContextListeners();
       ro.disconnect();
       controls.removeEventListener('change', requestRender);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      requestRenderRef.current = null;
       controls.dispose();
+      disposeThreeScene(scene);
+      if (container.contains(renderer.domElement)) {
+        container.removeChild(renderer.domElement);
+      }
       renderer.dispose();
+      rendererRef.current = null;
+      sceneRef.current = null;
     };
   }, [isOpen, geometry.widthM, geometry.heightM, geometry.pullLengthM]);
 

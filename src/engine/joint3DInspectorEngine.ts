@@ -87,8 +87,12 @@ export interface SurfaceIntersectionSegment {
   lengthM: number;
   isObserved: boolean;
   isInferredContinuation: boolean;
-  curvedPoints?: { x: number; y: number }[]; // Multi-point curved intersection in panel metric space
+  curvedPoints?: { x: number; y: number; arcU?: number }[]; // Multi-point curved intersection in panel metric space
   curvedPoints3D?: Vec3D[]; // Multi-point 3D intersection along the arched crown surface
+  secondaryCurvedSegments?: {
+    points2D: { x: number; y: number; arcU?: number }[];
+    points3D: Vec3D[];
+  }[];
 }
 
 export interface Joint3DInspectionData {
@@ -124,6 +128,8 @@ export interface Joint3DInspectionData {
   persistenceConfidence: 'HIGH' | 'MEDIUM' | 'LOW';
   linkedTraceIds: string[];
   discrepancyWarning?: string;
+  enabledCutPanels?: Partial<Record<FieldPanelId, boolean>>;
+  planeDisplayMode?: 'TRACED_LENGTH' | 'CLIPPED' | 'EXTENDED';
 }
 
 export interface JointPairIntersectionResult {
@@ -639,28 +645,16 @@ export function deriveAnchorPointFromPoints(
       };
     }
     case 'crown': {
-      // Crown arch: X from 0 to pullLengthM, Y from 0 to widthM (Left to Right)
-      // The mapped trace on the crown ceiling defines the Strike cut point on the actual arch surface
-      const my = Math.max(0.05, Math.min(geom.widthM - 0.05, uNorm * geom.widthM));
+      // Crown arch: X from 0 to pullLengthM, transverse arch parameterized by true unrolled arc-length uNorm in [0..1]
+      const archTable = computeRoofArchArcLengthTable(geom);
+      const { y: rawY, z: rawZ } = archTable.arcUToYZ(uNorm);
+      const my = Math.max(0.05, Math.min(geom.widthM - 0.05, rawY));
       const mx = Math.max(0, Math.min(geom.pullLengthM, (1 - vNorm) * geom.pullLengthM));
-
-      const isFlatSurface =
-        geom.tunnelShape === 'rectangular' ||
-        Boolean(geom.mappingDomain && geom.mappingDomain !== 'TUNNEL');
-      // Calculate true arched roof elevation at transverse position Y (my):
-      const cx = geom.widthM / 2;
-      const hw = geom.wallHeightM || (geom.heightM * 0.55);
-      const archRise = Math.max(0.5, geom.heightM - hw);
-      const dy = (my - cx) / Math.max(0.1, geom.widthM / 2);
-      const clampedDy = Math.max(-1, Math.min(1, dy));
-      const trueArchZ = isFlatSurface
-        ? geom.heightM
-        : hw + archRise * Math.sqrt(Math.max(0, 1 - clampedDy * clampedDy));
 
       return {
         x: Number(mx.toFixed(3)),
         y: Number(my.toFixed(3)),
-        z: Number(trueArchZ.toFixed(3)),
+        z: Number(rawZ.toFixed(3)),
       };
     }
     default:
@@ -959,6 +953,67 @@ export function buildTunnelCrossSectionProfileMetric(
 }
 
 /**
+ * Computes the unrolled arch arc-length parameterization for the tunnel crown:
+ * - u in [0, 1] maps monotonically to true transverse Y in [0, widthM] and elevation Z = getRoofZAtY(Y)
+ *   using exact cumulative curve arc length s(Y) / S_total.
+ * - Ensures unrolled 2D Crown canvas & Strip Log match physical developed arch length without horizontal compression.
+ */
+export function computeRoofArchArcLengthTable(geom: TunnelSpatialGeometry): {
+  totalArcM: number;
+  yToArcU: (yVal: number) => number;
+  arcUToYZ: (arcU: number) => { y: number; z: number };
+} {
+  const w = Math.max(0.5, geom.widthM || 8.0);
+  const profile = buildTunnelCrossSectionProfileMetric(geom);
+  const N = 96;
+  const ys: number[] = new Array(N + 1);
+  const zs: number[] = new Array(N + 1);
+  const ss: number[] = new Array(N + 1);
+
+  ys[0] = 0;
+  zs[0] = profile.getRoofZAtY(0);
+  ss[0] = 0;
+
+  for (let i = 1; i <= N; i++) {
+    const y = (i / N) * w;
+    const z = profile.getRoofZAtY(y);
+    ys[i] = y;
+    zs[i] = z;
+    ss[i] = ss[i - 1] + Math.hypot(y - ys[i - 1], z - zs[i - 1]);
+  }
+
+  const totalArcM = Math.max(0.1, ss[N]);
+
+  const yToArcU = (yVal: number): number => {
+    const yc = Math.max(0, Math.min(w, yVal));
+    const idxFloat = (yc / w) * N;
+    const i0 = Math.max(0, Math.min(N - 1, Math.floor(idxFloat)));
+    const frac = idxFloat - i0;
+    const sInterp = ss[i0] + frac * (ss[i0 + 1] - ss[i0]);
+    return Math.max(0, Math.min(1, sInterp / totalArcM));
+  };
+
+  const arcUToYZ = (arcU: number): { y: number; z: number } => {
+    const uc = Math.max(0, Math.min(1, arcU));
+    const targetS = uc * totalArcM;
+    let lo = 0;
+    let hi = N;
+    while (lo < hi - 1) {
+      const mid = (lo + hi) >> 1;
+      if (ss[mid] <= targetS) lo = mid;
+      else hi = mid;
+    }
+    const segLen = ss[hi] - ss[lo];
+    const frac = segLen > 1e-7 ? Math.max(0, Math.min(1, (targetS - ss[lo]) / segLen)) : 0;
+    const yVal = ys[lo] + frac * (ys[hi] - ys[lo]);
+    const zVal = profile.getRoofZAtY(yVal);
+    return { y: yVal, z: zVal };
+  };
+
+  return { totalArcM, yToArcU, arcUToYZ };
+}
+
+/**
  * Normalizes cross-section points to tunnel local frame:
  * Y = transverse horizontal [0, widthM]
  * Z = vertical elevation [0, heightM]
@@ -1098,91 +1153,235 @@ export function calculatePlaneSurfaceIntersections(
   }
 
   // 4. CROWN ARCH (Curved Vault Surface Z = Z_arch(Y), or flat Berm/Floor in Surface Mapping)
+  // Exact 2D implicit zero-contour extraction (Marching Squares + Bisection on f(x, u) = a*x + b*y(u) + c*Z_arch(y(u)) + d = 0)
+  // Returns undefined when the plane does NOT cross the crown arch anywhere within [0..pullL] x [0..widthM].
   let crownSeg: SurfaceIntersectionSegment | undefined;
   if (geom.hasCrown !== false) {
     const w = Math.max(0.5, geom.widthM || 8.0);
     const pullL = Math.max(0.5, geom.pullLengthM || 3.0);
-    const h = Math.max(1.0, geom.heightM || 6.5);
-    const isFlatSurface =
-      geom.tunnelShape === 'rectangular' ||
-      Boolean(geom.mappingDomain && geom.mappingDomain !== 'TUNNEL');
-    const hw = isFlatSurface ? h : geom.wallHeightM || h * 0.55;
-    const archRise = isFlatSurface ? 0 : Math.max(0.4, h - hw);
+    const archTable = computeRoofArchArcLengthTable(geom);
 
-    // Sample across the crown arch and solve for plane intersection a*X + b*Y + c*Z_arch(Y) + d = 0
-    const curvedPts2D: { x: number; y: number }[] = [];
-    const curvedPts3D: Vec3D[] = [];
-    const nSamples = 24;
+    const nX = 64;
+    const nS = 64;
+    const fGrid: number[][] = Array.from({ length: nX + 1 }, () => new Array(nS + 1).fill(0));
+    const yGrid: number[] = new Array(nS + 1);
+    const zGrid: number[] = new Array(nS + 1);
 
-    if (Math.abs(a) > 0.08) {
-      // Parameterize by transverse width Y across [0, w]
-      for (let i = 0; i <= nSamples; i++) {
-        const yVal = (i / nSamples) * w;
-        const zArch = profileMetric.getRoofZAtY(yVal);
-        const xVal = (-b * yVal - c * zArch - d) / a;
-        if (xVal >= -0.02 && xVal <= pullL + 0.02) {
-          const cx = Math.max(0, Math.min(pullL, Number(xVal.toFixed(3))));
-          const cy = Number(yVal.toFixed(3));
-          const cz = Number(zArch.toFixed(3));
-          curvedPts2D.push({ x: cx, y: cy });
-          curvedPts3D.push({ x: cx, y: cy, z: cz });
+    for (let j = 0; j <= nS; j++) {
+      const u = j / nS;
+      const yz = archTable.arcUToYZ(u);
+      yGrid[j] = yz.y;
+      zGrid[j] = yz.z;
+    }
+
+    const evalPlaneAtXU = (xVal: number, uVal: number): { val: number; y: number; z: number } => {
+      const yz = archTable.arcUToYZ(uVal);
+      return {
+        val: a * xVal + b * yz.y + c * yz.z + d,
+        y: yz.y,
+        z: yz.z,
+      };
+    };
+
+    for (let i = 0; i <= nX; i++) {
+      const xVal = (i / nX) * pullL;
+      for (let j = 0; j <= nS; j++) {
+        let val = a * xVal + b * yGrid[j] + c * zGrid[j] + d;
+        if (Math.abs(val) < 1e-9) val = 1e-9; // Prevent exact corner ties in marching squares
+        fGrid[i][j] = val;
+      }
+    }
+
+    type ContourPt = { x: number; u: number; y: number; z: number };
+    const refineEdgeRoot = (
+      x0: number,
+      u0: number,
+      v0: number,
+      x1: number,
+      u1: number,
+      v1: number
+    ): ContourPt => {
+      let tLo = 0;
+      let tHi = 1;
+      let fLo = v0;
+      for (let step = 0; step < 5; step++) {
+        const tMid = (tLo + tHi) * 0.5;
+        const xm = x0 + tMid * (x1 - x0);
+        const um = u0 + tMid * (u1 - u0);
+        const res = evalPlaneAtXU(xm, um);
+        if (fLo * res.val <= 0) {
+          tHi = tMid;
+        } else {
+          tLo = tMid;
+          fLo = res.val;
+        }
+      }
+      const tFinal = (tLo + tHi) * 0.5;
+      const xf = Math.max(0, Math.min(pullL, x0 + tFinal * (x1 - x0)));
+      const uf = Math.max(0, Math.min(1, u0 + tFinal * (u1 - u0)));
+      const yzf = archTable.arcUToYZ(uf);
+      return {
+        x: xf,
+        u: uf,
+        y: Math.max(0, Math.min(w, yzf.y)),
+        z: yzf.z,
+      };
+    };
+
+    const segmentlets: [ContourPt, ContourPt][] = [];
+    for (let i = 0; i < nX; i++) {
+      const x0 = (i / nX) * pullL;
+      const x1 = ((i + 1) / nX) * pullL;
+      for (let j = 0; j < nS; j++) {
+        const u0 = j / nS;
+        const u1 = (j + 1) / nS;
+        const v00 = fGrid[i][j];
+        const v10 = fGrid[i + 1][j];
+        const v11 = fGrid[i + 1][j + 1];
+        const v01 = fGrid[i][j + 1];
+
+        const crossings: ContourPt[] = [];
+        // Bottom edge: (x0, u0) -> (x1, u0)
+        if ((v00 > 0 && v10 < 0) || (v00 < 0 && v10 > 0)) {
+          crossings.push(refineEdgeRoot(x0, u0, v00, x1, u0, v10));
+        }
+        // Right edge: (x1, u0) -> (x1, u1)
+        if ((v10 > 0 && v11 < 0) || (v10 < 0 && v11 > 0)) {
+          crossings.push(refineEdgeRoot(x1, u0, v10, x1, u1, v11));
+        }
+        // Top edge: (x1, u1) -> (x0, u1)
+        if ((v11 > 0 && v01 < 0) || (v11 < 0 && v01 > 0)) {
+          crossings.push(refineEdgeRoot(x1, u1, v11, x0, u1, v01));
+        }
+        // Left edge: (x0, u1) -> (x0, u0)
+        if ((v01 > 0 && v00 < 0) || (v01 < 0 && v00 > 0)) {
+          crossings.push(refineEdgeRoot(x0, u1, v01, x0, u0, v00));
+        }
+
+        if (crossings.length === 2) {
+          segmentlets.push([crossings[0], crossings[1]]);
+        } else if (crossings.length === 4) {
+          const centerVal = evalPlaneAtXU((x0 + x1) * 0.5, (u0 + u1) * 0.5).val;
+          if (centerVal * v00 > 0) {
+            segmentlets.push([crossings[0], crossings[1]], [crossings[2], crossings[3]]);
+          } else {
+            segmentlets.push([crossings[1], crossings[2]], [crossings[3], crossings[0]]);
+          }
         }
       }
     }
 
-    // Fallback or near-longitudinal strike (|a| <= 0.08): clip at representative crown elevation and curve along arch
-    if (curvedPts2D.length < 2) {
-      const crownC = c * (hw + archRise * 0.82) + d;
-      const crownClip = clipLineToRect(a, b, crownC, 0, pullL, 0, w);
-      if (crownClip) {
-        const p1 = crownClip.p1;
-        const p2 = crownClip.p2;
-        const dx = p2.x - p1.x;
-        const dy = p2.y - p1.y;
-        const chordLen = Math.hypot(dx, dy) || 1;
-        // Normal in (X, Y) pointing toward dip direction
-        const horizNormLen = Math.hypot(a, b) || 1;
-        const dipDirX = (a * (c >= 0 ? 1 : -1)) / horizNormLen;
-        const dipDirY = (b * (c >= 0 ? 1 : -1)) / horizNormLen;
-        const cotDip = Math.min(1.6, Math.abs(c) / Math.max(0.15, horizNormLen));
-        const maxSag = isFlatSurface
-          ? 0
-          : Math.min(pullL * 0.28, w * 0.22, archRise * 0.35 * cotDip * (chordLen / Math.max(w, pullL)));
+    // Stitch contiguous segmentlets into ordered polylines
+    const used = new Array(segmentlets.length).fill(false);
+    const chains: ContourPt[][] = [];
+    const ptDistNorm = (pA: ContourPt, pB: ContourPt) =>
+      Math.hypot((pA.x - pB.x) / Math.max(0.5, pullL), pA.u - pB.u);
 
-        curvedPts2D.length = 0;
-        curvedPts3D.length = 0;
-        for (let i = 0; i <= nSamples; i++) {
-          const t = i / nSamples;
-          const archFactor = 4 * t * (1 - t); // 0 at ends, 1 at center
-          const cx = Math.max(0, Math.min(pullL, p1.x + dx * t + dipDirX * maxSag * archFactor));
-          const cy = Math.max(0, Math.min(w, p1.y + dy * t + dipDirY * maxSag * archFactor));
-          const cz = profileMetric.getRoofZAtY(cy);
-          curvedPts2D.push({ x: Number(cx.toFixed(3)), y: Number(cy.toFixed(3)) });
-          curvedPts3D.push({ x: Number(cx.toFixed(3)), y: Number(cy.toFixed(3)), z: Number(cz.toFixed(3)) });
+    for (let sIdx = 0; sIdx < segmentlets.length; sIdx++) {
+      if (used[sIdx]) continue;
+      used[sIdx] = true;
+      const chain: ContourPt[] = [segmentlets[sIdx][0], segmentlets[sIdx][1]];
+
+      let grew = true;
+      while (grew) {
+        grew = false;
+        let bestIdx = -1;
+        let bestMode: 'head_first' | 'head_second' | 'tail_first' | 'tail_second' | null = null;
+        let bestD = 1e-4;
+
+        const head = chain[0];
+        const tail = chain[chain.length - 1];
+        for (let k = 0; k < segmentlets.length; k++) {
+          if (used[k]) continue;
+          const [aPt, bPt] = segmentlets[k];
+          const dTF = ptDistNorm(tail, aPt);
+          if (dTF < bestD) { bestD = dTF; bestIdx = k; bestMode = 'tail_first'; }
+          const dTS = ptDistNorm(tail, bPt);
+          if (dTS < bestD) { bestD = dTS; bestIdx = k; bestMode = 'tail_second'; }
+          const dHF = ptDistNorm(head, aPt);
+          if (dHF < bestD) { bestD = dHF; bestIdx = k; bestMode = 'head_first'; }
+          const dHS = ptDistNorm(head, bPt);
+          if (dHS < bestD) { bestD = dHS; bestIdx = k; bestMode = 'head_second'; }
+        }
+
+        if (bestIdx !== -1 && bestMode) {
+          used[bestIdx] = true;
+          const [aPt, bPt] = segmentlets[bestIdx];
+          if (bestMode === 'tail_first') chain.push(bPt);
+          else if (bestMode === 'tail_second') chain.push(aPt);
+          else if (bestMode === 'head_first') chain.unshift(bPt);
+          else chain.unshift(aPt);
+          grew = true;
+        }
+      }
+
+      // Deduplicate micro-steps while keeping endpoints crisp
+      const cleaned: ContourPt[] = [];
+      for (let i = 0; i < chain.length; i++) {
+        const pt = chain[i];
+        if (
+          cleaned.length === 0 ||
+          i === chain.length - 1 ||
+          Math.hypot(pt.x - cleaned[cleaned.length - 1].x, pt.y - cleaned[cleaned.length - 1].y, pt.z - cleaned[cleaned.length - 1].z) >= 0.03
+        ) {
+          cleaned.push(pt);
+        }
+      }
+      if (cleaned.length >= 2) {
+        let len = 0;
+        for (let i = 0; i < cleaned.length - 1; i++) {
+          len += Math.hypot(
+            cleaned[i + 1].x - cleaned[i].x,
+            cleaned[i + 1].y - cleaned[i].y,
+            cleaned[i + 1].z - cleaned[i].z
+          );
+        }
+        if (len >= 0.04) {
+          chains.push(cleaned);
         }
       }
     }
 
-    if (curvedPts2D.length >= 2) {
-      let arcLen = 0;
-      for (let i = 0; i < curvedPts3D.length - 1; i++) {
-        arcLen += Math.hypot(
-          curvedPts3D[i + 1].x - curvedPts3D[i].x,
-          curvedPts3D[i + 1].y - curvedPts3D[i].y,
-          curvedPts3D[i + 1].z - curvedPts3D[i].z
-        );
+    // Sort longest curve chain first
+    const chainLen = (ch: ContourPt[]) => {
+      let s = 0;
+      for (let i = 0; i < ch.length - 1; i++) {
+        s += Math.hypot(ch[i + 1].x - ch[i].x, ch[i + 1].y - ch[i].y, ch[i + 1].z - ch[i].z);
       }
+      return s;
+    };
+    chains.sort((ca, cb) => chainLen(cb) - chainLen(ca));
+
+    if (chains.length > 0) {
+      const toSegPoints = (ch: ContourPt[]) => ({
+        points2D: ch.map((pt) => ({
+          x: Number(pt.x.toFixed(3)),
+          y: Number(pt.y.toFixed(3)),
+          arcU: Number(pt.u.toFixed(4)),
+        })),
+        points3D: ch.map((pt) => ({
+          x: Number(pt.x.toFixed(3)),
+          y: Number(pt.y.toFixed(3)),
+          z: Number(pt.z.toFixed(3)),
+        })),
+      });
+
+      const primary = toSegPoints(chains[0]);
+      const secondary = chains.slice(1).map(toSegPoints);
+      const totalArchCutLen = chains.reduce((sum, ch) => sum + chainLen(ch), 0);
+
       crownSeg = {
         panel: 'crown',
-        p1: curvedPts2D[0],
-        p2: curvedPts2D[curvedPts2D.length - 1],
-        lengthM: Number(Math.max(0.05, arcLen).toFixed(2)),
+        p1: primary.points2D[0],
+        p2: primary.points2D[primary.points2D.length - 1],
+        lengthM: Number(Math.max(0.05, totalArchCutLen).toFixed(2)),
         isObserved: sourcePanel === 'crown',
         isInferredContinuation: sourcePanel !== 'crown',
-        curvedPoints: curvedPts2D,
-        curvedPoints3D: curvedPts3D,
+        curvedPoints: primary.points2D,
+        curvedPoints3D: primary.points3D,
+        secondaryCurvedSegments: secondary.length > 0 ? secondary : undefined,
       };
-      totalM += arcLen;
+      totalM += totalArchCutLen;
     }
   }
 
@@ -1890,18 +2089,14 @@ export function pointToTunnel3DMetric(
     case 'crown': {
       const w = geom.widthM || 8.0;
       const pull = geom.pullLengthM || 3.0;
-      const my = Math.max(0.05, Math.min(w - 0.05, uNorm * w));
+      const archTable = computeRoofArchArcLengthTable(geom);
+      const { y: rawY, z: rawZ } = archTable.arcUToYZ(uNorm);
+      const my = Math.max(0.05, Math.min(w - 0.05, rawY));
       const mx = Math.max(0, Math.min(pull, (1 - vNorm) * pull));
-      const cx = w / 2;
-      const hw = geom.wallHeightM || ((geom.heightM || 6.5) * 0.55);
-      const archRise = Math.max(0.5, (geom.heightM || 6.5) - hw);
-      const dy = (my - cx) / Math.max(0.1, w / 2);
-      const clampedDy = Math.max(-1, Math.min(1, dy));
-      const trueArchZ = hw + archRise * Math.sqrt(Math.max(0, 1 - clampedDy * clampedDy));
       return {
         x: Number(mx.toFixed(3)),
         y: Number(my.toFixed(3)),
-        z: Number(trueArchZ.toFixed(3)),
+        z: Number(rawZ.toFixed(3)),
       };
     }
     default:
@@ -2870,8 +3065,9 @@ export function tunnel3DMetricToCanvasPoint(
   let vNorm = 0.5;
 
   if (panel === 'crown' && !isVertShaft) {
-    uNorm = Math.max(0.02, Math.min(0.98, pt3D.y / Math.max(0.5, geom.widthM || 8.0)));
-    vNorm = Math.max(0.02, Math.min(0.98, 1 - pt3D.x / Math.max(0.5, geom.pullLengthM || 3.0)));
+    const archTable = computeRoofArchArcLengthTable(geom);
+    uNorm = Math.max(0.005, Math.min(0.995, archTable.yToArcU(pt3D.y)));
+    vNorm = Math.max(0.005, Math.min(0.995, 1 - pt3D.x / Math.max(0.5, geom.pullLengthM || 3.0)));
   } else if (panel === 'face' && !isVertShaft) {
     uNorm = Math.max(0.02, Math.min(0.98, pt3D.y / Math.max(0.5, geom.widthM || 8.0)));
     vNorm = Math.max(0.02, Math.min(0.98, 1 - pt3D.z / Math.max(0.5, geom.heightM || 6.5)));
@@ -3111,6 +3307,671 @@ export function recomputeAlignedCanvasTracePoints(
     };
   });
 }
+
+// ============================================================================
+// CROSS-PANEL BOUNDARY TOUCH CONTINUATION & UNIFIED INWARD/OUTWARD SENSING
+// ============================================================================
+
+export interface PanelBoxBounds {
+  boxX: number;
+  boxY: number;
+  boxW: number;
+  boxH: number;
+  hasLeftWall?: boolean;
+  hasCrown?: boolean;
+  hasRightWall?: boolean;
+  splRatio?: number;
+  wallHeightM?: number;
+  crownLengthM?: number;
+}
+
+export type PanelBoxesMap = Partial<Record<FieldPanelId, PanelBoxBounds>>;
+
+export interface LinkedPanelContinuationCandidate {
+  targetPanel: FieldPanelId;
+  targetPanelLabel: string;
+  seamLabel: string;
+  touchSourcePoint: FieldPoint2D;
+  entryTargetPoint: FieldPoint2D;
+  targetPoints: FieldPoint2D[];
+  metricLengthM: number;
+  dipDirection: number;
+  dipAmount: number;
+  strike: number;
+  crownDipSign?: '+90' | '-90';
+}
+
+/**
+ * Classifies whether a geological dipDirection dips INWARD (against face / into rock mass)
+ * or OUTWARD (toward face / into excavation cavity) relative to the mapped surface.
+ */
+export function isDipDirectionInwardForPanel(
+  dipDirectionDeg: number,
+  panel: FieldPanelId,
+  geom: TunnelSpatialGeometry
+): DipHalfCircleSense {
+  const drive =
+    geom.driveAzimuthDeg != null && !isNaN(geom.driveAzimuthDeg)
+      ? normalizeAngle360(geom.driveAzimuthDeg)
+      : 0;
+  const relDd = normalizeAngle360((dipDirectionDeg ?? 135) - drive);
+  const rad = degToRad(relDd);
+  const cosR = Math.cos(rad);
+  const sinR = Math.sin(rad);
+
+  if (panel === 'face') {
+    // Ahead into unexcavated rock mass = +X (cosR >= 0) -> Inward (against face)
+    // Back toward tunnel opening = -X (cosR < 0) -> Outward (toward face)
+    return cosR >= -1e-4 ? 'inwards' : 'outwards';
+  }
+  if (panel === 'left_wall') {
+    // Into left rock wall = -Y (sinR <= 0) -> Inward; into tunnel cavity = +Y (sinR > 0) -> Outward
+    return sinR <= 1e-4 ? 'inwards' : 'outwards';
+  }
+  if (panel === 'right_wall') {
+    // Into right rock wall = +Y (sinR >= 0) -> Inward; into tunnel cavity = -Y (sinR < 0) -> Outward
+    return sinR >= -1e-4 ? 'inwards' : 'outwards';
+  }
+  // Crown: forward component (cosR >= 0) = +90 inwards/heading
+  return cosR >= -1e-4 ? 'inwards' : 'outwards';
+}
+
+/**
+ * Converts a 3D tunnel metric point `(x: pull [0..L], y: transverse [0..W], z: elevation [0..H])`
+ * into exact 0..1000 panel canvas coordinates using authoritative `computePanelCanvasGeometry` boxes.
+ */
+export function tunnel3DMetricToPanelBoxPoint(
+  pt3D: Vec3D,
+  panel: FieldPanelId,
+  geom: TunnelSpatialGeometry,
+  panelBoxes: PanelBoxesMap
+): FieldPoint2D {
+  const box = panelBoxes[panel];
+  if (!box) {
+    return tunnel3DMetricToCanvasPoint(pt3D, panel, geom);
+  }
+  const w = Math.max(0.5, geom.widthM || 8.0);
+  const h = Math.max(0.5, geom.heightM || 6.5);
+  const pullL = Math.max(0.5, geom.pullLengthM || 3.0);
+  const wallH = Math.max(0.5, box.wallHeightM ?? geom.wallHeightM ?? h * 0.55);
+
+  let u = 0.5;
+  let v = 0.5;
+  if (panel === 'crown') {
+    const archTable = computeRoofArchArcLengthTable(geom);
+    u = Math.max(0.002, Math.min(0.998, archTable.yToArcU(pt3D.y)));
+    v = Math.max(0.002, Math.min(0.998, 1 - pt3D.x / pullL));
+  } else if (panel === 'left_wall') {
+    u = Math.max(0.002, Math.min(0.998, pt3D.x / pullL));
+    v = Math.max(0.002, Math.min(0.998, 1 - pt3D.z / wallH));
+  } else if (panel === 'right_wall') {
+    u = Math.max(0.002, Math.min(0.998, 1 - pt3D.x / pullL));
+    v = Math.max(0.002, Math.min(0.998, 1 - pt3D.z / wallH));
+  } else {
+    u = Math.max(0.002, Math.min(0.998, pt3D.y / w));
+    v = Math.max(0.002, Math.min(0.998, 1 - pt3D.z / h));
+  }
+
+  return {
+    x: Number((box.boxX + u * box.boxW).toFixed(1)),
+    y: Number((box.boxY + v * box.boxH).toFixed(1)),
+  };
+}
+
+/**
+ * Computes analytical linked continuation trace candidates across ALL boundary edges touched
+ * by either endpoint (or perimeter-near sample) of a finished joint trace:
+ * - Face -> Crown arch (curved roof projection) and/or Left Wall / Right Wall
+ * - Crown -> Left Wall and/or Right Wall (along SPL seam)
+ */
+export function computeLinkedCrossPanelContinuationCandidates(params: {
+  sourceTrace: FieldJointTrace;
+  geom: TunnelSpatialGeometry;
+  panelBoxes: PanelBoxesMap;
+  panelLabels?: Partial<Record<FieldPanelId, string>>;
+  alreadyLinkedPanels?: Set<FieldPanelId>;
+}): LinkedPanelContinuationCandidate[] {
+  const {
+    sourceTrace,
+    geom,
+    panelBoxes,
+    panelLabels = {},
+    alreadyLinkedPanels,
+  } = params;
+
+  if (geom.isVerticalShaft) return [];
+  const pts = sourceTrace.points || [];
+  if (pts.length < 2) return [];
+
+  const sourcePanel = sourceTrace.panel;
+  if (sourcePanel !== 'face' && sourcePanel !== 'crown') {
+    return [];
+  }
+
+  const faceBox = panelBoxes.face;
+  const crownBox = panelBoxes.crown;
+  const lwBox = panelBoxes.left_wall;
+  const rwBox = panelBoxes.right_wall;
+  if (!faceBox) return [];
+
+  const w = Math.max(0.5, geom.widthM || 8.0);
+  const h = Math.max(0.5, geom.heightM || 6.5);
+  const pullL = Math.max(0.5, geom.pullLengthM || 3.0);
+  const splRatio = Math.max(0.15, Math.min(0.88, faceBox.splRatio ?? (geom.wallHeightM || h * 0.55) / h));
+  const wallH = Math.max(0.5, lwBox?.wallHeightM ?? geom.wallHeightM ?? h * splRatio);
+  const profile = buildTunnelCrossSectionProfileMetric(geom);
+
+  const labelFor = (p: FieldPanelId): string =>
+    panelLabels[p] ||
+    (p === 'crown'
+      ? 'Crown'
+      : p === 'left_wall'
+      ? 'Left Wall'
+      : p === 'right_wall'
+      ? 'Right Wall'
+      : 'Face');
+
+  // Collect boundary touch detections keyed by targetPanel so each neighbor gets at most one candidate
+  type SeamTouch = {
+    targetPanel: FieldPanelId;
+    touchSourcePt: FieldPoint2D;
+    entryTargetPt: FieldPoint2D;
+    touchMetric3D: Vec3D;
+    seamLabel: string;
+  };
+  const touchesByTarget = new Map<FieldPanelId, SeamTouch>();
+
+  const candidateEndpointIndices: number[] = [];
+  if (pts.length >= 2) {
+    candidateEndpointIndices.push(0, pts.length - 1);
+  }
+
+  if (sourcePanel === 'face') {
+    const faceWallTopY = faceBox.boxY + faceBox.boxH * (1 - splRatio);
+    const faceBottomY = faceBox.boxY + faceBox.boxH;
+    const faceMidX = faceBox.boxX + faceBox.boxW * 0.5;
+    const tolPx = 38;
+
+    for (const idx of candidateEndpointIndices) {
+      const pt = pts[idx];
+      const uFace = Math.max(0.01, Math.min(0.99, (pt.x - faceBox.boxX) / Math.max(1, faceBox.boxW)));
+      const yM = Math.max(0.05, Math.min(w - 0.05, uFace * w));
+      const zRoofM = profile.getRoofZAtY(yM);
+      const roofCanvasY = faceBox.boxY + (1 - zRoofM / h) * faceBox.boxH;
+
+      // Ignore floor-only center touches
+      const nearInvertOnly =
+        Math.abs(pt.y - faceBottomY) < 16 &&
+        pt.x > faceBox.boxX + 34 &&
+        pt.x < faceBox.boxX + faceBox.boxW - 34;
+      if (nearInvertOnly) continue;
+
+      // 1. Face -> Crown Arch seam (at/above Springline, touching curved arch roof)
+      if (
+        pt.y <= faceWallTopY + 14 &&
+        crownBox &&
+        geom.hasCrown !== false &&
+        Math.abs(pt.y - roofCanvasY) <= tolPx + 14 &&
+        !touchesByTarget.has('crown') &&
+        !alreadyLinkedPanels?.has('crown')
+      ) {
+        const entryTargetPt: FieldPoint2D = {
+          x: Number((crownBox.boxX + uFace * crownBox.boxW).toFixed(1)),
+          y: Number((crownBox.boxY + 2).toFixed(1)),
+        };
+        touchesByTarget.set('crown', {
+          targetPanel: 'crown',
+          touchSourcePt: pt,
+          entryTargetPt,
+          touchMetric3D: { x: pullL, y: yM, z: zRoofM },
+          seamLabel: `Face–Crown Arch (${yM.toFixed(1)}m across)`,
+        });
+        continue;
+      }
+
+      // 2. Face -> Left Wall seam (left border at or below Springline)
+      if (
+        pt.x <= faceMidX &&
+        pt.y >= faceWallTopY - 14 &&
+        lwBox &&
+        geom.hasLeftWall !== false &&
+        Math.abs(pt.x - faceBox.boxX) <= tolPx &&
+        !touchesByTarget.has('left_wall') &&
+        !alreadyLinkedPanels?.has('left_wall')
+      ) {
+        const vWall = Math.max(
+          0.01,
+          Math.min(0.99, (pt.y - faceWallTopY) / Math.max(1, faceBottomY - faceWallTopY))
+        );
+        const zM = Math.max(0.05, Math.min(wallH - 0.02, (1 - vWall) * wallH));
+        const entryTargetPt: FieldPoint2D = {
+          x: Number((lwBox.boxX + lwBox.boxW - 2).toFixed(1)),
+          y: Number((lwBox.boxY + vWall * lwBox.boxH).toFixed(1)),
+        };
+        touchesByTarget.set('left_wall', {
+          targetPanel: 'left_wall',
+          touchSourcePt: pt,
+          entryTargetPt,
+          touchMetric3D: { x: pullL, y: 0, z: zM },
+          seamLabel: `Face–Left Wall (H=${zM.toFixed(1)}m)`,
+        });
+        continue;
+      }
+
+      // 3. Face -> Right Wall seam (right border at or below Springline)
+      if (
+        pt.x > faceMidX &&
+        pt.y >= faceWallTopY - 14 &&
+        rwBox &&
+        geom.hasRightWall !== false &&
+        Math.abs(pt.x - (faceBox.boxX + faceBox.boxW)) <= tolPx &&
+        !touchesByTarget.has('right_wall') &&
+        !alreadyLinkedPanels?.has('right_wall')
+      ) {
+        const vWall = Math.max(
+          0.01,
+          Math.min(0.99, (pt.y - faceWallTopY) / Math.max(1, faceBottomY - faceWallTopY))
+        );
+        const zM = Math.max(0.05, Math.min(wallH - 0.02, (1 - vWall) * wallH));
+        const entryTargetPt: FieldPoint2D = {
+          x: Number((rwBox.boxX + 2).toFixed(1)),
+          y: Number((rwBox.boxY + vWall * rwBox.boxH).toFixed(1)),
+        };
+        touchesByTarget.set('right_wall', {
+          targetPanel: 'right_wall',
+          touchSourcePt: pt,
+          entryTargetPt,
+          touchMetric3D: { x: pullL, y: w, z: zM },
+          seamLabel: `Face–Right Wall (H=${zM.toFixed(1)}m)`,
+        });
+      }
+    }
+  } else if (sourcePanel === 'crown' && crownBox) {
+    const tolPx = 38;
+    for (const idx of candidateEndpointIndices) {
+      const pt = pts[idx];
+      const uCr = Math.max(0, Math.min(1, (pt.x - crownBox.boxX) / Math.max(1, crownBox.boxW)));
+      const vCr = Math.max(0.01, Math.min(0.99, (pt.y - crownBox.boxY) / Math.max(1, crownBox.boxH)));
+      const pullAtTouchM = Math.max(0.05, Math.min(pullL - 0.05, (1 - vCr) * pullL));
+
+      // Crown Left SPL (uCr ~ 0) -> Left Wall top edge
+      if (
+        uCr * crownBox.boxW <= tolPx &&
+        lwBox &&
+        geom.hasLeftWall !== false &&
+        !touchesByTarget.has('left_wall') &&
+        !alreadyLinkedPanels?.has('left_wall')
+      ) {
+        const uLw = Math.max(0.01, Math.min(0.99, 1 - vCr));
+        const entryTargetPt: FieldPoint2D = {
+          x: Number((lwBox.boxX + uLw * lwBox.boxW).toFixed(1)),
+          y: Number((lwBox.boxY + 2).toFixed(1)),
+        };
+        touchesByTarget.set('left_wall', {
+          targetPanel: 'left_wall',
+          touchSourcePt: pt,
+          entryTargetPt,
+          touchMetric3D: { x: pullAtTouchM, y: 0, z: wallH },
+          seamLabel: `Crown–Left SPL (Pull ${pullAtTouchM.toFixed(1)}m)`,
+        });
+      }
+
+      // Crown Right SPL (uCr ~ 1) -> Right Wall top edge
+      if (
+        (1 - uCr) * crownBox.boxW <= tolPx &&
+        rwBox &&
+        geom.hasRightWall !== false &&
+        !touchesByTarget.has('right_wall') &&
+        !alreadyLinkedPanels?.has('right_wall')
+      ) {
+        const uRw = Math.max(0.01, Math.min(0.99, vCr));
+        const entryTargetPt: FieldPoint2D = {
+          x: Number((rwBox.boxX + uRw * rwBox.boxW).toFixed(1)),
+          y: Number((rwBox.boxY + 2).toFixed(1)),
+        };
+        touchesByTarget.set('right_wall', {
+          targetPanel: 'right_wall',
+          touchSourcePt: pt,
+          entryTargetPt,
+          touchMetric3D: { x: pullAtTouchM, y: w, z: wallH },
+          seamLabel: `Crown–Right SPL (Pull ${pullAtTouchM.toFixed(1)}m)`,
+        });
+      }
+    }
+  }
+
+  if (touchesByTarget.size === 0) return [];
+
+  const results: LinkedPanelContinuationCandidate[] = [];
+  const safeDipDir = normalizeAngle360(sourceTrace.dipDirection ?? 135);
+  const safeDipAmt = clampDip(sourceTrace.dipAmount ?? 65);
+  const safeStrike =
+    sourceTrace.strike != null ? normalizeAngle360(sourceTrace.strike) : normalizeAngle360(safeDipDir - 90);
+
+  touchesByTarget.forEach((touch) => {
+    const tBox = panelBoxes[touch.targetPanel];
+    if (!tBox) return;
+
+    // Anchor 3D plane right through the exact seam touch point
+    const plane = constructJointPlane(
+      safeDipDir,
+      safeDipAmt,
+      touch.touchMetric3D,
+      geom.driveAzimuthDeg ?? 0
+    );
+    const intersections = calculatePlaneSurfaceIntersections(plane, geom, sourcePanel);
+
+    let targetPts: FieldPoint2D[] = [];
+    let metricLen = 0;
+
+    if (touch.targetPanel === 'crown' && intersections.crown) {
+      const seg = intersections.crown;
+      const pts3D: Vec3D[] =
+        seg.curvedPoints3D && seg.curvedPoints3D.length >= 2
+          ? seg.curvedPoints3D
+          : (seg.curvedPoints || [seg.p1, seg.p2]).map((p) => ({
+              x: p.x,
+              y: p.y,
+              z: profile.getRoofZAtY(p.y),
+            }));
+      // Order so index 0 is nearest to the Face touch point
+      const dFirst = Math.hypot(
+        pts3D[0].x - touch.touchMetric3D.x,
+        pts3D[0].y - touch.touchMetric3D.y
+      );
+      const dLast = Math.hypot(
+        pts3D[pts3D.length - 1].x - touch.touchMetric3D.x,
+        pts3D[pts3D.length - 1].y - touch.touchMetric3D.y
+      );
+      const ordered3D = dLast < dFirst ? [...pts3D].reverse() : pts3D;
+      targetPts = ordered3D.map((p3) =>
+        tunnel3DMetricToPanelBoxPoint(p3, 'crown', geom, panelBoxes)
+      );
+      // Pin index 0 strictly to exact seam entry point
+      if (targetPts.length > 0) {
+        targetPts[0] = touch.entryTargetPt;
+      }
+      metricLen = seg.lengthM;
+    } else if (
+      (touch.targetPanel === 'left_wall' && intersections.leftWall) ||
+      (touch.targetPanel === 'right_wall' && intersections.rightWall)
+    ) {
+      const seg =
+        touch.targetPanel === 'left_wall'
+          ? intersections.leftWall!
+          : intersections.rightWall!;
+      const wallY = touch.targetPanel === 'left_wall' ? 0 : w;
+      const m1: Vec3D = { x: seg.p1.x, y: wallY, z: seg.p1.y };
+      const m2: Vec3D = { x: seg.p2.x, y: wallY, z: seg.p2.y };
+      const d1 = Math.hypot(m1.x - touch.touchMetric3D.x, m1.z - touch.touchMetric3D.z);
+      const d2 = Math.hypot(m2.x - touch.touchMetric3D.x, m2.z - touch.touchMetric3D.z);
+      const start3D = d1 <= d2 ? m1 : m2;
+      const end3D = d1 <= d2 ? m2 : m1;
+
+      const subSteps = 10;
+      targetPts = [];
+      for (let i = 0; i <= subSteps; i++) {
+        const t = i / subSteps;
+        targetPts.push(
+          tunnel3DMetricToPanelBoxPoint(
+            {
+              x: start3D.x + (end3D.x - start3D.x) * t,
+              y: wallY,
+              z: start3D.z + (end3D.z - start3D.z) * t,
+            },
+            touch.targetPanel,
+            geom,
+            panelBoxes
+          )
+        );
+      }
+      if (targetPts.length > 0) {
+        targetPts[0] = touch.entryTargetPt;
+      }
+      metricLen = seg.lengthM;
+    }
+
+    // Fallback projection when plane grazes parallel to edge or produces a tiny trace (< 18px)
+    const spanPx =
+      targetPts.length >= 2
+        ? Math.hypot(
+            targetPts[targetPts.length - 1].x - targetPts[0].x,
+            targetPts[targetPts.length - 1].y - targetPts[0].y
+          )
+        : 0;
+
+    if (spanPx < 18) {
+      const relRad = degToRad(normalizeAngle360(safeDipDir - (geom.driveAzimuthDeg ?? 0)));
+      const dipRad = degToRad(Math.max(10, Math.min(85, safeDipAmt)));
+      if (touch.targetPanel === 'crown') {
+        // Project across crown arch along strike vector
+        const strikeX = -Math.sin(relRad);
+        const strikeY = Math.cos(relRad);
+        const stepX = -Math.abs(strikeX) < -0.15 ? -Math.abs(strikeX) : -0.65;
+        const nSub = 16;
+        targetPts = [];
+        for (let i = 0; i <= nSub; i++) {
+          const frac = i / nSub;
+          const xM = Math.max(0.05, Math.min(pullL, touch.touchMetric3D.x + stepX * pullL * 0.75 * frac));
+          const yM = Math.max(0.08, Math.min(w - 0.08, touch.touchMetric3D.y + strikeY * (w * 0.42) * frac));
+          const zM = profile.getRoofZAtY(yM);
+          targetPts.push(
+            tunnel3DMetricToPanelBoxPoint({ x: xM, y: yM, z: zM }, 'crown', geom, panelBoxes)
+          );
+        }
+        targetPts[0] = touch.entryTargetPt;
+        metricLen = Number((pullL * 0.75).toFixed(2));
+      } else {
+        // Wall projection falling downward with apparent dip into the round
+        const dirSignX = touch.touchMetric3D.x > pullL * 0.5 ? -1 : 1;
+        const dxM = dirSignX * Math.cos(dipRad) * Math.min(pullL * 0.75, 2.2);
+        const dzM = -Math.sin(dipRad) * Math.min(wallH * 0.75, 2.2);
+        const end3D: Vec3D = {
+          x: Math.max(0.05, Math.min(pullL - 0.05, touch.touchMetric3D.x + dxM)),
+          y: touch.touchMetric3D.y,
+          z: Math.max(0.08, Math.min(wallH - 0.05, touch.touchMetric3D.z + dzM)),
+        };
+        const nSub = 8;
+        targetPts = [];
+        for (let i = 0; i <= nSub; i++) {
+          const t = i / nSub;
+          targetPts.push(
+            tunnel3DMetricToPanelBoxPoint(
+              {
+                x: touch.touchMetric3D.x + (end3D.x - touch.touchMetric3D.x) * t,
+                y: end3D.y,
+                z: touch.touchMetric3D.z + (end3D.z - touch.touchMetric3D.z) * t,
+              },
+              touch.targetPanel,
+              geom,
+              panelBoxes
+            )
+          );
+        }
+        targetPts[0] = touch.entryTargetPt;
+        metricLen = Number(Math.hypot(end3D.x - touch.touchMetric3D.x, end3D.z - touch.touchMetric3D.z).toFixed(2));
+      }
+    }
+
+    if (targetPts.length >= 2) {
+      results.push({
+        targetPanel: touch.targetPanel,
+        targetPanelLabel: labelFor(touch.targetPanel),
+        seamLabel: touch.seamLabel,
+        touchSourcePoint: touch.touchSourcePt,
+        entryTargetPoint: touch.entryTargetPt,
+        targetPoints: targetPts,
+        metricLengthM: Number(Math.max(0.25, metricLen).toFixed(2)),
+        dipDirection: safeDipDir,
+        dipAmount: safeDipAmt,
+        strike: safeStrike,
+        crownDipSign: sourceTrace.crownDipSign,
+      });
+    }
+  });
+
+  return results;
+}
+
+/**
+ * Computes exact 2D SVG canvas polylines for every intersected tunnel portion from a 3D plane,
+ * respecting TRACED_LENGTH vs CLIPPED / EXTENDED mode and curved crown arch arc-length unrolling.
+ */
+export function buildPanelProjectedCutPolylines(params: {
+  plane: PlaneEquation;
+  geom: TunnelSpatialGeometry;
+  panelBoxes: PanelBoxesMap;
+  sourcePanel: FieldPanelId;
+  planeDisplayMode: 'TRACED_LENGTH' | 'CLIPPED' | 'EXTENDED';
+  anchorPoint: Vec3D;
+  traceLengthM?: number;
+}): Partial<Record<FieldPanelId, FieldPoint2D[][]>> {
+  const {
+    plane,
+    geom,
+    panelBoxes,
+    sourcePanel,
+    planeDisplayMode,
+    anchorPoint,
+    traceLengthM = 1.6,
+  } = params;
+
+  const w = Math.max(0.5, geom.widthM || 8.0);
+  const pullL = Math.max(0.5, geom.pullLengthM || 3.0);
+  const inter = calculatePlaneSurfaceIntersections(plane, geom, sourcePanel);
+  const out: Partial<Record<FieldPanelId, FieldPoint2D[][]>> = {};
+
+  const clip3DChainByTracedRadius = (chain: Vec3D[]): Vec3D[][] => {
+    if (chain.length < 2) return [];
+    if (planeDisplayMode !== 'TRACED_LENGTH') return [chain];
+
+    const rMax = Math.max(0.85, traceLengthM * 0.9);
+    const distToAnchor = (p: Vec3D) =>
+      Math.hypot(p.x - anchorPoint.x, p.y - anchorPoint.y, p.z - anchorPoint.z);
+
+    const subChains: Vec3D[][] = [];
+    let current: Vec3D[] = [];
+
+    for (let i = 0; i < chain.length - 1; i++) {
+      const p0 = chain[i];
+      const p1 = chain[i + 1];
+      const d0 = distToAnchor(p0);
+      const d1 = distToAnchor(p1);
+      const in0 = d0 <= rMax;
+      const in1 = d1 <= rMax;
+
+      if (in0 && in1) {
+        if (current.length === 0) current.push(p0);
+        current.push(p1);
+      } else if (in0 && !in1) {
+        const denom = Math.max(1e-5, d1 - d0);
+        const t = Math.max(0, Math.min(1, (rMax - d0) / denom));
+        const bPt: Vec3D = {
+          x: p0.x + t * (p1.x - p0.x),
+          y: p0.y + t * (p1.y - p0.y),
+          z: p0.z + t * (p1.z - p0.z),
+        };
+        if (current.length === 0) current.push(p0);
+        current.push(bPt);
+        if (current.length >= 2) subChains.push(current);
+        current = [];
+      } else if (!in0 && in1) {
+        const denom = Math.max(1e-5, d0 - d1);
+        const t = Math.max(0, Math.min(1, (d0 - rMax) / denom));
+        const bPt: Vec3D = {
+          x: p0.x + t * (p1.x - p0.x),
+          y: p0.y + t * (p1.y - p0.y),
+          z: p0.z + t * (p1.z - p0.z),
+        };
+        current = [bPt, p1];
+      }
+    }
+    if (current.length >= 2) subChains.push(current);
+    return subChains;
+  };
+
+  const sampleLinear3D = (a3: Vec3D, b3: Vec3D, steps = 12): Vec3D[] => {
+    const pts: Vec3D[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      pts.push({
+        x: a3.x + t * (b3.x - a3.x),
+        y: a3.y + t * (b3.y - a3.y),
+        z: a3.z + t * (b3.z - a3.z),
+      });
+    }
+    return pts;
+  };
+
+  if (inter.face && inter.face.lengthM > 0.04 && panelBoxes.face) {
+    const line3D = sampleLinear3D(
+      { x: pullL, y: inter.face.p1.x, z: inter.face.p1.y },
+      { x: pullL, y: inter.face.p2.x, z: inter.face.p2.y }
+    );
+    const clipped = clip3DChainByTracedRadius(line3D);
+    if (clipped.length > 0) {
+      out.face = clipped.map((ch) =>
+        ch.map((p3) => tunnel3DMetricToPanelBoxPoint(p3, 'face', geom, panelBoxes))
+      );
+    }
+  }
+
+  if (inter.leftWall && inter.leftWall.lengthM > 0.04 && panelBoxes.left_wall) {
+    const line3D = sampleLinear3D(
+      { x: inter.leftWall.p1.x, y: 0, z: inter.leftWall.p1.y },
+      { x: inter.leftWall.p2.x, y: 0, z: inter.leftWall.p2.y }
+    );
+    const clipped = clip3DChainByTracedRadius(line3D);
+    if (clipped.length > 0) {
+      out.left_wall = clipped.map((ch) =>
+        ch.map((p3) => tunnel3DMetricToPanelBoxPoint(p3, 'left_wall', geom, panelBoxes))
+      );
+    }
+  }
+
+  if (inter.rightWall && inter.rightWall.lengthM > 0.04 && panelBoxes.right_wall) {
+    const line3D = sampleLinear3D(
+      { x: inter.rightWall.p1.x, y: w, z: inter.rightWall.p1.y },
+      { x: inter.rightWall.p2.x, y: w, z: inter.rightWall.p2.y }
+    );
+    const clipped = clip3DChainByTracedRadius(line3D);
+    if (clipped.length > 0) {
+      out.right_wall = clipped.map((ch) =>
+        ch.map((p3) => tunnel3DMetricToPanelBoxPoint(p3, 'right_wall', geom, panelBoxes))
+      );
+    }
+  }
+
+  if (inter.crown && inter.crown.lengthM > 0.04 && panelBoxes.crown) {
+    const rawChains3D: Vec3D[][] = [];
+    if (inter.crown.curvedPoints3D && inter.crown.curvedPoints3D.length >= 2) {
+      rawChains3D.push(inter.crown.curvedPoints3D);
+    }
+    if (inter.crown.secondaryCurvedSegments) {
+      for (const sec of inter.crown.secondaryCurvedSegments) {
+        if (sec.points3D && sec.points3D.length >= 2) {
+          rawChains3D.push(sec.points3D);
+        }
+      }
+    }
+    const crownPolys: FieldPoint2D[][] = [];
+    for (const ch of rawChains3D) {
+      const clipped = clip3DChainByTracedRadius(ch);
+      for (const subCh of clipped) {
+        crownPolys.push(
+          subCh.map((p3) => tunnel3DMetricToPanelBoxPoint(p3, 'crown', geom, panelBoxes))
+        );
+      }
+    }
+    if (crownPolys.length > 0) {
+      out.crown = crownPolys;
+    }
+  }
+
+  return out;
+}
+
+
 
 
 

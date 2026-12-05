@@ -35,7 +35,8 @@ if (typeof window !== 'undefined') {
             msg.includes('INTERNAL ASSERTION FAILED') ||
             msg.includes('Unexpected state'))) ||
         msg.includes('Missing or insufficient permissions') ||
-        msg.includes('permission-denied')
+        msg.includes('permission-denied') ||
+        msg.includes('ResizeObserver loop')
       ) {
         event.preventDefault();
         event.stopImmediatePropagation?.();
@@ -56,7 +57,8 @@ if (typeof window !== 'undefined') {
             msg.includes('INTERNAL ASSERTION FAILED') ||
             msg.includes('Unexpected state'))) ||
         msg.includes('Missing or insufficient permissions') ||
-        msg.includes('permission-denied')
+        msg.includes('permission-denied') ||
+        msg.includes('ResizeObserver loop')
       ) {
         event.preventDefault();
         event.stopImmediatePropagation?.();
@@ -101,20 +103,36 @@ class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErrorBound
       return (
         <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col items-center justify-center p-6 text-center">
           <div className="max-w-md w-full rounded-2xl border border-slate-800 bg-slate-900/90 p-6 shadow-2xl">
-            <h2 className="text-lg font-bold text-cyan-400 mb-2">Workspace Reload Required</h2>
+            <h2 className="text-lg font-bold text-cyan-400 mb-2">Workspace Recovery Guard</h2>
             <p className="text-xs text-slate-400 mb-4 font-mono break-words">
               {this.state.errorMessage || 'A temporary rendering issue occurred.'}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                this.setState({hasError: false, errorMessage: ''});
-                window.location.reload();
-              }}
-              className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs uppercase tracking-wider transition-colors"
-            >
-              Reload Application
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({hasError: false, errorMessage: ''});
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
+              >
+                Resume Session
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    window.dispatchEvent(new Event('pagehide'));
+                  } catch {
+                    // Ignore flush warning
+                  }
+                  this.setState({hasError: false, errorMessage: ''});
+                  window.location.reload();
+                }}
+                className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
+              >
+                Reload Application
+              </button>
+            </div>
           </div>
         </div>
       );

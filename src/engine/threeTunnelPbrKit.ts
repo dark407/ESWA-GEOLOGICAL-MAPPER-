@@ -11,20 +11,100 @@ const _scratchScale = new THREE.Vector3(1, 1, 1);
 const _scratchMat4 = new THREE.Matrix4();
 const _scratchColor = new THREE.Color();
 
+let cachedSoftwareGl: boolean | null = null;
+
 export function detectSoftwareGl(): boolean {
+  if (cachedSoftwareGl !== null) return cachedSoftwareGl;
   if (typeof document === 'undefined') return true;
   try {
     const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2');
-    if (!gl) return true;
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) {
+      cachedSoftwareGl = true;
+      return true;
+    }
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
     const gpu = String(gl.getParameter(param) || '');
     gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    cachedSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    return cachedSoftwareGl;
   } catch {
+    cachedSoftwareGl = true;
     return true;
   }
+}
+
+export function disposeThreeMaterial(material: THREE.Material | THREE.Material[] | null | undefined): void {
+  if (!material) return;
+  const list = Array.isArray(material) ? material : [material];
+  for (const mat of list) {
+    if (!mat) continue;
+    const anyMat = mat as unknown as Record<string, unknown>;
+    const texKeys = [
+      'map',
+      'bumpMap',
+      'normalMap',
+      'roughnessMap',
+      'metalnessMap',
+      'emissiveMap',
+      'alphaMap',
+      'aoMap',
+      'lightMap',
+      'envMap',
+    ];
+    for (const k of texKeys) {
+      const tex = anyMat[k] as { dispose?: () => void } | undefined;
+      if (tex && typeof tex.dispose === 'function') {
+        tex.dispose();
+      }
+    }
+    mat.dispose();
+  }
+}
+
+export function disposeThreeScene(scene: THREE.Scene | null | undefined): void {
+  if (!scene) return;
+  scene.traverse((obj) => {
+    const anyObj = obj as unknown as {
+      geometry?: { dispose?: () => void };
+      material?: THREE.Material | THREE.Material[];
+    };
+    if (anyObj.geometry && typeof anyObj.geometry.dispose === 'function') {
+      anyObj.geometry.dispose();
+    }
+    if (anyObj.material) {
+      disposeThreeMaterial(anyObj.material);
+    }
+  });
+  if (scene.environment && typeof scene.environment.dispose === 'function') {
+    scene.environment.dispose();
+    scene.environment = null;
+  }
+  scene.clear();
+}
+
+export function attachWebGLContextLossHandlers(
+  renderer: THREE.WebGLRenderer,
+  options?: {
+    onLost?: () => void;
+    onRestored?: () => void;
+  }
+): () => void {
+  const dom = renderer.domElement;
+  const handleContextLost = (e: Event) => {
+    e.preventDefault();
+    options?.onLost?.();
+  };
+  const handleContextRestored = () => {
+    options?.onRestored?.();
+  };
+  dom.addEventListener('webglcontextlost', handleContextLost, false);
+  dom.addEventListener('webglcontextrestored', handleContextRestored, false);
+  return () => {
+    dom.removeEventListener('webglcontextlost', handleContextLost, false);
+    dom.removeEventListener('webglcontextrestored', handleContextRestored, false);
+  };
 }
 
 export function afterDrawSync(

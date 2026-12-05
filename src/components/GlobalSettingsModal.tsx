@@ -336,15 +336,32 @@ export const GlobalSettingsModal: React.FC<GlobalSettingsModalProps> = ({
   const handleManualCloudSync = async () => {
     setIsGoogleAuthBusy(true);
     try {
-      await syncUserWorkspaceToCloud();
-      await restoreUserWorkspaceFromCloudOrLocal();
-      setStatusMessage({
-        text: 'Cloud Workspace synced across devices successfully!',
-        type: 'success',
+      const pullRes = await restoreUserWorkspaceFromCloudOrLocal(undefined, {
+        allowCloud: true,
+        autoPushIfEmpty: false,
       });
+      const pushRes = await syncUserWorkspaceToCloud();
+      if (pushRes.quotaExceeded) {
+        setStatusMessage({
+          text: pushRes.message,
+          type: 'info',
+        });
+      } else if (pushRes.synced) {
+        setStatusMessage({
+          text: pullRes
+            ? `${pushRes.message} (Merged cloud data with local storage.)`
+            : pushRes.message,
+          type: 'success',
+        });
+      } else {
+        setStatusMessage({
+          text: pushRes.message,
+          type: 'info',
+        });
+      }
     } catch {
       setStatusMessage({
-        text: 'Workspace saved locally; cloud sync will complete when online.',
+        text: 'Workspace saved safely in Local Storage.',
         type: 'info',
       });
     } finally {
@@ -782,12 +799,12 @@ export const GlobalSettingsModal: React.FC<GlobalSettingsModalProps> = ({
                               : 'bg-slate-800 text-slate-400'
                           }`}
                         >
-                          {currentUser ? 'Cloud Sync Active' : 'Offline / Local Only'}
+                          {currentUser ? 'Gmail Connected · Sync On Demand' : 'Local Storage Only (0 Cloud Quota)'}
                         </span>
                       </div>
                       <p className="text-xs text-slate-400">
                         {currentUser?.email ||
-                          'Sign in with your Google Account to sync excavation logs, face reports, and team reviews across mobile and PC devices.'}
+                          'All projects, face maps, core logs, and monitoring stay in Local Storage by default. Add your Gmail and click Sync to access your data in another app under the same Gmail account.'}
                       </p>
                     </div>
                   </div>

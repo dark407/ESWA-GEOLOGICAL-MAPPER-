@@ -26,9 +26,11 @@ import {
 } from '../engine/continuous3DStripEngine';
 import {
   afterDrawSync,
+  attachWebGLContextLossHandlers,
   buildInstancedTunnelSupports,
   createProceduralRockTextures,
   detectSoftwareGl,
+  disposeThreeScene,
   ProceduralPbrTextureSet,
   TunnelSupportPointSample,
 } from '../engine/threeTunnelPbrKit';
@@ -422,9 +424,12 @@ export const ContinuousTunnel3DCanvas: React.FC<ContinuousTunnel3DCanvasProps> =
     // On-demand coalesced render loop + exponential camera preset damping
     let renderBusy = false;
     let renderDirty = false;
+    let contextLost = false;
+    let disposed = false;
     let lastTickMs = performance.now();
 
     const requestRender = () => {
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
       if (renderBusy) {
         renderDirty = true;
         return;
@@ -432,6 +437,10 @@ export const ContinuousTunnel3DCanvas: React.FC<ContinuousTunnel3DCanvasProps> =
       renderBusy = true;
       reqIdRef.current.id = requestAnimationFrame((nowMs) => {
         renderDirty = false;
+        if (disposed || contextLost || document.visibilityState === 'hidden') {
+          renderBusy = false;
+          return;
+        }
         const dt = Math.min(Math.max((nowMs - lastTickMs) * 0.001, 0.001), 0.05);
         lastTickMs = nowMs;
 
@@ -467,19 +476,39 @@ export const ContinuousTunnel3DCanvas: React.FC<ContinuousTunnel3DCanvasProps> =
         renderer.render(scene, camera);
         const done = () => {
           renderBusy = false;
-          if (renderDirty || animatingCamera) requestRender();
+          if (!disposed && !contextLost && (renderDirty || animatingCamera)) requestRender();
         };
         if (isSoftwareGl) afterDrawSync(renderer, reqIdRef.current, done);
         else done();
       });
     };
 
+    const detachContextListeners = attachWebGLContextLossHandlers(renderer, {
+      onLost: () => {
+        contextLost = true;
+        renderBusy = false;
+        cancelAnimationFrame(reqIdRef.current.id);
+        clearTimeout(reqIdRef.current.id);
+      },
+      onRestored: () => {
+        contextLost = false;
+        requestRender();
+      },
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestRender();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     requestRenderRef.current = requestRender;
     requestRender();
 
     // Resize handler
     const handleResize = () => {
-      if (!container || !renderer || !camera) return;
+      if (!container || !renderer || !camera || disposed) return;
       const w = container.clientWidth || 800;
       const h = container.clientHeight || 600;
       camera.aspect = w / h;
@@ -495,6 +524,9 @@ export const ContinuousTunnel3DCanvas: React.FC<ContinuousTunnel3DCanvasProps> =
     resizeObs?.observe(container);
 
     return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      detachContextListeners();
       resizeObs?.disconnect();
       window.removeEventListener('resize', handleResize);
       cancelAnimationFrame(reqIdRef.current.id);
@@ -502,6 +534,7 @@ export const ContinuousTunnel3DCanvas: React.FC<ContinuousTunnel3DCanvasProps> =
       proceduralRockTexRef.current?.dispose();
       proceduralRockTexRef.current = null;
       requestRenderRef.current = null;
+      disposeThreeScene(scene);
       renderer.dispose();
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);

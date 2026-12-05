@@ -5356,14 +5356,16 @@ const ReportSingleSurfacePhotoAndGeologySvg: React.FC<{
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
-                <line
-                  x1={mid.x}
-                  y1={mid.y}
-                  x2={mid.x + tickUx * 14}
-                  y2={mid.y + tickUy * 14}
-                  stroke={strokeColor}
-                  strokeWidth="2.6"
-                />
+                {tr.orientationMeasured !== false && (
+                  <line
+                    x1={mid.x}
+                    y1={mid.y}
+                    x2={mid.x + tickUx * 14}
+                    y2={mid.y + tickUy * 14}
+                    stroke={strokeColor}
+                    strokeWidth="2.6"
+                  />
+                )}
                 {lbl && (
                   <g transform={`translate(${lbl.x}, ${lbl.y}) rotate(${lbl.angleDeg})`}>
                     <text

@@ -38,7 +38,7 @@ import {
   computeFieldRmrValue,
   computePhysicalMetricPoints,
   computeJunctionGeotechnicalAdjustments,
-  computeTraceOrientationFromTunnelDrive,
+  computeTraceLengthMeters,
   computeTraceScreenDipTickVector,
   buildSmoothSvgPath,
   clampPointToFieldPanelOutline,
@@ -616,14 +616,10 @@ export const FieldStripAlignmentStage: React.FC<{
         ...r,
         jointTraces: r.jointTraces.map((tr) => {
           if (tr.id === id) {
-            const ori = computeTraceOrientationFromTunnelDrive(
+            const traceLen = computeTraceLengthMeters(
               nextPoints,
-              tr.panel,
-              r.tunnelDriveDirection,
-              tr.crownDipSign,
               activeLocation.widthM,
-              activeLocation.heightM,
-              isVertShaft
+              activeLocation.heightM
             );
             const metricPoints = computePhysicalMetricPoints(
               nextPoints,
@@ -635,10 +631,7 @@ export const FieldStripAlignmentStage: React.FC<{
               ...tr,
               points: nextPoints,
               metricPoints,
-              dipDirection: tr.editedByCompass ? tr.dipDirection : ori.dipDirection,
-              dipAmount: tr.editedByCompass ? tr.dipAmount : ori.dipAmount,
-              strike: tr.editedByCompass ? tr.strike : ori.strike,
-              traceLengthM: ori.traceLengthM,
+              traceLengthM: traceLen,
             };
           }
           if (isProjectedFaceTrace && tr.id === baseFaceId) {
@@ -662,20 +655,9 @@ export const FieldStripAlignmentStage: React.FC<{
         ...r,
         lithologyStrokes: r.lithologyStrokes.map((st) => {
           if (st.id !== id) return st;
-          const ori = computeTraceOrientationFromTunnelDrive(
-            nextPoints,
-            st.panel,
-            r.tunnelDriveDirection,
-            '+90',
-            activeLocation.widthM,
-            activeLocation.heightM,
-            isVertShaft
-          );
           return {
             ...st,
             points: nextPoints,
-            foliationDipDirection: ori.dipDirection,
-            foliationDipAmount: ori.dipAmount,
           };
         }),
       };
@@ -697,20 +679,9 @@ export const FieldStripAlignmentStage: React.FC<{
       ...r,
       structuralFeatures: (r.structuralFeatures || []).map((ft) => {
         if (ft.id !== id) return ft;
-        const ori = computeTraceOrientationFromTunnelDrive(
-          nextPoints,
-          ft.panel,
-          r.tunnelDriveDirection,
-          '+90',
-          activeLocation.widthM,
-          activeLocation.heightM,
-          isVertShaft
-        );
         return {
           ...ft,
           points: nextPoints,
-          dipDirection: ori.dipDirection,
-          dipAmount: ori.dipAmount,
         };
       }),
     };
@@ -763,14 +734,10 @@ export const FieldStripAlignmentStage: React.FC<{
 
     const smoothedMerged = smoothFieldPencilStroke(mergedPoints);
     const targetPanel = traceA.panel;
-    const ori = computeTraceOrientationFromTunnelDrive(
+    const mergedLenM = computeTraceLengthMeters(
       smoothedMerged,
-      targetPanel,
-      activeRound.tunnelDriveDirection,
-      traceA.crownDipSign,
       activeLocation.widthM,
-      activeLocation.heightM,
-      isVertShaft
+      activeLocation.heightM
     );
     const metricPoints = computePhysicalMetricPoints(
       smoothedMerged,
@@ -795,10 +762,7 @@ export const FieldStripAlignmentStage: React.FC<{
                 label: mergedLabel,
                 points: smoothedMerged,
                 metricPoints,
-                dipDirection: t.editedByCompass ? t.dipDirection : ori.dipDirection,
-                dipAmount: t.editedByCompass ? t.dipAmount : ori.dipAmount,
-                strike: t.editedByCompass ? t.strike : ori.strike,
-                traceLengthM: ori.traceLengthM,
+                traceLengthM: mergedLenM,
               }
             : t
         ),
@@ -2347,11 +2311,8 @@ export const FieldStripAlignmentStage: React.FC<{
                     onClick={() => {
                       pushUndo();
                       const revPts = tr.points.slice().reverse();
-                      const ori = computeTraceOrientationFromTunnelDrive(
+                      const revLenM = computeTraceLengthMeters(
                         revPts,
-                        tr.panel,
-                        activeRound.tunnelDriveDirection,
-                        tr.crownDipSign,
                         activeLocation.widthM,
                         activeLocation.heightM
                       );
@@ -2369,10 +2330,7 @@ export const FieldStripAlignmentStage: React.FC<{
                                 ...t,
                                 points: revPts,
                                 metricPoints,
-                                dipDirection: t.editedByCompass ? t.dipDirection : ori.dipDirection,
-                                dipAmount: t.editedByCompass ? t.dipAmount : ori.dipAmount,
-                                strike: t.editedByCompass ? t.strike : ori.strike,
-                                traceLengthM: ori.traceLengthM,
+                                traceLengthM: revLenM,
                               }
                             : t
                         ),

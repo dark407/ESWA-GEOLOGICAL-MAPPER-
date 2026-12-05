@@ -10,11 +10,12 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
+  auth,
   db,
-  firestoreCloudPermissionDenied,
   getAccessToken,
   getApiBase,
   getSavedGmailAppPassword,
+  isCloudFirestoreAvailable,
   markFirestoreCloudPermissionDenied,
   saveGmailAppPassword,
   sendGmailMessage,
@@ -82,15 +83,15 @@ export async function submitUserFeedback(data: {
   queue.unshift(feedbackItem);
   saveOfflineFeedbackQueue(queue);
 
-  if (!firestoreCloudPermissionDenied) {
+  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
     try {
       const docRef = doc(db, FEEDBACK_COLLECTION, feedbackItem.id);
       await setDoc(docRef, feedbackItem);
-    } catch {
-      markFirestoreCloudPermissionDenied();
+    } catch (err) {
+      markFirestoreCloudPermissionDenied(err);
     }
   }
-  return { success: true, message: 'Thank you! Your feedback has been sent to ESWA Master.' };
+  return { success: true, message: 'Thank you! Your feedback has been saved.' };
 }
 
 /**
@@ -109,7 +110,7 @@ export function subscribeToAllFeedback(callback: (items: UserFeedbackItem[]) => 
   }
 
   let unsubFirestore = () => {};
-  if (!firestoreCloudPermissionDenied) {
+  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
     try {
       const colRef = collection(db, FEEDBACK_COLLECTION);
       const q = query(colRef, orderBy('createdAt', 'desc'));
@@ -126,13 +127,13 @@ export function subscribeToAllFeedback(callback: (items: UserFeedbackItem[]) => 
             emitLocal();
           }
         },
-        () => {
-          markFirestoreCloudPermissionDenied();
+        (err) => {
+          markFirestoreCloudPermissionDenied(err);
           emitLocal();
         }
       );
-    } catch {
-      markFirestoreCloudPermissionDenied();
+    } catch (err) {
+      markFirestoreCloudPermissionDenied(err);
     }
   }
 
@@ -160,12 +161,12 @@ export async function updateFeedbackStatus(
     item.id === feedbackId ? { ...item, status } : item
   );
   saveOfflineFeedbackQueue(queue);
-  if (!firestoreCloudPermissionDenied) {
+  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
     try {
       const docRef = doc(db, FEEDBACK_COLLECTION, feedbackId);
       await updateDoc(docRef, { status });
-    } catch {
-      markFirestoreCloudPermissionDenied();
+    } catch (err) {
+      markFirestoreCloudPermissionDenied(err);
     }
   }
 }
@@ -176,12 +177,12 @@ export async function updateFeedbackStatus(
 export async function deleteFeedbackItem(feedbackId: string): Promise<void> {
   const queue = getOfflineFeedbackQueue().filter((item) => item.id !== feedbackId);
   saveOfflineFeedbackQueue(queue);
-  if (!firestoreCloudPermissionDenied) {
+  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
     try {
       const docRef = doc(db, FEEDBACK_COLLECTION, feedbackId);
       await deleteDoc(docRef);
-    } catch {
-      markFirestoreCloudPermissionDenied();
+    } catch (err) {
+      markFirestoreCloudPermissionDenied(err);
     }
   }
 }
@@ -508,13 +509,13 @@ export async function requestMasterEmailCode(
     }
   }
 
-  // 6. Attempt Firestore persistence if accessible
-  if (!firestoreCloudPermissionDenied) {
+  // 6. Attempt Firestore persistence only if Gmail Cloud Sync is active and verified
+  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
     try {
       const docRef = doc(db, MASTER_CHALLENGE_COLLECTION, 'active_challenge');
       await setDoc(docRef, challenge);
-    } catch {
-      markFirestoreCloudPermissionDenied();
+    } catch (err) {
+      markFirestoreCloudPermissionDenied(err);
     }
   }
 
@@ -582,8 +583,8 @@ export async function verifyMasterEmailCode(
     // Continue to Firestore check
   }
 
-  // 3. Check Firestore collection if accessible
-  if (!firestoreCloudPermissionDenied) {
+  // 3. Check Firestore collection only if Gmail Cloud Sync is active and verified
+  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
     try {
       const snapshot = await getDocs(collection(db, MASTER_CHALLENGE_COLLECTION));
       let matched = false;
@@ -597,8 +598,8 @@ export async function verifyMasterEmailCode(
         saveMasterLocallyVerified(cleanEmail);
         return true;
       }
-    } catch {
-      markFirestoreCloudPermissionDenied();
+    } catch (err) {
+      markFirestoreCloudPermissionDenied(err);
     }
   }
 

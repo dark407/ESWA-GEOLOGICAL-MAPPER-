@@ -81,11 +81,64 @@ try {
   dbInstance = getFirestore(app, resolvedDatabaseId);
 }
 
-export let firestoreCloudPermissionDenied = false;
+export const GMAIL_SYNC_ENABLED_STORAGE_KEY = 'eswa_gmail_cloud_sync_enabled_v1';
 
-export function markFirestoreCloudPermissionDenied(): void {
-  // Never globally lock out Cloud Firestore; individual callers fall back gracefully per operation.
+export function isGmailCloudSyncEnabled(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(GMAIL_SYNC_ENABLED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setGmailCloudSyncEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (enabled) {
+      localStorage.setItem(GMAIL_SYNC_ENABLED_STORAGE_KEY, 'true');
+    } else {
+      localStorage.removeItem(GMAIL_SYNC_ENABLED_STORAGE_KEY);
+    }
+    window.dispatchEvent(new CustomEvent('eswa-gmail-sync-mode-changed', { detail: { enabled } }));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export let firestoreCloudPermissionDenied = false;
+export let firestoreQuotaExceeded = false;
+
+export function isQuotaOrRateLimitError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return (
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('429') ||
+    msg.includes('too many requests') ||
+    msg.includes('limit exceeded')
+  );
+}
+
+export function markFirestoreCloudPermissionDenied(error?: unknown): void {
+  if (error && isQuotaOrRateLimitError(error)) {
+    firestoreQuotaExceeded = true;
+    return;
+  }
+  firestoreCloudPermissionDenied = true;
+}
+
+export function resetCloudSyncGuards(): void {
   firestoreCloudPermissionDenied = false;
+  firestoreQuotaExceeded = false;
+}
+
+export function isCloudFirestoreAvailable(): boolean {
+  return (
+    isGmailCloudSyncEnabled() &&
+    !firestoreCloudPermissionDenied &&
+    !firestoreQuotaExceeded
+  );
 }
 
 if (typeof window !== 'undefined') {
@@ -140,10 +193,14 @@ export const db = dbInstance;
 export const auth = getAuth(app);
 
 export async function testConnection(): Promise<void> {
-  if (firestoreCloudPermissionDenied) return;
+  if (firestoreCloudPermissionDenied || firestoreQuotaExceeded) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
+    if (isQuotaOrRateLimitError(error)) {
+      firestoreQuotaExceeded = true;
+      return;
+    }
     const msg = error instanceof Error ? error.message : String(error);
     if (
       msg.toLowerCase().includes('permission') ||
@@ -154,7 +211,8 @@ export async function testConnection(): Promise<void> {
   }
 }
 
-if (typeof window !== 'undefined') {
+// Local-first guarantee: Do NOT hit Firestore on boot unless user has explicitly enabled Gmail Cloud Sync
+if (typeof window !== 'undefined' && isGmailCloudSyncEnabled()) {
   void testConnection();
 }
 
@@ -361,7 +419,7 @@ export async function sendGmailMessage(params: {
     params.fromEmail ||
     cachedGisUser?.email ||
     auth.currentUser?.email ||
-    'akashdhanusheswar@gmail.com';
+    '';
   const gmailComposeUrl = buildGmailWebComposeUrl({
     to: cleanTo,
     subject: params.subject,
@@ -551,7 +609,9 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  if (
+  if (isQuotaOrRateLimitError(error)) {
+    firestoreQuotaExceeded = true;
+  } else if (
     errMsg.toLowerCase().includes('permission') ||
     errMsg.toLowerCase().includes('insufficient')
   ) {

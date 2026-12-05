@@ -39,10 +39,12 @@ import {
 } from '../engine/digitalTwin20PhotoEngine';
 import {
   afterDrawSync,
+  attachWebGLContextLossHandlers,
   buildInstancedTunnelSupports,
   createProceduralRockTextures,
   dampVector3,
   detectSoftwareGl,
+  disposeThreeScene,
   ProceduralPbrTextureSet,
   TunnelSupportPointSample,
 } from '../engine/threeTunnelPbrKit';
@@ -483,9 +485,12 @@ export const DigitalTwinContinuous3DLogWorkspace: React.FC<
     const syncTimerRef = { id: 0 };
     let renderBusy = false;
     let renderDirty = false;
+    let contextLost = false;
+    let disposed = false;
     let lastStepMs = performance.now();
 
     function requestRender() {
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
       if (renderBusy) {
         renderDirty = true;
         return;
@@ -493,6 +498,10 @@ export const DigitalTwinContinuous3DLogWorkspace: React.FC<
       renderBusy = true;
       frameId = requestAnimationFrame((nowMs) => {
         renderDirty = false;
+        if (disposed || contextLost || document.visibilityState === 'hidden') {
+          renderBusy = false;
+          return;
+        }
         const dtSec = Math.min(Math.max((nowMs - lastStepMs) * 0.001, 0.004), 0.05);
         lastStepMs = nowMs;
 
@@ -527,12 +536,32 @@ export const DigitalTwinContinuous3DLogWorkspace: React.FC<
         renderer.render(scene, camera);
         const done = () => {
           renderBusy = false;
-          if (renderDirty || needsFollowUp) requestRender();
+          if (!disposed && !contextLost && (renderDirty || needsFollowUp)) requestRender();
         };
         if (isSoftwareGl) afterDrawSync(renderer, syncTimerRef, done);
         else done();
       });
     }
+
+    const detachContextListeners = attachWebGLContextLossHandlers(renderer, {
+      onLost: () => {
+        contextLost = true;
+        renderBusy = false;
+        cancelAnimationFrame(frameId);
+        clearTimeout(syncTimerRef.id);
+      },
+      onRestored: () => {
+        contextLost = false;
+        requestRender();
+      },
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestRender();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     requestRenderRef.current = requestRender;
     controls.addEventListener('change', requestRender);
@@ -553,6 +582,7 @@ export const DigitalTwinContinuous3DLogWorkspace: React.FC<
     requestRender();
 
     const ro = new ResizeObserver((entries) => {
+      if (disposed) return;
       for (const entry of entries) {
         const cw = Math.max(300, entry.contentRect.width);
         const ch = Math.max(260, entry.contentRect.height);
@@ -565,6 +595,9 @@ export const DigitalTwinContinuous3DLogWorkspace: React.FC<
     ro.observe(container);
 
     return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      detachContextListeners();
       ro.disconnect();
       controls.removeEventListener('change', requestRender);
       controls.removeEventListener('start', onControlStart);
@@ -573,6 +606,10 @@ export const DigitalTwinContinuous3DLogWorkspace: React.FC<
       rockTexRef.current?.dispose();
       rockTexRef.current = null;
       controls.dispose();
+      disposeThreeScene(scene);
+      if (container.contains(renderer.domElement)) {
+        container.removeChild(renderer.domElement);
+      }
       renderer.dispose();
       threeCtxRef.current = null;
       requestRenderRef.current = null;

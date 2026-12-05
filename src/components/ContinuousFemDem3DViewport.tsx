@@ -17,6 +17,11 @@ import {
   Continuous3DJointInspectionRecord,
 } from '../engine/continuous3DStripEngine';
 import { unrolledToTunnel3D, Tunnel3DShapeOptions } from './ContinuousTunnel3DCanvas';
+import {
+  attachWebGLContextLossHandlers,
+  detectSoftwareGl,
+  disposeThreeScene,
+} from '../engine/threeTunnelPbrKit';
 
 export interface ContinuousFemDem3DViewportProps {
   dataset: ContinuousTunnelStripDataset;
@@ -158,6 +163,9 @@ export const ContinuousFemDem3DViewport: React.FC<ContinuousFemDem3DViewportProp
   const beforePickMeshesRef = useRef<THREE.Object3D[]>([]);
   const afterPickMeshesRef = useRef<THREE.Object3D[]>([]);
 
+  const beforeContextLostRef = useRef(false);
+  const afterContextLostRef = useRef(false);
+
   const syncBothCameras = useCallback(() => {
     const { radius, theta, phi, target } = sharedOrbitRef.current;
     const cx = target.x + radius * Math.sin(phi) * Math.sin(theta);
@@ -172,10 +180,20 @@ export const ContinuousFemDem3DViewport: React.FC<ContinuousFemDem3DViewportProp
       afterCameraRef.current.position.set(cx, cy, cz);
       afterCameraRef.current.lookAt(target);
     }
-    if (beforeRendererRef.current && beforeSceneRef.current && beforeCameraRef.current) {
+    if (
+      !beforeContextLostRef.current &&
+      beforeRendererRef.current &&
+      beforeSceneRef.current &&
+      beforeCameraRef.current
+    ) {
       beforeRendererRef.current.render(beforeSceneRef.current, beforeCameraRef.current);
     }
-    if (afterRendererRef.current && afterSceneRef.current && afterCameraRef.current) {
+    if (
+      !afterContextLostRef.current &&
+      afterRendererRef.current &&
+      afterSceneRef.current &&
+      afterCameraRef.current
+    ) {
       afterRendererRef.current.render(afterSceneRef.current, afterCameraRef.current);
     }
   }, []);
@@ -737,10 +755,14 @@ export const ContinuousFemDem3DViewport: React.FC<ContinuousFemDem3DViewportProp
       const camera = new THREE.PerspectiveCamera(44, w / h, 0.1, 1000);
       camRefObj.current = camera;
 
-      const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+      const isSoftwareGl = detectSoftwareGl();
+      const renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.setSize(w, h);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
       renRefObj.current = renderer;
 
       container.innerHTML = '';
@@ -783,6 +805,30 @@ export const ContinuousFemDem3DViewport: React.FC<ContinuousFemDem3DViewportProp
       afterRendererRef
     );
 
+    const detachBeforeCtx = vBefore
+      ? attachWebGLContextLossHandlers(vBefore.renderer, {
+          onLost: () => {
+            beforeContextLostRef.current = true;
+          },
+          onRestored: () => {
+            beforeContextLostRef.current = false;
+            syncBothCameras();
+          },
+        })
+      : () => {};
+
+    const detachAfterCtx = vAfter
+      ? attachWebGLContextLossHandlers(vAfter.renderer, {
+          onLost: () => {
+            afterContextLostRef.current = true;
+          },
+          onRestored: () => {
+            afterContextLostRef.current = false;
+            syncBothCameras();
+          },
+        })
+      : () => {};
+
     syncBothCameras();
 
     const handleResize = () => {
@@ -800,13 +846,20 @@ export const ContinuousFemDem3DViewport: React.FC<ContinuousFemDem3DViewportProp
     window.addEventListener('resize', handleResize);
     return () => {
       window.removeEventListener('resize', handleResize);
+      detachBeforeCtx();
+      detachAfterCtx();
       [vBefore, vAfter].forEach((v) => {
         if (!v) return;
+        disposeThreeScene(v.scene);
         v.renderer.dispose();
         if (v.container.contains(v.renderer.domElement)) {
           v.container.removeChild(v.renderer.domElement);
         }
       });
+      beforeSceneRef.current = null;
+      afterSceneRef.current = null;
+      beforeRendererRef.current = null;
+      afterRendererRef.current = null;
     };
   }, [totalLengthM, isShaft, syncBothCameras]);
 

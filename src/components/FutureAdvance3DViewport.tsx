@@ -3,6 +3,11 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TunnelGeometry } from '../types/tunnel';
 import { generateExactTunnelProfilePoints } from '../engine/advancedModelingAndAlignmentEngine';
+import {
+  attachWebGLContextLossHandlers,
+  detectSoftwareGl,
+  disposeThreeScene,
+} from '../engine/threeTunnelPbrKit';
 
 export interface FutureAdvance3DViewportProps {
   geometry?: TunnelGeometry;
@@ -113,9 +118,13 @@ export const FutureAdvance3DViewport: React.FC<FutureAdvance3DViewportProps> = (
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 1000);
     camera.position.set(spanW * 2.1, heightH * 1.55, 16);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    const isSoftwareGl = detectSoftwareGl();
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.localClippingEnabled = true;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
@@ -284,20 +293,59 @@ export const FutureAdvance3DViewport: React.FC<FutureAdvance3DViewportProps> = (
       }
     }
 
-    let reqId: number;
-    const animate = () => {
-      reqId = requestAnimationFrame(animate);
-      controls.update();
+    let reqId = 0;
+    let disposed = false;
+    let contextLost = false;
+
+    const renderFrame = () => {
+      reqId = 0;
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
+      const changed = controls.update();
       renderer.render(scene, camera);
+      if (changed) {
+        reqId = requestAnimationFrame(renderFrame);
+      }
     };
-    animate();
+
+    const requestRender = () => {
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
+      if (!reqId) {
+        reqId = requestAnimationFrame(renderFrame);
+      }
+    };
+
+    controls.addEventListener('change', requestRender);
+    controls.addEventListener('start', requestRender);
+
+    const detachContextListeners = attachWebGLContextLossHandlers(renderer, {
+      onLost: () => {
+        contextLost = true;
+        if (reqId) {
+          cancelAnimationFrame(reqId);
+          reqId = 0;
+        }
+      },
+      onRestored: () => {
+        contextLost = false;
+        requestRender();
+      },
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestRender();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    requestRender();
 
     const handleResize = () => {
-      if (!container) return;
+      if (!container || disposed) return;
       const d = getDims();
       camera.aspect = d.width / d.height;
       camera.updateProjectionMatrix();
       renderer.setSize(d.width, d.height);
+      requestRender();
     };
 
     const resizeObserver = new ResizeObserver(() => handleResize());
@@ -305,9 +353,16 @@ export const FutureAdvance3DViewport: React.FC<FutureAdvance3DViewportProps> = (
     window.addEventListener('resize', handleResize);
 
     return () => {
-      cancelAnimationFrame(reqId);
+      disposed = true;
+      if (reqId) cancelAnimationFrame(reqId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      controls.removeEventListener('change', requestRender);
+      controls.removeEventListener('start', requestRender);
+      detachContextListeners();
       resizeObserver.disconnect();
       window.removeEventListener('resize', handleResize);
+      controls.dispose();
+      disposeThreeScene(scene);
       renderer.dispose();
     };
   }, [
@@ -334,7 +389,7 @@ export const FutureAdvance3DViewport: React.FC<FutureAdvance3DViewportProps> = (
       <div ref={mountRef} className="w-full h-full min-h-[340px]" />
 
       {/* Top-Left CAD Telemetry Badge */}
-      <div className="absolute top-2.5 left-2.5 bg-white/95 backdrop-blur-xs border border-slate-300 shadow-xs rounded-lg px-2.5 py-1.5 text-[10px] font-mono text-slate-800 pointer-events-none space-y-0.5">
+      <div className="absolute top-2.5 left-2.5 bg-white/95 border border-slate-300 shadow-xs rounded-lg px-2.5 py-1.5 text-[10px] font-mono text-slate-800 pointer-events-none space-y-0.5">
         <div className="text-slate-900 font-bold flex items-center gap-1.5">
           <span className="w-2 h-2 rounded-full bg-amber-600 inline-block" />
           3D AHEAD FORECAST CORRIDOR (+{advanceDeltaM.toFixed(1)}m)

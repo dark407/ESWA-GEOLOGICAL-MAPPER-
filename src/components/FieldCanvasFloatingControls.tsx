@@ -1,8 +1,7 @@
 import React, { memo } from 'react';
 import { Check, Move } from 'lucide-react';
 import { MappingDomainType, SurfaceSegmentItem } from '../engine/surfaceMappingEngine';
-import { FieldPanelId, isStrikeOnlyHorizontalPanel } from '../engine/fieldMappingEngine';
-import { getCrownStrikePair } from '../engine/joint3DInspectorEngine';
+import { FieldPanelId } from '../engine/fieldMappingEngine';
 
 export interface FieldPending2DTrace {
   tool: string;
@@ -108,18 +107,6 @@ export const FieldCanvasFloatingControls: React.FC<FieldCanvasFloatingControlsPr
 
     if (!pending2DTrace) return null;
 
-    const isStrikeOnly =
-      (pending2DTrace.tool === '3_joint_trace' || pending2DTrace.tool === '3_joints') &&
-      isStrikeOnlyHorizontalPanel(
-        pending2DTrace.panel as FieldPanelId,
-        isVerticalShaftMode
-      );
-    const strikeVal =
-      pending2DTrace.strike !== undefined
-        ? ((pending2DTrace.strike % 360) + 360) % 360
-        : (((pending2DTrace.dipDirection || 0) - 90 + 360) % 360);
-    const strikePair = getCrownStrikePair(strikeVal);
-
     return (
       <div
         className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-20 bg-slate-950/95 border-2 border-emerald-400 rounded-xl px-3 py-1.5 shadow-2xl flex flex-wrap items-center gap-2"
@@ -139,14 +126,14 @@ export const FieldCanvasFloatingControls: React.FC<FieldCanvasFloatingControlsPr
               : 'Pencil Trace'}
           </span>
           {pending2DTrace.points.length >= 2 ? (
-            isStrikeOnly ? (
-              <span className="font-mono text-amber-300">
-                STR {strikePair.label} <span className="text-[10px] text-cyan-300">(Strike Only · 3D for Dip)</span>
-              </span>
-            ) : (
+            pending2DTrace.editedByCompass ? (
               <span className="font-mono text-amber-300">
                 {String(pending2DTrace.dipDirection || 0).padStart(3, '0')}° /{' '}
                 {pending2DTrace.dipAmount || 0}°
+              </span>
+            ) : (
+              <span className="text-[10px] text-amber-300">
+                Trace ready — set Dip Dir &amp; Dip Amt on Compass
               </span>
             )
           ) : (

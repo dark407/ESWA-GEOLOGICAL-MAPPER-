@@ -461,6 +461,7 @@ fs.writeFileSync(
 
     <application
         android:allowBackup="true"
+        android:largeHeap="true"
         android:icon="@drawable/ic_launcher"
         android:roundIcon="@drawable/ic_launcher"
         android:label="ESWA GEOLOGICAL MAPPER"
@@ -660,6 +661,22 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return false;
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                try {
+                    if (view != null) {
+                        view.post(() -> {
+                            try {
+                                view.loadUrl("file:///android_asset/www/index.html");
+                            } catch (Exception ignored) {}
+                        });
+                    }
+                    return true;
+                } catch (Exception ignored) {
+                    return true;
+                }
             }
         });
 

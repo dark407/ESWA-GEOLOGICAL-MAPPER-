@@ -10,12 +10,19 @@ if (process.platform === 'win32') {
   app.setAppUserModelId(APP_ID);
 }
 
+// Prevent Chromium from killing WebGL/GPU during long 3D/CV sessions after transient driver resets
+app.commandLine.appendSwitch('disable-gpu-process-crash-limit');
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+
 // Global Windows Desktop Crash & Unhandled Rejection Protection
 process.on('uncaughtException', (err) => {
   console.error('[AKASH Desktop] Uncaught exception:', err);
 });
 process.on('unhandledRejection', (reason) => {
   console.error('[AKASH Desktop] Unhandled promise rejection:', reason);
+});
+app.on('child-process-gone', (_event, details) => {
+  console.error('[ESWA Desktop] Child process gone:', details?.type, details?.reason);
 });
 
 // ============================================================================
@@ -851,6 +858,24 @@ function createMainWindow() {
   } else {
     mainWindow.loadFile(prodIndexFile);
   }
+
+  let crashRecoverCount = 0;
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.error('[ESWA Desktop] Renderer process gone:', details?.reason, details?.exitCode);
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (details?.reason !== 'clean-exit' && crashRecoverCount < 3) {
+      crashRecoverCount += 1;
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.reloadIgnoringCache();
+        }
+      }, 300);
+    }
+  });
+
+  mainWindow.on('unresponsive', () => {
+    console.warn('[ESWA Desktop] Window became unresponsive; waiting for recovery...');
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;

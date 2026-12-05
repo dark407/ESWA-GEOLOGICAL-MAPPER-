@@ -35,6 +35,11 @@ import {
   normalizeVerticalShaftCenterMedianStatus,
 } from '../engine/verticalShaftEngine';
 import { formatSpotBoltPanelLabel } from '../engine/geotechnicalSpotBoltEngine';
+import {
+  attachWebGLContextLossHandlers,
+  detectSoftwareGl,
+  disposeThreeScene,
+} from '../engine/threeTunnelPbrKit';
 
 export interface FieldSupport3DInteractiveCanvasProps {
   activeLocation: FieldTunnelLocationItem;
@@ -150,6 +155,7 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const requestRenderRef = useRef<(() => void) | null>(null);
 
   // Active interaction states
   const [selectedBoltId, setSelectedBoltId] = useState<string | null>(null);
@@ -236,6 +242,7 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
         c.target.set(0, 0, 0);
         c.radius = Math.max(13, Math.max(W, pullM) * 2.2);
       }
+      requestRenderRef.current?.();
       return;
     }
     if (cameraPreset === 'perspective') {
@@ -264,6 +271,7 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
       c.target.set(0, H * 0.45, pullM * 0.5);
       c.radius = Math.max(13, Math.max(W, H) * 2.3);
     }
+    requestRenderRef.current?.();
   }, [cameraPreset, W, H, pullM, isVerticalShaft]);
 
   // Three.js Mount & Animation Loop
@@ -282,11 +290,16 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
     const camera = new THREE.PerspectiveCamera(48, width / height, 0.1, 1000);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    const isSoftwareGl = detectSoftwareGl();
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isSoftwareGl,
+      alpha: true,
+      powerPreference: 'high-performance',
+    });
     rendererRef.current = renderer;
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     container.innerHTML = '';
@@ -1637,13 +1650,17 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
       }
     }
 
-    // 5. Animation / Render Loop
-    let animId: number;
-    const animate = () => {
-      animId = requestAnimationFrame(animate);
+    // 5. On-Demand / Rotation-Gated Render Loop
+    let animId = 0;
+    let disposed = false;
+    let contextLost = false;
+
+    const renderFrame = () => {
+      animId = 0;
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
 
       // Auto-rotation if enabled
-      if (isRotating) {
+      if (isRotating && !controlsRef.current.isDragging && !controlsRef.current.isPanning) {
         controlsRef.current.theta += 0.005;
       }
 
@@ -1656,8 +1673,45 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
       camera.lookAt(target);
 
       renderer.render(scene, camera);
+
+      if (isRotating) {
+        animId = requestAnimationFrame(renderFrame);
+      }
     };
-    animate();
+
+    const requestRender = () => {
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
+      if (!animId) {
+        animId = requestAnimationFrame(renderFrame);
+      }
+    };
+
+    requestRenderRef.current = requestRender;
+
+    const detachContextListeners = attachWebGLContextLossHandlers(renderer, {
+      onLost: () => {
+        contextLost = true;
+        if (animId) {
+          cancelAnimationFrame(animId);
+          animId = 0;
+        }
+      },
+      onRestored: () => {
+        contextLost = false;
+        requestRender();
+      },
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestRender();
+      } else if (animId) {
+        cancelAnimationFrame(animId);
+        animId = 0;
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    requestRender();
 
     // 6. Pointer Controls for Camera Orbit / Pan / Zoom
     const handlePointerDown = (e: PointerEvent) => {
@@ -1687,6 +1741,7 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
         c.target.add(right.multiplyScalar(-dx * panSpeed));
         c.target.add(camera.up.clone().multiplyScalar(dy * panSpeed));
       }
+      requestRender();
     };
 
     const handlePointerUp = () => {
@@ -1699,38 +1754,48 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
       const zoomSpeed = 0.0015;
       const newRadius = controlsRef.current.radius * (1 + e.deltaY * zoomSpeed);
       controlsRef.current.radius = Math.max(4, Math.min(60, newRadius));
+      requestRender();
     };
+
+    const handleContextMenu = (e: MouseEvent) => e.preventDefault();
 
     const dom = renderer.domElement;
     dom.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
     dom.addEventListener('wheel', handleWheel, { passive: false });
-    dom.addEventListener('contextmenu', (e) => e.preventDefault());
+    dom.addEventListener('contextmenu', handleContextMenu);
 
     // Resize observer
     const resizeObserver = new ResizeObserver(() => {
-      if (!container) return;
+      if (!container || disposed) return;
       const newW = container.clientWidth;
       const newH = container.clientHeight;
       if (newW > 0 && newH > 0) {
         camera.aspect = newW / newH;
         camera.updateProjectionMatrix();
         renderer.setSize(newW, newH);
+        requestRender();
       }
     });
     resizeObserver.observe(container);
 
     return () => {
-      cancelAnimationFrame(animId);
+      disposed = true;
+      requestRenderRef.current = null;
+      if (animId) cancelAnimationFrame(animId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      detachContextListeners();
       resizeObserver.disconnect();
       dom.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
       dom.removeEventListener('wheel', handleWheel);
-      if (rendererRef.current?.domElement) {
-        container.removeChild(rendererRef.current.domElement);
+      dom.removeEventListener('contextmenu', handleContextMenu);
+      if (container.contains(dom)) {
+        container.removeChild(dom);
       }
+      disposeThreeScene(scene);
       renderer.dispose();
       tunnelGeom.dispose();
       tunnelMat.dispose();

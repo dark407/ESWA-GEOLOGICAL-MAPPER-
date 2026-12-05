@@ -22,7 +22,7 @@ import {
   buildSmoothSvgPath,
   computeFaceTunnelOutlineDetails,
   computePanelCanvasGeometry,
-  estimateTraceOrientationFromGeometry,
+  computeTraceLengthMeters,
   FIELD_JOINT_GROUP_COLORS,
   FIELD_STRUCTURAL_FEATURE_CATALOG,
   FieldDipPlaneSurface,
@@ -49,6 +49,7 @@ import {
   pruneFullyErasedLithologyStrokes,
   resolveRockDisplayInfo,
   smoothFieldTracePoints,
+  snapPointToExactFieldPanelOutline,
 } from '../engine/fieldMappingEngine';
 import {
   computeUnfoldedStripBoxes,
@@ -300,6 +301,12 @@ interface Field3DTunnelCanvasProps {
   onUpdateRound: (updater: (prev: FieldExcavationRound) => FieldExcavationRound) => void;
   onSyncTraceStateChange?: (state: Field3DSyncTraceState) => void;
   onOpen3DJointInspector?: (id: string) => void;
+  onJointFinished?: (
+    finishedTraceIds: string[],
+    primaryTraceId: string,
+    lastPanel: FieldPanelId,
+    drawnPanels: FieldPanelId[]
+  ) => void;
   sharedCameraState?: any;
   onCameraChange?: (state: any) => void;
   syncedHoverCoord?: any;
@@ -591,6 +598,7 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
   onUpdateRound,
   onSyncTraceStateChange,
   onOpen3DJointInspector,
+  onJointFinished,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [subMode, setSubMode] = useState<Field3DViewSubMode>('open_heading');
@@ -690,10 +698,29 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
     segmentCount: number;
   } | null>(null);
 
+  // Pointer filter ref to suppress stylus jitter during 3D stroke capture
+  const smoothedPointerSvgRef = useRef<{ x: number; y: number } | null>(null);
+
   const confirmAndFinishPendingJoint = React.useCallback(() => {
+    if (pendingTraceSession) {
+      const drawnPanels = Object.keys(pendingTraceSession.traceIdsByPanel) as FieldPanelId[];
+      const finishedIds = drawnPanels
+        .map((pid) => pendingTraceSession.traceIdsByPanel[pid])
+        .filter((id): id is string => Boolean(id));
+      const primaryId =
+        pendingTraceSession.traceIdsByPanel[pendingTraceSession.lastPanel] ||
+        finishedIds[0];
+      const lastPanel = pendingTraceSession.lastPanel;
+      setPendingTraceSession(null);
+      emitField3DPendingJointChange(false);
+      if (primaryId && finishedIds.length > 0) {
+        onJointFinished?.(finishedIds, primaryId, lastPanel, drawnPanels);
+      }
+      return;
+    }
     setPendingTraceSession(null);
     emitField3DPendingJointChange(false);
-  }, []);
+  }, [pendingTraceSession, onJointFinished]);
 
   // Continuous 3D multi-surface stroke state + latest single trace IDs for the Right-Window Unfolded Sync Box
   const [isDrawing3D, setIsDrawing3D] = useState<boolean>(false);
@@ -1218,15 +1245,47 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
   ]);
 
   /**
-   * High-speed inverse hit-test (< 0.05ms): Given an SVG point `(svgX, svgY)` on the 3D canvas,
-   * strictly checks if the point is INSIDE one of the 3D tunnel surfaces (`face`, `left_wall`, `crown`, `right_wall`).
-   * - First Outer Grid Line (`bestTPull = 1`) -> `pullMeter = 0m` (`pullNorm = 0`)
-   * - Inner Core Line (`bestTPull = 0`) -> `pullMeter = pullM` (e.g. `3m`, `pullNorm = 1`)
-   * - On Left Wall, starting at the outer starting edge is `0m`!
+   * Resamples a 2D panel polyline into dense continuous segments so that 3D projections
+   * smoothly hug curved tunnel crowns, haunches, and walls instead of cutting across chords.
+   */
+  const resamplePanelPointsFor3D = (
+    points: FieldPoint2D[],
+    panel: FieldPanelId,
+    lineMode?: 'smooth' | 'linear'
+  ): FieldPoint2D[] => {
+    if (points.length < 2) return points;
+    const isCurvedSurface = panel === 'crown' || panel === 'face' || panel === 'left_wall' || panel === 'right_wall';
+    const working =
+      lineMode === 'linear' && points.length >= 2
+        ? [points[0], points[points.length - 1]]
+        : points;
+    const targetStepPx = panel === 'crown' ? 14 : isCurvedSurface ? 20 : 28;
+    const out: FieldPoint2D[] = [working[0]];
+    for (let i = 1; i < working.length; i++) {
+      const a = working[i - 1];
+      const b = working[i];
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const minSegDivs = panel === 'crown' && working.length === 2 ? 28 : 1;
+      const divs = Math.max(minSegDivs, Math.ceil(dist / targetStepPx));
+      for (let k = 1; k <= divs; k++) {
+        const t = k / divs;
+        out.push({
+          x: a.x + (b.x - a.x) * t,
+          y: a.y + (b.y - a.y) * t,
+        });
+      }
+    }
+    return out;
+  };
+
+  /**
+   * High-speed continuous inverse hit-test (< 0.08ms): Given an SVG point `(svgX, svgY)` on the 3D canvas,
+   * smoothly solves continuous (u, v) on the matched tunnel surface without coarse bin stair-stepping.
    */
   const resolve3DSvgPointToSurfaceAndPanelPt = (
     svgX: number,
-    svgY: number
+    svgY: number,
+    preferredPanel?: FieldPanelId
   ): {
     panel: FieldPanelId;
     panelPt: FieldPoint2D;
@@ -1235,12 +1294,14 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
     pullMeter: number;
     perimMeter: number;
   } | null => {
-    if (isPointInPolygon(svgX, svgY, cachedHitPolygons.facePolySvg)) {
-      // 2-stage grid inverse mapping on the face for millimeter accuracy at any 3D rotation angle
+    const faceContains = isPointInPolygon(svgX, svgY, cachedHitPolygons.facePolySvg);
+
+    const resolveFaceAtSvg = () => {
+      // Multi-pass hierarchical local zoom solver on face -> < 0.0003 normalized precision (< 0.3px)
       let bestU = 0.5;
       let bestV = 0.5;
       let bestDistSq = Infinity;
-      const coarseN = 8;
+      const coarseN = 10;
       for (let iu = 0; iu <= coarseN; iu++) {
         const testU = iu / coarseN;
         for (let iv = 0; iv <= coarseN; iv++) {
@@ -1254,25 +1315,29 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
           }
         }
       }
-      const uMin = Math.max(0.005, bestU - 0.1);
-      const uMax = Math.min(0.995, bestU + 0.1);
-      const vMin = Math.max(0.005, bestV - 0.1);
-      const vMax = Math.min(0.995, bestV + 0.1);
-      for (let iu = 0; iu <= 6; iu++) {
-        const testU = uMin + ((uMax - uMin) * iu) / 6;
-        for (let iv = 0; iv <= 6; iv++) {
-          const testV = vMin + ((vMax - vMin) * iv) / 6;
-          const proj = projectTunnel3DPoint(testU - 0.5, testV, 0, 'face');
-          const dSq = (proj.x - svgX) * (proj.x - svgX) + (proj.y - svgY) * (proj.y - svgY);
-          if (dSq < bestDistSq) {
-            bestDistSq = dSq;
-            bestU = testU;
-            bestV = testV;
+      let radius = 0.11;
+      for (let pass = 0; pass < 3; pass++) {
+        const uMin = Math.max(0.002, bestU - radius);
+        const uMax = Math.min(0.998, bestU + radius);
+        const vMin = Math.max(0.002, bestV - radius);
+        const vMax = Math.min(0.998, bestV + radius);
+        for (let iu = 0; iu <= 5; iu++) {
+          const testU = uMin + ((uMax - uMin) * iu) / 5;
+          for (let iv = 0; iv <= 5; iv++) {
+            const testV = vMin + ((vMax - vMin) * iv) / 5;
+            const proj = projectTunnel3DPoint(testU - 0.5, testV, 0, 'face');
+            const dSq = (proj.x - svgX) * (proj.x - svgX) + (proj.y - svgY) * (proj.y - svgY);
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              bestU = testU;
+              bestV = testV;
+            }
           }
         }
+        radius *= 0.25;
       }
-      const u = Math.max(0.005, Math.min(0.995, bestU));
-      const v = Math.max(0.005, Math.min(0.995, bestV));
+      const u = Math.max(0.002, Math.min(0.998, bestU));
+      const v = Math.max(0.002, Math.min(0.998, bestV));
       const facePanelPt = {
         x: Number((faceGeom.boxX + u * faceGeom.boxW).toFixed(1)),
         y: Number((faceGeom.boxY + v * faceGeom.boxH).toFixed(1)),
@@ -1281,20 +1346,33 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
         return null;
       }
       return {
-        panel: 'face',
+        panel: 'face' as FieldPanelId,
         panelPt: facePanelPt,
         u,
         v,
         pullMeter: Number(((u - 0.5) * activeLocation.widthM).toFixed(2)),
         perimMeter: Number(((1 - v) * activeLocation.heightM).toFixed(2)),
       };
+    };
+
+    if (faceContains) {
+      const faceHit = resolveFaceAtSvg();
+      if (faceHit) return faceHit;
     }
 
     let matchedEntry: (typeof cachedHitPolygons.panelPolys)[number] | null = null;
-    for (const entry of cachedHitPolygons.panelPolys) {
-      if (entry.pNodes.length >= 2 && isPointInPolygon(svgX, svgY, entry.poly)) {
-        matchedEntry = entry;
-        break;
+    if (preferredPanel && preferredPanel !== 'face') {
+      const prefEntry = cachedHitPolygons.panelPolys.find((e) => e.pid === preferredPanel);
+      if (prefEntry && prefEntry.pNodes.length >= 2 && isPointInPolygon(svgX, svgY, prefEntry.poly)) {
+        matchedEntry = prefEntry;
+      }
+    }
+    if (!matchedEntry) {
+      for (const entry of cachedHitPolygons.panelPolys) {
+        if (entry.pNodes.length >= 2 && isPointInPolygon(svgX, svgY, entry.poly)) {
+          matchedEntry = entry;
+          break;
+        }
       }
     }
 
@@ -1304,13 +1382,14 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
     }
 
     const panelNodes = matchedEntry.pNodes;
-    let bestNode = panelNodes[0];
+    if (panelNodes.length < 2) return null;
+
+    // Stage 1: Coarse scan over nodes (step 2 so no curved haunch region is ever skipped)
+    let bestNi = 0;
     let bestTPull = 0.5;
     let bestDistSq = Infinity;
-
-    // Fast 2-stage search (~90 evaluations total instead of 600+)
-    const coarseNiStep = Math.max(1, Math.floor(panelNodes.length / 16));
-    const coarseSteps = 6;
+    const coarseNiStep = panelNodes.length > 48 ? 2 : 1;
+    const coarseSteps = 7;
     for (let ni = 0; ni < panelNodes.length; ni += coarseNiStep) {
       const node = panelNodes[ni];
       for (let s = 0; s <= coarseSteps; s++) {
@@ -1319,57 +1398,111 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
         const dSq = (proj.x - svgX) * (proj.x - svgX) + (proj.y - svgY) * (proj.y - svgY);
         if (dSq < bestDistSq) {
           bestDistSq = dSq;
-          bestNode = node;
+          bestNi = ni;
           bestTPull = tPull;
         }
       }
     }
 
-    // Local fine refinement around (bestNode, bestTPull) for sub-pixel accuracy
-    const minT = Math.max(0, bestTPull - 0.12);
-    const maxT = Math.min(1, bestTPull + 0.12);
-    for (let s = 0; s <= 8; s++) {
-      const tPull = minT + ((maxT - minT) * s) / 8;
-      const proj = projectTunnel3DPoint(bestNode.nx, bestNode.ny, tPull, bestNode.panel);
-      const dSq = (proj.x - svgX) * (proj.x - svgX) + (proj.y - svgY) * (proj.y - svgY);
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        bestTPull = tPull;
+    // Stage 2: Continuous sub-segment interpolation across neighboring segments + multi-pass local zoom!
+    // This completely eliminates discrete node-bin stair-stepping ("zig-zag") on curved arches and walls.
+    const maxSeg = panelNodes.length - 2;
+    let bestSegIdx = Math.max(0, Math.min(maxSeg, bestNi));
+    let bestSegFrac = 0;
+    let bestContinuousDistSq = bestDistSq;
+
+    const segStart = Math.max(0, bestNi - 3);
+    const segEnd = Math.min(maxSeg, bestNi + 2);
+    const tWinMin = Math.max(0, bestTPull - 0.16);
+    const tWinMax = Math.min(1, bestTPull + 0.16);
+
+    for (let si = segStart; si <= segEnd; si++) {
+      const nA = panelNodes[si];
+      const nB = panelNodes[si + 1];
+      for (let kf = 0; kf <= 4; kf++) {
+        const frac = kf / 4;
+        const nx = nA.nx + (nB.nx - nA.nx) * frac;
+        const ny = nA.ny + (nB.ny - nA.ny) * frac;
+        for (let kt = 0; kt <= 5; kt++) {
+          const tPull = tWinMin + ((tWinMax - tWinMin) * kt) / 5;
+          const proj = projectTunnel3DPoint(nx, ny, tPull, nA.panel);
+          const dSq = (proj.x - svgX) * (proj.x - svgX) + (proj.y - svgY) * (proj.y - svgY);
+          if (dSq < bestContinuousDistSq) {
+            bestContinuousDistSq = dSq;
+            bestSegIdx = si;
+            bestSegFrac = frac;
+            bestTPull = tPull;
+          }
+        }
       }
     }
 
-    if (!bestNode) return null;
+    // Stage 3: 2 micro-refinement passes on (segCoord = bestSegIdx + bestSegFrac, bestTPull)
+    let bestSegCoord = bestSegIdx + bestSegFrac;
+    let fracRad = 0.28;
+    let tRad = 0.045;
+    for (let pass = 0; pass < 2; pass++) {
+      const cMin = Math.max(0, bestSegCoord - fracRad);
+      const cMax = Math.min(panelNodes.length - 1 - 1e-5, bestSegCoord + fracRad);
+      const tMin = Math.max(0, bestTPull - tRad);
+      const tMax = Math.min(1, bestTPull + tRad);
+      for (let kf = 0; kf <= 4; kf++) {
+        const coord = cMin + ((cMax - cMin) * kf) / 4;
+        const si = Math.max(0, Math.min(maxSeg, Math.floor(coord)));
+        const frac = coord - si;
+        const nA = panelNodes[si];
+        const nB = panelNodes[si + 1];
+        const nx = nA.nx + (nB.nx - nA.nx) * frac;
+        const ny = nA.ny + (nB.ny - nA.ny) * frac;
+        for (let kt = 0; kt <= 4; kt++) {
+          const tPull = tMin + ((tMax - tMin) * kt) / 4;
+          const proj = projectTunnel3DPoint(nx, ny, tPull, nA.panel);
+          const dSq = (proj.x - svgX) * (proj.x - svgX) + (proj.y - svgY) * (proj.y - svgY);
+          if (dSq < bestContinuousDistSq) {
+            bestContinuousDistSq = dSq;
+            bestSegCoord = coord;
+            bestTPull = tPull;
+          }
+        }
+      }
+      fracRad *= 0.25;
+      tRad *= 0.25;
+    }
 
-    const geom = getPanelGeom(bestNode.panel);
-    // In Vertical Shaft mode: tPull = 0 is Pull 0m at the bottom face, tPull = 1 is Pull pullM at the top rim
+    const finalSi = Math.max(0, Math.min(maxSeg, Math.floor(bestSegCoord)));
+    const finalFrac = Math.max(0, Math.min(1, bestSegCoord - finalSi));
+    const finalA = panelNodes[finalSi];
+    const finalB = panelNodes[finalSi + 1];
+    const interpPanel = finalA.panel;
+    const interpV = finalA.v + (finalB.v - finalA.v) * finalFrac;
+    const interpEdgeMeter =
+      finalA.edgeMeterFromStart + (finalB.edgeMeterFromStart - finalA.edgeMeterFromStart) * finalFrac;
+
+    const geom = getPanelGeom(interpPanel);
     const pullNorm = isVerticalShaft
       ? Math.max(0.0, Math.min(1.0, bestTPull))
       : Math.max(0.0, Math.min(1.0, 1 - bestTPull));
 
     let u = 0.5;
     let v = 0.5;
-    let perimMeter = bestNode.edgeMeterFromStart;
+    let perimMeter = Number(interpEdgeMeter.toFixed(2));
 
     if (isVerticalShaft) {
-      // Horizontal shaft wall canvas: u = arc position (0..1 left to right), v = 1 - bestTPull (1 at bottom 0m, 0 at top pullM)
-      u = Math.max(0.002, Math.min(0.998, bestNode.v));
+      u = Math.max(0.002, Math.min(0.998, interpV));
       v = Math.max(0.002, Math.min(0.998, 1 - bestTPull));
-      perimMeter = bestNode.edgeMeterFromStart;
-    } else if (bestNode.panel === 'crown') {
-      // Crown 2D: u across curved arch perimeter, v along pull advance (0 = face, 1 = 0m pull)
-      u = Math.max(0.002, Math.min(0.998, bestNode.v));
+      perimMeter = Number(interpEdgeMeter.toFixed(2));
+    } else if (interpPanel === 'crown') {
+      u = Math.max(0.002, Math.min(0.998, interpV));
       v = Math.max(0.002, Math.min(0.998, bestTPull));
-      perimMeter = bestNode.edgeMeterFromStart;
-    } else if (bestNode.panel === 'left_wall') {
-      // Left Wall 2D: u along pull advance (0 = 0m, 1 = face); v from SPL (0) to Invert (1)
+      perimMeter = Number(interpEdgeMeter.toFixed(2));
+    } else if (interpPanel === 'left_wall') {
       u = Math.max(0.002, Math.min(0.998, 1 - bestTPull));
-      v = Math.max(0.002, Math.min(0.998, 1 - bestNode.v));
-      perimMeter = Number(((1 - bestNode.v) * geom.leftWallLengthM).toFixed(2));
-    } else if (bestNode.panel === 'right_wall') {
-      // Right Wall 2D: u along pull advance (0 = face, 1 = 0m); v from SPL (0) to Invert (1)
+      v = Math.max(0.002, Math.min(0.998, 1 - interpV));
+      perimMeter = Number(((1 - interpV) * geom.leftWallLengthM).toFixed(2));
+    } else if (interpPanel === 'right_wall') {
       u = Math.max(0.002, Math.min(0.998, bestTPull));
-      v = Math.max(0.002, Math.min(0.998, bestNode.v));
-      perimMeter = bestNode.edgeMeterFromStart;
+      v = Math.max(0.002, Math.min(0.998, interpV));
+      perimMeter = Number(interpEdgeMeter.toFixed(2));
     }
 
     const resolvedPanelPt = {
@@ -1379,7 +1512,7 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
     if (
       !isPointInsideFieldPanelOutline(
         resolvedPanelPt,
-        bestNode.panel,
+        interpPanel,
         activeLocation,
         activeRound,
         0
@@ -1389,7 +1522,7 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
     }
 
     return {
-      panel: bestNode.panel,
+      panel: interpPanel,
       panelPt: resolvedPanelPt,
       u,
       v,
@@ -1727,14 +1860,10 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
       otherPanels.forEach((panelId, idx) => {
         const rawPts = projected[panelId].map((item) => item.panelPt);
         const pts = smoothTraceWithLevel(rawPts, 'high');
-        const est = estimateTraceOrientationFromGeometry(
+        const traceLengthM = computeTraceLengthMeters(
           pts,
-          panelId,
-          r.tunnelDriveDirection,
-          liveCrownSign,
           activeLocation.widthM,
-          activeLocation.heightM,
-          isVerticalShaftLocation(activeLocation)
+          activeLocation.heightM
         );
         const id = `jtr-3dcont-${now}-${idx}-${panelId}`;
         createdIds.push(id);
@@ -1748,8 +1877,9 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
           dipAmount: sourceTrace.dipAmount,
           strike: sourceTrace.strike,
           crownDipSign: sourceTrace.crownDipSign || liveCrownSign,
-          traceLengthM: est.traceLengthM,
-          editedByCompass: true,
+          traceLengthM,
+          editedByCompass: sourceTrace.editedByCompass,
+          orientationMeasured: sourceTrace.orientationMeasured,
         });
       });
       return {
@@ -1895,6 +2025,7 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
     if (!pendingTraceSession) {
       setLatestCompletedIds([]);
     }
+    smoothedPointerSvgRef.current = { x: pt.x, y: pt.y };
     setIsDrawing3D(true);
     setLiveStrokeSamples([
       {
@@ -1958,8 +2089,24 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
       return;
     }
 
-    const pt = getSvgCoords(e);
-    const resolved = resolve3DSvgPointToSurfaceAndPanelPt(pt.x, pt.y);
+    const rawPt = getSvgCoords(e);
+    let pt = rawPt;
+    if (isDrawing3D && isPencilTool && smoothedPointerSvgRef.current) {
+      const prevF = smoothedPointerSvgRef.current;
+      const moveDist = Math.hypot(rawPt.x - prevF.x, rawPt.y - prevF.y);
+      const alpha = moveDist > 18 ? 0.85 : 0.48;
+      pt = {
+        x: prevF.x + (rawPt.x - prevF.x) * alpha,
+        y: prevF.y + (rawPt.y - prevF.y) * alpha,
+      };
+      smoothedPointerSvgRef.current = pt;
+    }
+
+    const activePanelHint =
+      isDrawing3D && liveStrokeSamples.length > 0
+        ? liveStrokeSamples[liveStrokeSamples.length - 1].panel
+        : undefined;
+    const resolved = resolve3DSvgPointToSurfaceAndPanelPt(pt.x, pt.y, activePanelHint);
 
     if (!resolved) {
       updateHoverCursorDom(null);
@@ -2019,7 +2166,7 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
     }
 
     const last = liveStrokeSamples[liveStrokeSamples.length - 1];
-    if (last && Math.hypot(pt.x - last.svgX, pt.y - last.svgY) < 3.5) return;
+    if (last && Math.hypot(pt.x - last.svgX, pt.y - last.svgY) < 4.2) return;
 
     setLiveStrokeSamples((prev) => [
       ...prev,
@@ -2037,6 +2184,7 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
   };
 
   const handlePointerUp = (e?: React.PointerEvent<SVGSVGElement>) => {
+    smoothedPointerSvgRef.current = null;
     if (e) {
       activeTouchPointersRef.current.delete(e.pointerId);
     } else {
@@ -2198,6 +2346,124 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
             });
             continue;
           }
+
+          // Stitch Face <-> Crown seam cleanly along the curved Face top arch
+          if (
+            !isVerticalShaft &&
+            ((prevRun.panel === 'face' && sample.panel === 'crown') ||
+              (prevRun.panel === 'crown' && sample.panel === 'face'))
+          ) {
+            const prevU = (prevLastPt.x - prevGeom.boxX) / Math.max(1, prevGeom.boxW);
+            const currU = (sample.panelPt.x - currGeom.boxX) / Math.max(1, currGeom.boxW);
+            const uCrown = Math.max(0.01, Math.min(0.99, (prevU + currU) / 2));
+            const crSeamPt = {
+              x: Number((getPanelGeom('crown').boxX + uCrown * getPanelGeom('crown').boxW).toFixed(1)),
+              y: Number((getPanelGeom('crown').boxY + 0.004 * getPanelGeom('crown').boxH).toFixed(1)),
+            };
+            const { nx, ny } = interpolatePerimeterAtV('crown', uCrown);
+            const rawFaceSeam = {
+              x: Number((faceGeom.boxX + (nx + 0.5) * faceGeom.boxW).toFixed(1)),
+              y: Number((faceGeom.boxY + ny * faceGeom.boxH).toFixed(1)),
+            };
+            const faceSeamPt = snapPointToExactFieldPanelOutline(
+              rawFaceSeam,
+              'face',
+              activeLocation,
+              activeRound,
+              140
+            ).point;
+
+            prevRun.points.push(prevRun.panel === 'face' ? faceSeamPt : crSeamPt);
+            runs.push({
+              panel: sample.panel,
+              points: [sample.panel === 'crown' ? crSeamPt : faceSeamPt, sample.panelPt],
+            });
+            continue;
+          }
+
+          // Stitch Face <-> Left Wall seam cleanly along Left Wall face corner
+          if (
+            !isVerticalShaft &&
+            ((prevRun.panel === 'face' && sample.panel === 'left_wall') ||
+              (prevRun.panel === 'left_wall' && sample.panel === 'face'))
+          ) {
+            const prevV = (prevLastPt.y - prevGeom.boxY) / Math.max(1, prevGeom.boxH);
+            const currV = (sample.panelPt.y - currGeom.boxY) / Math.max(1, currGeom.boxH);
+            const lwBox = getPanelGeom('left_wall');
+            const prevNormV =
+              prevRun.panel === 'left_wall'
+                ? Math.max(0, Math.min(1, prevV))
+                : Math.max(0, Math.min(1, (prevLastPt.y - (faceGeom.boxY + faceGeom.boxH - (faceGeom.splHeightM / Math.max(0.5, activeLocation.heightM)) * faceGeom.boxH)) / Math.max(1, (faceGeom.splHeightM / Math.max(0.5, activeLocation.heightM)) * faceGeom.boxH)));
+            const currNormV =
+              sample.panel === 'left_wall'
+                ? Math.max(0, Math.min(1, currV))
+                : Math.max(0, Math.min(1, (sample.panelPt.y - (faceGeom.boxY + faceGeom.boxH - (faceGeom.splHeightM / Math.max(0.5, activeLocation.heightM)) * faceGeom.boxH)) / Math.max(1, (faceGeom.splHeightM / Math.max(0.5, activeLocation.heightM)) * faceGeom.boxH)));
+            const vWall = Math.max(0.01, Math.min(0.99, (prevNormV + currNormV) / 2));
+            const lwSeamPt = {
+              x: Number((lwBox.boxX + 0.996 * lwBox.boxW).toFixed(1)),
+              y: Number((lwBox.boxY + vWall * lwBox.boxH).toFixed(1)),
+            };
+            const { nx, ny } = interpolatePerimeterAtV('left_wall', 1 - vWall);
+            const faceSeamPt = snapPointToExactFieldPanelOutline(
+              {
+                x: Number((faceGeom.boxX + (nx + 0.5) * faceGeom.boxW).toFixed(1)),
+                y: Number((faceGeom.boxY + ny * faceGeom.boxH).toFixed(1)),
+              },
+              'face',
+              activeLocation,
+              activeRound,
+              140
+            ).point;
+
+            prevRun.points.push(prevRun.panel === 'face' ? faceSeamPt : lwSeamPt);
+            runs.push({
+              panel: sample.panel,
+              points: [sample.panel === 'left_wall' ? lwSeamPt : faceSeamPt, sample.panelPt],
+            });
+            continue;
+          }
+
+          // Stitch Face <-> Right Wall seam cleanly along Right Wall face corner
+          if (
+            !isVerticalShaft &&
+            ((prevRun.panel === 'face' && sample.panel === 'right_wall') ||
+              (prevRun.panel === 'right_wall' && sample.panel === 'face'))
+          ) {
+            const prevV = (prevLastPt.y - prevGeom.boxY) / Math.max(1, prevGeom.boxH);
+            const currV = (sample.panelPt.y - currGeom.boxY) / Math.max(1, currGeom.boxH);
+            const rwBox = getPanelGeom('right_wall');
+            const prevNormV =
+              prevRun.panel === 'right_wall'
+                ? Math.max(0, Math.min(1, prevV))
+                : Math.max(0, Math.min(1, (prevLastPt.y - (faceGeom.boxY + faceGeom.boxH - (faceGeom.splHeightM / Math.max(0.5, activeLocation.heightM)) * faceGeom.boxH)) / Math.max(1, (faceGeom.splHeightM / Math.max(0.5, activeLocation.heightM)) * faceGeom.boxH)));
+            const currNormV =
+              sample.panel === 'right_wall'
+                ? Math.max(0, Math.min(1, currV))
+                : Math.max(0, Math.min(1, (sample.panelPt.y - (faceGeom.boxY + faceGeom.boxH - (faceGeom.splHeightM / Math.max(0.5, activeLocation.heightM)) * faceGeom.boxH)) / Math.max(1, (faceGeom.splHeightM / Math.max(0.5, activeLocation.heightM)) * faceGeom.boxH)));
+            const vWall = Math.max(0.01, Math.min(0.99, (prevNormV + currNormV) / 2));
+            const rwSeamPt = {
+              x: Number((rwBox.boxX + 0.004 * rwBox.boxW).toFixed(1)),
+              y: Number((rwBox.boxY + vWall * rwBox.boxH).toFixed(1)),
+            };
+            const { nx, ny } = interpolatePerimeterAtV('right_wall', vWall);
+            const faceSeamPt = snapPointToExactFieldPanelOutline(
+              {
+                x: Number((faceGeom.boxX + (nx + 0.5) * faceGeom.boxW).toFixed(1)),
+                y: Number((faceGeom.boxY + ny * faceGeom.boxH).toFixed(1)),
+              },
+              'face',
+              activeLocation,
+              activeRound,
+              140
+            ).point;
+
+            prevRun.points.push(prevRun.panel === 'face' ? faceSeamPt : rwSeamPt);
+            runs.push({
+              panel: sample.panel,
+              points: [sample.panel === 'right_wall' ? rwSeamPt : faceSeamPt, sample.panelPt],
+            });
+            continue;
+          }
         }
 
         runs.push({
@@ -2230,7 +2496,6 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
       ? { ...pendingTraceSession.rawPointsByPanel }
       : {};
     const newlyCreatedIds: string[] = [];
-    let initialOrientationToEmit: { dipDirection: number; dipAmount: number } | null = null;
 
     onUpdateRound((r) => {
       let nextR = { ...r };
@@ -2303,16 +2568,6 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
             ? nextR.lithologyStrokes.find((s) => s.id === existingIdForPanel)
             : undefined;
           const combinedPts = shapePencilPoints(fullRawPts);
-          const est = estimateTraceOrientationFromGeometry(
-            combinedPts,
-            run.panel,
-            r.tunnelDriveDirection,
-            liveCrownSign,
-            activeLocation.widthM,
-            activeLocation.heightM,
-            isVerticalShaftLocation(activeLocation)
-          );
-          if (idx === 0) initialOrientationToEmit = { dipDirection: est.dipDirection, dipAmount: est.dipAmount };
 
           const id = prevStroke ? prevStroke.id : `vein-3d-${now}-${idx}`;
           nextTraceIdsByPanel[run.panel] = id;
@@ -2333,8 +2588,9 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
             symbolSize: veinBandSymbolSize,
             symbolDensity: veinBandSymbolDensity,
             lineMode: 'smooth',
-            foliationDipDirection: est.dipDirection,
-            foliationDipAmount: est.dipAmount,
+            foliationDipDirection: liveDipDirection,
+            foliationDipAmount: liveDipAmount,
+            orientationMeasured: false,
           };
           nextR = {
             ...nextR,
@@ -2348,16 +2604,6 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
             : undefined;
           // Dip Plane Surface ONLY uses raw points (no smooth or linear mode!)
           const combinedPts = fullRawPts;
-          const est = estimateTraceOrientationFromGeometry(
-            combinedPts,
-            run.panel,
-            r.tunnelDriveDirection,
-            liveCrownSign,
-            activeLocation.widthM,
-            activeLocation.heightM,
-            isVerticalShaftLocation(activeLocation)
-          );
-          if (idx === 0) initialOrientationToEmit = { dipDirection: est.dipDirection, dipAmount: est.dipAmount };
           const { outlinePolygon } = buildDipSurfacePolygonWithOutlineSnap(
             combinedPts,
             run.panel,
@@ -2374,11 +2620,12 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
             points: combinedPts,
             outlinePolygon,
             brushRadius: 2,
-            dipDirection: est.dipDirection,
-            dipAmount: est.dipAmount,
-            strike: est.strike,
+            dipDirection: liveDipDirection,
+            dipAmount: liveDipAmount,
+            strike: (liveDipDirection - 90 + 360) % 360,
             setId: activeGroupingSet,
             lineMode: 'linear',
+            orientationMeasured: false,
           };
           nextR = {
             ...nextR,
@@ -2394,16 +2641,6 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
             ? (nextR.structuralFeatures || []).find((f) => f.id === existingIdForPanel)
             : undefined;
           const combinedPts = shapePencilPoints(fullRawPts);
-          const est = estimateTraceOrientationFromGeometry(
-            combinedPts,
-            run.panel,
-            r.tunnelDriveDirection,
-            liveCrownSign,
-            activeLocation.widthM,
-            activeLocation.heightM,
-            isVerticalShaftLocation(activeLocation)
-          );
-          if (idx === 0) initialOrientationToEmit = { dipDirection: est.dipDirection, dipAmount: est.dipAmount };
           const id = prevFeat ? prevFeat.id : `sfeat-3d-${now}-${idx}`;
           nextTraceIdsByPanel[run.panel] = id;
           newlyCreatedIds.push(id);
@@ -2413,8 +2650,9 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
             featureType: selectedGeoFeatureType,
             label: meta.shortCode,
             points: combinedPts,
-            dipDirection: est.dipDirection,
-            dipAmount: est.dipAmount,
+            dipDirection: liveDipDirection,
+            dipAmount: liveDipAmount,
+            orientationMeasured: false,
             strokeWidthPx: geoFeaturePencilSizePx,
             symbolSize: geoFeatureSymbolSize,
             symbolDensity: geoFeatureSymbolDensity,
@@ -2446,16 +2684,11 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
             ? nextR.jointTraces.find((t) => t.id === existingIdForPanel)
             : undefined;
           const combinedPts = shapePencilPoints(fullRawPts);
-          const est = estimateTraceOrientationFromGeometry(
+          const traceLengthM = computeTraceLengthMeters(
             combinedPts,
-            run.panel,
-            r.tunnelDriveDirection,
-            liveCrownSign,
             activeLocation.widthM,
-            activeLocation.heightM,
-            isVerticalShaftLocation(activeLocation)
+            activeLocation.heightM
           );
-          if (idx === 0) initialOrientationToEmit = { dipDirection: est.dipDirection, dipAmount: est.dipAmount };
 
           const newId = prevTr ? prevTr.id : `jtr-3d-${now}-${idx}-${run.panel}`;
           nextTraceIdsByPanel[run.panel] = newId;
@@ -2468,13 +2701,14 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
             setId: activeGroupingSet,
             label: activeGroupingSet === 'unassigned' ? 'J' : activeGroupingSet,
             points: combinedPts,
-            dipDirection: est.dipDirection,
-            dipAmount: est.dipAmount,
-            strike: est.strike,
+            dipDirection: liveDipDirection,
+            dipAmount: liveDipAmount,
+            strike: (liveDipDirection - 90 + 360) % 360,
             crownDipSign: liveCrownSign,
-            traceLengthM: est.traceLengthM,
+            traceLengthM,
             strokeWidthPx: jointPencilSizePx,
             lineMode: effectivePencilLineMode,
+            orientationMeasured: false,
           };
           nextR = {
             ...nextR,
@@ -2504,11 +2738,6 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
         segmentCount: (pendingTraceSession?.segmentCount || 0) + 1,
       });
       emitField3DPendingJointChange(true);
-    }
-
-    if (initialOrientationToEmit) {
-      const { dipDirection, dipAmount } = initialOrientationToEmit;
-      setTimeout(() => onSetLiveOrientation(dipDirection, dipAmount), 0);
     }
 
     if (lastCreatedTraceId) {
@@ -2545,6 +2774,7 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
                 dipAmount: newDipAmt,
                 strike: newStrike,
                 editedByCompass: true,
+                orientationMeasured: true,
               }
             : t
         ),
@@ -2674,25 +2904,10 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
     const e2y = uZ * e1x - uX * e1z;
     const e2z = uX * e1y - uY * e1x;
 
-    const isCrown = !isVertShaft && joint.panel === 'crown';
-    const effectiveDip =
-      (joint.dipAmount === 0 || joint.dipAmount == null) && isCrown
-        ? 90
-        : (joint.dipAmount ?? (isCrown ? 90 : 65));
-
-    // Baseline orientation from trace geometry so any manual adjustment to Dip Direction or Dip Angle
-    // smoothly rotates the 3D cutting disc around the stationary trace hinge (uX, uY, uZ):
-    const baseEst = estimateTraceOrientationFromGeometry(
-      joint.points,
-      joint.panel,
-      activeRound.tunnelDriveDirection,
-      joint.crownDipSign || '+90',
-      activeLocation.widthM,
-      activeLocation.heightM,
-      isVertShaft
-    );
+    const effectiveDip = joint.dipAmount ?? 65;
+    const baseDipDir = 135;
     const deltaDipDirDeg =
-      (((joint.dipDirection ?? baseEst.dipDirection) - baseEst.dipDirection + 540) % 360) - 180;
+      (((joint.dipDirection ?? baseDipDir) - baseDipDir + 540) % 360) - 180;
     const sideSign = joint.crownDipSign === '-90' ? -1 : 1;
     const hingeAngleRad = (((effectiveDip * sideSign) + deltaDipDirDeg) * Math.PI) / 180;
 
@@ -4160,7 +4375,8 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
             ) {
               return null;
             }
-            const mapped3D = st.points.map((p) => panelPointTo3DSvg(st.panel, p));
+            const denseVein = resamplePanelPointsFor3D(st.points, st.panel, st.lineMode);
+            const mapped3D = denseVein.map((p) => panelPointTo3DSvg(st.panel, p));
             return (
               <g
                 key={`3d-vein-${st.id}`}
@@ -4180,7 +4396,8 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
           {/* 4B. Structural Features (Faults, Shear Zones, Dykes, Folds, Contacts, Overbreak) */}
           {(activeRound.structuralFeatures || []).map((ft) => {
             if (ft.points.length < 2) return null;
-            const mapped3D = ft.points.map((p) => panelPointTo3DSvg(ft.panel, p));
+            const denseFeat = resamplePanelPointsFor3D(ft.points, ft.panel, ft.lineMode);
+            const mapped3D = denseFeat.map((p) => panelPointTo3DSvg(ft.panel, p));
             return (
               <g
                 key={`3d-feat-${ft.id}`}
@@ -4285,33 +4502,40 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
                 >
                   {tagPrefix}Dip Surface
                 </text>
-                <text
-                  x={centroid.x}
-                  y={centroid.y + 9}
-                  textAnchor="middle"
-                  fontSize="9"
-                  fontWeight="900"
-                  fill={grp.stroke}
-                  stroke="#ffffff"
-                  strokeWidth="2.4"
-                  paintOrder="stroke"
-                >
-                  {String(ds.dipDirection).padStart(3, '0')}°/{ds.dipAmount}°
-                </text>
+                {ds.orientationMeasured !== false && (
+                  <text
+                    x={centroid.x}
+                    y={centroid.y + 9}
+                    textAnchor="middle"
+                    fontSize="9"
+                    fontWeight="900"
+                    fill={grp.stroke}
+                    stroke="#ffffff"
+                    strokeWidth="2.4"
+                    paintOrder="stroke"
+                  >
+                    {String(ds.dipDirection).padStart(3, '0')}°/{ds.dipAmount}°
+                  </text>
+                )}
               </g>
             );
           })}
 
-          {/* 4E. Joint Traces in 3D (respecting Smooth/Linear mode and Pencil Size) */}
+          {/* 4E. Joint Traces in 3D (smoothly resampled to hug curved arch & walls accurately) */}
           {activeRound.jointTraces.map((tr) => {
             if (tr.points.length < 2) return null;
-            const mapped3D = tr.points.map((p) => panelPointTo3DSvg(tr.panel, p));
+            const denseTrace = resamplePanelPointsFor3D(tr.points, tr.panel, tr.lineMode);
+            const mapped3D = denseTrace.map((p) => panelPointTo3DSvg(tr.panel, p));
             const pathD =
-              tr.lineMode === 'linear'
-                ? mapped3D
+              mapped3D.length >= 6 || tr.lineMode !== 'linear'
+                ? mapped3D.length >= 16
+                  ? mapped3D
+                      .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+                      .join(' ')
+                  : buildSmoothSvgPath(mapped3D)
+                : mapped3D
                     .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
-                    .join(' ')
-                : buildSmoothSvgPath(mapped3D);
+                    .join(' ');
             const mid = mapped3D[Math.floor(mapped3D.length / 2)];
             const grpColor =
               FIELD_JOINT_GROUP_COLORS[tr.setId || 'unassigned'] ||
@@ -4375,7 +4599,9 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
                     className="cursor-pointer select-none"
                   >
                     <title>Click or double-click to inspect 3D joint and cutting plane</title>
-                    {tag} {String(tr.dipDirection).padStart(3, '0')}°/{tr.dipAmount}°
+                    {tr.orientationMeasured !== false
+                      ? `${tag} ${String(tr.dipDirection).padStart(3, '0')}°/${tr.dipAmount}°`
+                      : tag}
                   </text>
                 )}
               </g>

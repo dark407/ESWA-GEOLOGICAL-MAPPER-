@@ -12,7 +12,10 @@ import {
 import {
   db,
   firestoreCloudPermissionDenied,
+  firestoreQuotaExceeded,
   handleFirestoreError,
+  isCloudFirestoreAvailable,
+  isQuotaOrRateLimitError,
   markFirestoreCloudPermissionDenied,
   OperationType,
   sendGmailMessage,
@@ -218,7 +221,7 @@ function withFirestoreTimeout<T>(
   promiseOrFactory: Promise<T> | (() => Promise<T>),
   ms = 8000
 ): Promise<T> {
-  if (firestoreCloudPermissionDenied) {
+  if (firestoreCloudPermissionDenied || firestoreQuotaExceeded) {
     if (typeof promiseOrFactory !== 'function') {
       promiseOrFactory.catch(() => {});
     }
@@ -240,7 +243,9 @@ function withFirestoreTimeout<T>(
       .catch((err) => {
         clearTimeout(timer);
         const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-        if (msg.includes('permission') || msg.includes('insufficient')) {
+        if (isQuotaOrRateLimitError(err)) {
+          markFirestoreCloudPermissionDenied(err);
+        } else if (msg.includes('permission') || msg.includes('insufficient')) {
           markFirestoreCloudPermissionDenied();
         }
         reject(err);
@@ -422,7 +427,7 @@ async function firestoreRestSetDoc(
   createOnly = false,
   clearTombstone = false
 ): Promise<boolean> {
-  if (firestoreCloudPermissionDenied) {
+  if (!isCloudFirestoreAvailable()) {
     return serverRelayUpsert(collectionName, docId, record, clearTombstone);
   }
   const fields = toFirestoreRestFields(record);
@@ -439,7 +444,11 @@ async function firestoreRestSetDoc(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ fields }),
         });
-        if (resp.status === 403 || resp.status === 401 || resp.status === 429) {
+        if (resp.status === 429) {
+          markFirestoreCloudPermissionDenied(new Error('429 quota exceeded'));
+          return false;
+        }
+        if (resp.status === 403 || resp.status === 401) {
           markFirestoreCloudPermissionDenied();
           return false;
         }
@@ -459,7 +468,7 @@ async function firestoreRestUpdateDoc(
 ): Promise<boolean> {
   const keys = Object.keys(updates).filter((k) => updates[k] !== undefined);
   if (keys.length === 0) return true;
-  if (firestoreCloudPermissionDenied) {
+  if (!isCloudFirestoreAvailable()) {
     return serverRelayUpsert(collectionName, docId, updates);
   }
   const maskParams = keys
@@ -479,7 +488,11 @@ async function firestoreRestUpdateDoc(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ fields }),
         });
-        if (resp.status === 403 || resp.status === 401 || resp.status === 429) {
+        if (resp.status === 429) {
+          markFirestoreCloudPermissionDenied(new Error('429 quota exceeded'));
+          return false;
+        }
+        if (resp.status === 403 || resp.status === 401) {
           markFirestoreCloudPermissionDenied();
           return false;
         }
@@ -504,7 +517,7 @@ async function firestoreRestGetDoc<T>(
         | 'software_releases'
         | 'master_pcs'
     ),
-    ...(firestoreCloudPermissionDenied
+    ...(!isCloudFirestoreAvailable()
       ? []
       : FIRESTORE_REST_ENDPOINTS.map(async (ep) => {
           try {
@@ -512,7 +525,11 @@ async function firestoreRestGetDoc<T>(
               docId
             )}?key=${ep.apiKey}`;
             const resp = await fetch(url, { method: 'GET', cache: 'no-store' });
-            if (resp.status === 403 || resp.status === 401 || resp.status === 429) {
+            if (resp.status === 429) {
+              markFirestoreCloudPermissionDenied(new Error('429 quota exceeded'));
+              return null;
+            }
+            if (resp.status === 403 || resp.status === 401) {
               markFirestoreCloudPermissionDenied();
               return null;
             }
@@ -556,7 +573,7 @@ async function firestoreRestDeleteDoc(
 ): Promise<void> {
   await Promise.all([
     serverRelayDelete(collectionName, docId, relatedIds),
-    ...(firestoreCloudPermissionDenied
+    ...(!isCloudFirestoreAvailable()
       ? []
       : FIRESTORE_REST_ENDPOINTS.map(async (ep) => {
           try {
@@ -564,7 +581,9 @@ async function firestoreRestDeleteDoc(
               docId
             )}?key=${ep.apiKey}`;
             const resp = await fetch(url, { method: 'DELETE' });
-            if (resp.status === 403 || resp.status === 401 || resp.status === 429) {
+            if (resp.status === 429) {
+              markFirestoreCloudPermissionDenied(new Error('429 quota exceeded'));
+            } else if (resp.status === 403 || resp.status === 401) {
               markFirestoreCloudPermissionDenied();
             }
           } catch {
@@ -594,7 +613,7 @@ async function firestoreRestQueryCollection<T>(
             | 'master_pcs'
         )
       : Promise.resolve([] as T[]),
-    ...(firestoreCloudPermissionDenied
+    ...(!isCloudFirestoreAvailable()
       ? []
       : FIRESTORE_REST_ENDPOINTS.map(async (ep) => {
           const parsed: T[] = [];
@@ -611,7 +630,11 @@ async function firestoreRestQueryCollection<T>(
                 },
               }),
             });
-            if (resp.status === 403 || resp.status === 401 || resp.status === 429) {
+            if (resp.status === 429) {
+              markFirestoreCloudPermissionDenied(new Error('429 quota exceeded'));
+              return parsed;
+            }
+            if (resp.status === 403 || resp.status === 401) {
               markFirestoreCloudPermissionDenied();
               return parsed;
             }
@@ -1501,8 +1524,9 @@ export function initEnterpriseSecurityShield(): () => void {
   window.addEventListener('selectstart', handleSelectStart, true);
   window.addEventListener('storage', handleStorageEvent, true);
 
-  // 6. Periodic Cryptographic Runtime Integrity Check (every 5 seconds)
+  // 6. Periodic Cryptographic Runtime Integrity Check (every 15 seconds when tab visible)
   const integrityTimer = window.setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     if (isMasterAdminLoggedIn()) return;
     const session = getLocalActivatedSession();
     if (session && session.pcHardwareId) {
@@ -1515,36 +1539,10 @@ export function initEnterpriseSecurityShield(): () => void {
         }
       }
     }
-  }, 5000);
+  }, 15000);
 
-  // 7. Anti-Debugger Inspection Trap in Native Desktop Standalone Builds
-  let antiDebugTimer: number | null = null;
-  const isNativeDesktop =
-    typeof window !== 'undefined' &&
-    (Boolean((window as unknown as { __ESWA_NATIVE_DESKTOP__?: boolean }).__ESWA_NATIVE_DESKTOP__) ||
-      Boolean((window as unknown as { process?: { versions?: { electron?: string } } }).process?.versions?.electron));
-
-  if (!isNativeDesktop) {
-    clearTamperViolationLockout();
-  }
-
-  if (!import.meta.env.DEV && isNativeDesktop) {
-    antiDebugTimer = window.setInterval(() => {
-      if (isMasterAdminLoggedIn()) return;
-      const t0 = performance.now();
-      // Anti-reversing evaluation trap
-      try {
-        const check = new Function('debugger');
-        check();
-      } catch {
-        // Ignore
-      }
-      const elapsed = performance.now() - t0;
-      if (elapsed > 150) {
-        triggerTamperViolationLockout('Interactive DevTools debugger inspection detected.');
-      }
-    }, 3000);
-  }
+  // Clear any legacy transient lockout on browser/desktop startup so heavy 3D/CV work never locks out the session
+  clearTamperViolationLockout();
 
   return () => {
     window.removeEventListener('contextmenu', handleContextMenu, true);
@@ -1553,9 +1551,6 @@ export function initEnterpriseSecurityShield(): () => void {
     window.removeEventListener('selectstart', handleSelectStart, true);
     window.removeEventListener('storage', handleStorageEvent, true);
     window.clearInterval(integrityTimer);
-    if (antiDebugTimer !== null) {
-      window.clearInterval(antiDebugTimer);
-    }
   };
 }
 
@@ -2267,27 +2262,6 @@ export function subscribeAccessRequestById(
   };
 
   void emitMirror();
-  void syncPendingLocalRequestsToCloud();
-
-  const pollRemoteStatus = async () => {
-    try {
-      const remote = await getAccessRequestById(cleanId);
-      if (remote) {
-        const lic =
-          remote.status === 'APPROVED' && remote.assignedUserId
-            ? await getSoftwareLicenseById(remote.assignedUserId)
-            : null;
-        onUpdate(remote, lic);
-      }
-    } catch {
-      // Ignore offline errors
-    }
-  };
-
-  void pollRemoteStatus();
-  const pollTimer = window.setInterval(() => {
-    void pollRemoteStatus();
-  }, 120000);
 
   const onLocalEvent = () => {
     void emitMirror();
@@ -2295,36 +2269,9 @@ export function subscribeAccessRequestById(
   window.addEventListener('eswa-licensing-mirror-updated', onLocalEvent);
   window.addEventListener('storage', onLocalEvent);
 
-  const unsub = firestoreCloudPermissionDenied
-    ? () => {}
-    : onSnapshot(
-        doc(db, 'access_requests', cleanId),
-        async (snap) => {
-          if (!snap.exists()) return;
-          const remote = snap.data() as AccessRequestRecord;
-          upsertMirrorItem(LOCAL_MIRROR_REQUESTS_KEY, remote, (x) => x.requestId);
-          const lic =
-            remote.status === 'APPROVED' && remote.assignedUserId
-              ? await getSoftwareLicenseById(remote.assignedUserId)
-              : null;
-          onUpdate(remote, lic);
-        },
-        () => {
-          markFirestoreCloudPermissionDenied();
-        }
-      );
-
   return () => {
-    window.clearInterval(pollTimer);
     window.removeEventListener('eswa-licensing-mirror-updated', onLocalEvent);
     window.removeEventListener('storage', onLocalEvent);
-    window.setTimeout(() => {
-      try {
-        unsub();
-      } catch {
-        // Ignore unlisten race
-      }
-    }, 250);
   };
 }
 
@@ -3523,11 +3470,14 @@ export function subscribeUserAccountStatus(
     return () => {};
   }
 
-  const checkStatus = async () => {
+  const checkLocalStatus = () => {
     try {
       const session = getLocalActivatedSession();
-      const lic = await getSoftwareLicenseById(cleanUserId);
-      if (isIdDeletedTombstone(cleanUserId, session?.activatedAtIso || lic?.createdAtIso)) {
+      const localLic =
+        readLocalMirror<SoftwareLicenseRecord>(LOCAL_MIRROR_LICENSES_KEY).find(
+          (l) => sanitizeIdentifier(l.userId) === cleanUserId
+        ) || null;
+      if (isIdDeletedTombstone(cleanUserId, session?.activatedAtIso || localLic?.createdAtIso)) {
         removeMirrorItem<SoftwareLicenseRecord>(
           LOCAL_MIRROR_LICENSES_KEY,
           cleanUserId,
@@ -3536,80 +3486,29 @@ export function subscribeUserAccountStatus(
         onStatusChange('REVOKED', null);
         return;
       }
-      if (!lic) {
-        // Never auto-revoke a user just because a cloud endpoint returned 404 or 429!
-        // Re-sync their local registration to the server relay so Master Admin sees them.
-        void syncPendingLocalRequestsToCloud();
-        return;
-      }
+      if (!localLic) return;
       const isExplicitMasterRevoke =
-        (lic.status === 'REVOKED' || lic.status === 'SUSPENDED') &&
-        lic.adminAuthSig === ADMIN_AUTH_SIG;
-      onStatusChange(isExplicitMasterRevoke ? lic.status : 'ACTIVE', {
-        ...lic,
-        status: isExplicitMasterRevoke ? lic.status : 'ACTIVE',
+        (localLic.status === 'REVOKED' || localLic.status === 'SUSPENDED') &&
+        localLic.adminAuthSig === ADMIN_AUTH_SIG;
+      onStatusChange(isExplicitMasterRevoke ? localLic.status : 'ACTIVE', {
+        ...localLic,
+        status: isExplicitMasterRevoke ? localLic.status : 'ACTIVE',
       });
     } catch {
-      // Ignore offline errors
+      // Ignore storage read errors
     }
   };
 
-  void checkStatus();
-  const pollTimer = window.setInterval(() => {
-    void checkStatus();
-  }, 4000);
-
-  const handleFocus = () => {
-    void checkStatus();
+  checkLocalStatus();
+  const handleLocalEvent = () => {
+    checkLocalStatus();
   };
-  window.addEventListener('focus', handleFocus);
-  document.addEventListener('visibilitychange', handleFocus);
-
-  const unsub = firestoreCloudPermissionDenied
-    ? () => {}
-    : onSnapshot(
-        doc(db, 'software_licenses', cleanUserId),
-        (snap) => {
-          if (!snap.exists()) {
-            // Do NOT revoke on missing secondary Firestore document
-            return;
-          }
-          const data = snap.data() as SoftwareLicenseRecord;
-          if (isLicenseTombstoned(data)) {
-            removeMirrorItem<SoftwareLicenseRecord>(
-              LOCAL_MIRROR_LICENSES_KEY,
-              cleanUserId,
-              (x) => sanitizeIdentifier(x.userId)
-            );
-            onStatusChange('REVOKED', null);
-            return;
-          }
-          const isExplicitMasterRevoke =
-            (data.status === 'REVOKED' || data.status === 'SUSPENDED') &&
-            data.adminAuthSig === ADMIN_AUTH_SIG;
-          const normalized: SoftwareLicenseRecord = {
-            ...data,
-            status: isExplicitMasterRevoke ? data.status : 'ACTIVE',
-          };
-          upsertMirrorItem(LOCAL_MIRROR_LICENSES_KEY, normalized, (x) => x.userId);
-          onStatusChange(normalized.status, normalized);
-        },
-        () => {
-          markFirestoreCloudPermissionDenied();
-        }
-      );
+  window.addEventListener('eswa-licensing-mirror-updated', handleLocalEvent);
+  window.addEventListener('storage', handleLocalEvent);
 
   return () => {
-    window.clearInterval(pollTimer);
-    window.removeEventListener('focus', handleFocus);
-    document.removeEventListener('visibilitychange', handleFocus);
-    window.setTimeout(() => {
-      try {
-        unsub();
-      } catch {
-        // Ignore unlisten race
-      }
-    }, 250);
+    window.removeEventListener('eswa-licensing-mirror-updated', handleLocalEvent);
+    window.removeEventListener('storage', handleLocalEvent);
   };
 }
 
@@ -4074,94 +3973,16 @@ export function subscribeAdminLicensingData(callbacks: {
     );
   };
 
-  // Emit local mirror immediately so UI is responsive with 0ms delay
+  // Emit local mirror immediately (zero background cloud polling/snapshot burn)
   pushFromMirror();
-
-  // Immediately pull from Dual-Cloud HTTPS REST API and repeat every 3 seconds
-  void refreshAdminLicensingDataFromCloud();
-  const restPollTimer = window.setInterval(() => {
-    void refreshAdminLicensingDataFromCloud();
-  }, 3000);
-
-  // Real-time Firestore snapshot listeners on software_licenses and access_requests (merged with local mirror so REST/relay users are never overwritten)
-  const unsubLicenses = firestoreCloudPermissionDenied
-    ? () => {}
-    : onSnapshot(
-        collection(db, 'software_licenses'),
-        (snap) => {
-          if (snap.metadata.fromCache && snap.empty) return;
-          const remoteLics = snap.docs
-            .map((d) => {
-              const data = d.data() as SoftwareLicenseRecord;
-              if (!data.userId) data.userId = d.id;
-              return data;
-            })
-            .filter((l) => !isLicenseTombstoned(l));
-          const mergedLics = mergeById(
-            remoteLics,
-            readLocalMirror<SoftwareLicenseRecord>(LOCAL_MIRROR_LICENSES_KEY),
-            (x) => x.userId
-          ).filter((l) => !isLicenseTombstoned(l));
-          writeLocalMirror(LOCAL_MIRROR_LICENSES_KEY, mergedLics);
-          pushFromMirror();
-        },
-        () => {
-          markFirestoreCloudPermissionDenied();
-        }
-      );
-
-  const unsubRequests = firestoreCloudPermissionDenied
-    ? () => {}
-    : onSnapshot(
-        collection(db, 'access_requests'),
-        (snap) => {
-          if (snap.metadata.fromCache && snap.empty) return;
-          const remoteReqs = snap.docs
-            .map((d) => {
-              const data = d.data() as AccessRequestRecord;
-              if (!data.requestId) data.requestId = d.id;
-              return data;
-            })
-            .filter((r) => r.status !== 'REJECTED' && !isRequestTombstoned(r));
-          const mergedReqs = mergeById(
-            remoteReqs,
-            readLocalMirror<AccessRequestRecord>(LOCAL_MIRROR_REQUESTS_KEY),
-            (x) => x.requestId
-          ).filter((r) => r.status !== 'REJECTED' && !isRequestTombstoned(r));
-          writeLocalMirror(LOCAL_MIRROR_REQUESTS_KEY, mergedReqs);
-          pushFromMirror();
-        },
-        () => {
-          markFirestoreCloudPermissionDenied();
-        }
-      );
-
-  const handleFocusOrVisible = () => {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-      void refreshAdminLicensingDataFromCloud();
-    }
-  };
-  window.addEventListener('focus', handleFocusOrVisible);
-  document.addEventListener('visibilitychange', handleFocusOrVisible);
 
   const handleMirrorEvent = () => pushFromMirror();
   window.addEventListener('eswa-licensing-mirror-updated', handleMirrorEvent);
   window.addEventListener('storage', handleMirrorEvent);
 
   return () => {
-    window.clearInterval(restPollTimer);
-    window.removeEventListener('focus', handleFocusOrVisible);
-    document.removeEventListener('visibilitychange', handleFocusOrVisible);
     window.removeEventListener('eswa-licensing-mirror-updated', handleMirrorEvent);
     window.removeEventListener('storage', handleMirrorEvent);
-    window.setTimeout(() => {
-      try {
-        unsubLicenses();
-        unsubRequests();
-      } catch {
-        // Ignore unlisten race
-      }
-    }, 250);
   };
 }
 
@@ -4548,30 +4369,6 @@ export function subscribeClientSoftwareUpdates(
 
   evaluateReleases(readLocalMirror<SoftwareReleaseRecord>(LOCAL_MIRROR_RELEASES_KEY));
 
-  const pollRemoteReleases = async () => {
-    try {
-      const cloudRels = await firestoreRestQueryCollection<SoftwareReleaseRecord>(
-        'software_releases',
-        (x) => x.releaseId
-      );
-      if (cloudRels.length > 0) {
-        const merged = mergeById(
-          cloudRels,
-          readLocalMirror<SoftwareReleaseRecord>(LOCAL_MIRROR_RELEASES_KEY),
-          (x) => x.releaseId
-        ).sort((a, b) => (b.publishedAtIso || '').localeCompare(a.publishedAtIso || ''));
-        writeLocalMirror(LOCAL_MIRROR_RELEASES_KEY, merged);
-        evaluateReleases(merged);
-      }
-    } catch {
-      // Ignore offline errors
-    }
-  };
-  void pollRemoteReleases();
-  const relPollTimer = window.setInterval(() => {
-    void pollRemoteReleases();
-  }, 4000);
-
   const handleLocalChange = () => {
     evaluateReleases(readLocalMirror<SoftwareReleaseRecord>(LOCAL_MIRROR_RELEASES_KEY));
   };
@@ -4579,43 +4376,10 @@ export function subscribeClientSoftwareUpdates(
   window.addEventListener('eswa-update-toggle-changed', handleLocalChange);
   window.addEventListener('storage', handleLocalChange);
 
-  const unsub = firestoreCloudPermissionDenied
-    ? () => {}
-    : onSnapshot(
-        query(
-          collection(db, 'software_releases'),
-          where('portalScope', '==', PORTAL_SCOPE)
-        ),
-        (snap) => {
-          const docs = snap.docs.map((d) => d.data() as SoftwareReleaseRecord);
-          // Never overwrite LOCAL_MIRROR_RELEASES_KEY with an empty snapshot from secondary db
-          if (docs.length > 0) {
-            const merged = mergeById(
-              docs,
-              readLocalMirror<SoftwareReleaseRecord>(LOCAL_MIRROR_RELEASES_KEY),
-              (x) => x.releaseId
-            ).sort((a, b) => (b.publishedAtIso || '').localeCompare(a.publishedAtIso || ''));
-            writeLocalMirror(LOCAL_MIRROR_RELEASES_KEY, merged);
-            evaluateReleases(merged);
-          }
-        },
-        () => {
-          markFirestoreCloudPermissionDenied();
-        }
-      );
-
   return () => {
-    window.clearInterval(relPollTimer);
     window.removeEventListener('eswa-licensing-mirror-updated', handleLocalChange);
     window.removeEventListener('eswa-update-toggle-changed', handleLocalChange);
     window.removeEventListener('storage', handleLocalChange);
-    window.setTimeout(() => {
-      try {
-        unsub();
-      } catch {
-        // Ignore unlisten race
-      }
-    }, 250);
   };
 }
 

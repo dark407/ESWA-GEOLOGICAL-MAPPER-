@@ -14,6 +14,11 @@ import {
   RotateCcw,
   ArrowDown,
 } from 'lucide-react';
+import {
+  attachWebGLContextLossHandlers,
+  detectSoftwareGl,
+  disposeThreeScene,
+} from '../engine/threeTunnelPbrKit';
 
 export type RealtimeCompassDomainMode =
   | 'TUNNEL'
@@ -1166,6 +1171,8 @@ export const RealtimeMobileSplitCompassModal: React.FC<RealtimeMobileSplitCompas
     [tunnelDriveAzimuthDeg]
   );
 
+  const requestRender3DRef = useRef<(() => void) | null>(null);
+
   // Build 3D Tunnel Scene (Exact Shape, Width, Height, Wall, Crown, Pull Length, Face behind Wall & Crown)
   useEffect(() => {
     if (!isOpen || !mount3DRef.current) return;
@@ -1186,10 +1193,14 @@ export const RealtimeMobileSplitCompassModal: React.FC<RealtimeMobileSplitCompas
     const camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 250);
 
     let renderer: THREE.WebGLRenderer;
+    const isSoftwareGl = detectSoftwareGl();
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
       renderer.setSize(width, height);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
       container.innerHTML = '';
       container.appendChild(renderer.domElement);
     } catch {
@@ -1543,6 +1554,7 @@ export const RealtimeMobileSplitCompassModal: React.FC<RealtimeMobileSplitCompas
       sphericalTheta -= dx * 0.008;
       sphericalPhi = Math.max(0.25, Math.min(Math.PI - 0.25, sphericalPhi - dy * 0.008));
       updateCameraOrbit();
+      requestRender();
     };
     const onPointerUp = () => {
       isOrbitDragging = false;
@@ -1553,28 +1565,70 @@ export const RealtimeMobileSplitCompassModal: React.FC<RealtimeMobileSplitCompas
     window.addEventListener('pointerup', onPointerUp);
 
     let animFrameId = 0;
-    const animate = () => {
-      animFrameId = requestAnimationFrame(animate);
-      renderer.render(scene, camera);
+    let disposed = false;
+    let contextLost = false;
+
+    function requestRender() {
+      if (disposed || contextLost || document.visibilityState === 'hidden') return;
+      if (!animFrameId) {
+        animFrameId = requestAnimationFrame(() => {
+          animFrameId = 0;
+          if (!disposed && !contextLost && document.visibilityState !== 'hidden') {
+            renderer.render(scene, camera);
+          }
+        });
+      }
+    }
+
+    requestRender3DRef.current = requestRender;
+
+    const detachContextListeners = attachWebGLContextLossHandlers(renderer, {
+      onLost: () => {
+        contextLost = true;
+        if (animFrameId) {
+          cancelAnimationFrame(animFrameId);
+          animFrameId = 0;
+        }
+      },
+      onRestored: () => {
+        contextLost = false;
+        requestRender();
+      },
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestRender();
+      }
     };
-    animate();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    requestRender();
 
     const handleResize = () => {
-      if (!container) return;
+      if (!container || disposed) return;
       const w = Math.max(260, container.clientWidth);
       const h = Math.max(260, container.clientHeight);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      requestRender();
     };
     window.addEventListener('resize', handleResize);
 
     return () => {
-      cancelAnimationFrame(animFrameId);
+      disposed = true;
+      requestRender3DRef.current = null;
+      if (animFrameId) cancelAnimationFrame(animFrameId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      detachContextListeners();
       domEl.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('resize', handleResize);
+      if (container.contains(domEl)) {
+        container.removeChild(domEl);
+      }
+      disposeThreeScene(scene);
       renderer.dispose();
     };
   }, [
@@ -1595,6 +1649,7 @@ export const RealtimeMobileSplitCompassModal: React.FC<RealtimeMobileSplitCompas
   useEffect(() => {
     if (!isOpen) return;
     updateTracedLengthRibbonBuffers(dipDirectionDeg, dipAmountDeg, pullLengthM);
+    requestRender3DRef.current?.();
   }, [
     isOpen,
     dipDirectionDeg,

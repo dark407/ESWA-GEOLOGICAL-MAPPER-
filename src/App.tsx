@@ -384,27 +384,18 @@ export default function App({
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState<boolean>(false);
 
   useEffect(() => {
-    const handleOnlineFlush = () => {
-      void flushPendingEngineeringQueue();
+    const handleWorkspaceSynced = () => {
+      setSavedProjects(loadSavedProjectsFromMemory());
+      setSavedGeometries(loadSavedDesignGeometries());
+      setCloudSyncStatus('Synced workspace with Gmail account');
     };
-    window.addEventListener('online', handleOnlineFlush);
-    void flushPendingEngineeringQueue();
+    window.addEventListener('eswa-workspace-synced', handleWorkspaceSynced);
 
-    const unsub = subscribeToGoogleUserAccount(async (userInfo) => {
+    const unsub = subscribeToGoogleUserAccount((userInfo) => {
       setGoogleUser(userInfo);
-      if (userInfo) {
-        await flushPendingEngineeringQueue();
-        const res = await pullUserWorkspaceFromCloud();
-        await pullEngineeringModulesFromServerAndCloud();
-        if (res.pulled && res.updatedLocal) {
-          setSavedProjects(loadSavedProjectsFromMemory());
-          setSavedGeometries(loadSavedDesignGeometries());
-          setCloudSyncStatus('Synced account workspace from cloud');
-        }
-      }
     });
     return () => {
-      window.removeEventListener('online', handleOnlineFlush);
+      window.removeEventListener('eswa-workspace-synced', handleWorkspaceSynced);
       unsub();
     };
   }, []);
