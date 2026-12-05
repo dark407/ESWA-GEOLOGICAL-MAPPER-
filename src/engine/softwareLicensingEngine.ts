@@ -1,26 +1,4 @@
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  onSnapshot,
-  query,
-  setDoc,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
-import {
-  db,
-  firestoreCloudPermissionDenied,
-  firestoreQuotaExceeded,
-  handleFirestoreError,
-  isCloudFirestoreAvailable,
-  isQuotaOrRateLimitError,
-  markFirestoreCloudPermissionDenied,
-  OperationType,
-  sendGmailMessage,
-} from '../firebase';
-import {
   getConfiguredGithubRepo,
   getGithubUserExeDownloadUrl,
   getPublicShareOrigin,
@@ -217,109 +195,7 @@ function removeMirrorItem<T>(
   return list;
 }
 
-function withFirestoreTimeout<T>(
-  promiseOrFactory: Promise<T> | (() => Promise<T>),
-  ms = 8000
-): Promise<T> {
-  if (firestoreCloudPermissionDenied || firestoreQuotaExceeded) {
-    if (typeof promiseOrFactory !== 'function') {
-      promiseOrFactory.catch(() => {});
-    }
-    return Promise.reject(new Error('FIRESTORE_TIMEOUT_OFFLINE_FALLBACK'));
-  }
-  const promise =
-    typeof promiseOrFactory === 'function' ? promiseOrFactory() : promiseOrFactory;
-  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  const effectiveTimeout = isOffline ? 1200 : ms;
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error('FIRESTORE_TIMEOUT_OFFLINE_FALLBACK'));
-    }, effectiveTimeout);
-    promise
-      .then((val) => {
-        clearTimeout(timer);
-        resolve(val);
-      })
-      .catch((err) => {
-        clearTimeout(timer);
-        const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-        if (isQuotaOrRateLimitError(err)) {
-          markFirestoreCloudPermissionDenied(err);
-        } else if (msg.includes('permission') || msg.includes('insufficient')) {
-          markFirestoreCloudPermissionDenied();
-        }
-        reject(err);
-      });
-  });
-}
 
-function isOfflineOrTimeoutError(error: unknown): boolean {
-  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
-  return (
-    msg.includes('firestore_timeout_offline_fallback') ||
-    msg.includes('client is offline') ||
-    msg.includes('could not reach cloud firestore') ||
-    msg.includes('permission') ||
-    msg.includes('insufficient') ||
-    msg.includes('unavailable') ||
-    msg.includes('network')
-  );
-}
-
-/**
- * Dual-Project Direct Firestore HTTPS REST Endpoints:
- * 1. analog-bricolage-rf38q (Primary database used by deployed Android APKs & Windows EXEs)
- * 2. gen-lang-client-0610274527 (Secondary mirror database)
- *
- * Writing and querying via direct HTTPS REST (fetch) bypasses Firebase WebChannel issues
- * on file:// origins (standalone Android WebView APK & Windows EXE) and mobile carriers.
- */
-const FIRESTORE_REST_ENDPOINTS = [
-  {
-    projectId: 'analog-bricolage-rf38q',
-    databaseId: 'ai-studio-eswatunnelmapper-f9204c8f-e68c-461b-9014-9cb7c208d62c',
-    apiKey: 'AIzaSyBhhbCXp1Vbn82flPxJku388k_ojRXaKA0',
-  },
-] as const;
-
-type FirestoreRestFieldValue = {
-  stringValue?: string;
-  booleanValue?: boolean;
-  integerValue?: string;
-};
-
-function toFirestoreRestFields(
-  record: Record<string, unknown>
-): Record<string, FirestoreRestFieldValue> {
-  const fields: Record<string, FirestoreRestFieldValue> = {};
-  for (const [k, v] of Object.entries(record)) {
-    if (v === undefined || v === null) continue;
-    if (typeof v === 'boolean') {
-      fields[k] = { booleanValue: v };
-    } else {
-      fields[k] = { stringValue: String(v) };
-    }
-  }
-  return fields;
-}
-
-function fromFirestoreRestFields<T>(
-  fields: Record<string, FirestoreRestFieldValue> | undefined
-): T | null {
-  if (!fields || typeof fields !== 'object') return null;
-  const out: Record<string, unknown> = {};
-  for (const [k, val] of Object.entries(fields)) {
-    if (!val || typeof val !== 'object') continue;
-    if ('booleanValue' in val && typeof val.booleanValue === 'boolean') {
-      out[k] = val.booleanValue;
-    } else if ('stringValue' in val && typeof val.stringValue === 'string') {
-      out[k] = val.stringValue;
-    } else if ('integerValue' in val && val.integerValue !== undefined) {
-      out[k] = Number(val.integerValue);
-    }
-  }
-  return out as T;
-}
 
 function getServerRelayUrls(subpath: string): string[] {
   if (
@@ -424,41 +300,10 @@ async function firestoreRestSetDoc(
   collectionName: string,
   docId: string,
   record: Record<string, unknown>,
-  createOnly = false,
+  _createOnly = false,
   clearTombstone = false
 ): Promise<boolean> {
-  if (!isCloudFirestoreAvailable()) {
-    return serverRelayUpsert(collectionName, docId, record, clearTombstone);
-  }
-  const fields = toFirestoreRestFields(record);
-  const [relayOk, ...restResults] = await Promise.all([
-    serverRelayUpsert(collectionName, docId, record, clearTombstone),
-    ...FIRESTORE_REST_ENDPOINTS.map(async (ep) => {
-      try {
-        const maskQuery = createOnly ? '&currentDocument.exists=false' : '';
-        const url = `https://firestore.googleapis.com/v1/projects/${ep.projectId}/databases/${ep.databaseId}/documents/${collectionName}/${encodeURIComponent(
-          docId
-        )}?key=${ep.apiKey}${maskQuery}`;
-        const resp = await fetch(url, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields }),
-        });
-        if (resp.status === 429) {
-          markFirestoreCloudPermissionDenied(new Error('429 quota exceeded'));
-          return false;
-        }
-        if (resp.status === 403 || resp.status === 401) {
-          markFirestoreCloudPermissionDenied();
-          return false;
-        }
-        return resp.ok || (createOnly && resp.status === 400);
-      } catch {
-        return false;
-      }
-    }),
-  ]);
-  return Boolean(relayOk) || restResults.some(Boolean);
+  return serverRelayUpsert(collectionName, docId, record, clearTombstone);
 }
 
 async function firestoreRestUpdateDoc(
@@ -468,83 +313,21 @@ async function firestoreRestUpdateDoc(
 ): Promise<boolean> {
   const keys = Object.keys(updates).filter((k) => updates[k] !== undefined);
   if (keys.length === 0) return true;
-  if (!isCloudFirestoreAvailable()) {
-    return serverRelayUpsert(collectionName, docId, updates);
-  }
-  const maskParams = keys
-    .map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`)
-    .join('&');
-  const fields = toFirestoreRestFields(updates);
-
-  const [relayOk, ...restResults] = await Promise.all([
-    serverRelayUpsert(collectionName, docId, updates),
-    ...FIRESTORE_REST_ENDPOINTS.map(async (ep) => {
-      try {
-        const url = `https://firestore.googleapis.com/v1/projects/${ep.projectId}/databases/${ep.databaseId}/documents/${collectionName}/${encodeURIComponent(
-          docId
-        )}?key=${ep.apiKey}&${maskParams}`;
-        const resp = await fetch(url, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields }),
-        });
-        if (resp.status === 429) {
-          markFirestoreCloudPermissionDenied(new Error('429 quota exceeded'));
-          return false;
-        }
-        if (resp.status === 403 || resp.status === 401) {
-          markFirestoreCloudPermissionDenied();
-          return false;
-        }
-        return resp.ok;
-      } catch {
-        return false;
-      }
-    }),
-  ]);
-  return Boolean(relayOk) || restResults.some(Boolean);
+  return serverRelayUpsert(collectionName, docId, updates);
 }
 
 async function firestoreRestGetDoc<T>(
   collectionName: string,
   docId: string
 ): Promise<T | null> {
-  const [relayItems, ...results] = await Promise.all([
-    serverRelayFetchCollection<T>(
-      collectionName as
-        | 'access_requests'
-        | 'software_licenses'
-        | 'software_releases'
-        | 'master_pcs'
-    ),
-    ...(!isCloudFirestoreAvailable()
-      ? []
-      : FIRESTORE_REST_ENDPOINTS.map(async (ep) => {
-          try {
-            const url = `https://firestore.googleapis.com/v1/projects/${ep.projectId}/databases/${ep.databaseId}/documents/${collectionName}/${encodeURIComponent(
-              docId
-            )}?key=${ep.apiKey}`;
-            const resp = await fetch(url, { method: 'GET', cache: 'no-store' });
-            if (resp.status === 429) {
-              markFirestoreCloudPermissionDenied(new Error('429 quota exceeded'));
-              return null;
-            }
-            if (resp.status === 403 || resp.status === 401) {
-              markFirestoreCloudPermissionDenied();
-              return null;
-            }
-            if (!resp.ok) return null;
-            const json = (await resp.json()) as {
-              fields?: Record<string, FirestoreRestFieldValue>;
-            };
-            return fromFirestoreRestFields<T>(json.fields);
-          } catch {
-            return null;
-          }
-        })),
-  ]);
-
-  const relayMatch =
+  const relayItems = await serverRelayFetchCollection<T>(
+    collectionName as
+      | 'access_requests'
+      | 'software_licenses'
+      | 'software_releases'
+      | 'master_pcs'
+  );
+  return (
     relayItems.find((item) => {
       const rec = item as unknown as Record<string, unknown>;
       return (
@@ -553,17 +336,8 @@ async function firestoreRestGetDoc<T>(
         rec?.releaseId === docId ||
         rec?.pcHardwareId === docId
       );
-    }) || null;
-
-  const candidates = [relayMatch, ...results];
-  // Prefer a record that is APPROVED or ACTIVE across all endpoints
-  for (const r of candidates) {
-    const st = (r as unknown as { status?: string })?.status;
-    if (r && (st === 'APPROVED' || st === 'ACTIVE')) {
-      return r;
-    }
-  }
-  return candidates.find((r) => r !== null) || null;
+    }) || null
+  );
 }
 
 async function firestoreRestDeleteDoc(
@@ -571,26 +345,7 @@ async function firestoreRestDeleteDoc(
   docId: string,
   relatedIds: string[] = []
 ): Promise<void> {
-  await Promise.all([
-    serverRelayDelete(collectionName, docId, relatedIds),
-    ...(!isCloudFirestoreAvailable()
-      ? []
-      : FIRESTORE_REST_ENDPOINTS.map(async (ep) => {
-          try {
-            const url = `https://firestore.googleapis.com/v1/projects/${ep.projectId}/databases/${ep.databaseId}/documents/${collectionName}/${encodeURIComponent(
-              docId
-            )}?key=${ep.apiKey}`;
-            const resp = await fetch(url, { method: 'DELETE' });
-            if (resp.status === 429) {
-              markFirestoreCloudPermissionDenied(new Error('429 quota exceeded'));
-            } else if (resp.status === 403 || resp.status === 401) {
-              markFirestoreCloudPermissionDenied();
-            }
-          } catch {
-            // Ignore
-          }
-        })),
-  ]);
+  await serverRelayDelete(collectionName, docId, relatedIds);
 }
 
 async function firestoreRestQueryCollection<T>(
@@ -603,105 +358,17 @@ async function firestoreRestQueryCollection<T>(
     collectionName === 'software_releases' ||
     collectionName === 'master_pcs';
 
-  const [relayItems, ...endpointLists] = await Promise.all([
-    isRelayCollection
-      ? serverRelayFetchCollection<T>(
-          collectionName as
-            | 'access_requests'
-            | 'software_licenses'
-            | 'software_releases'
-            | 'master_pcs'
-        )
-      : Promise.resolve([] as T[]),
-    ...(!isCloudFirestoreAvailable()
-      ? []
-      : FIRESTORE_REST_ENDPOINTS.map(async (ep) => {
-          const parsed: T[] = [];
-          try {
-            const url = `https://firestore.googleapis.com/v1/projects/${ep.projectId}/databases/${ep.databaseId}/documents:runQuery?key=${ep.apiKey}`;
-            const resp = await fetch(url, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              cache: 'no-store',
-              body: JSON.stringify({
-                structuredQuery: {
-                  from: [{ collectionId: collectionName }],
-                  limit: 500,
-                },
-              }),
-            });
-            if (resp.status === 429) {
-              markFirestoreCloudPermissionDenied(new Error('429 quota exceeded'));
-              return parsed;
-            }
-            if (resp.status === 403 || resp.status === 401) {
-              markFirestoreCloudPermissionDenied();
-              return parsed;
-            }
-            if (resp.ok) {
-              const rows = (await resp.json()) as Array<{
-                document?: {
-                  name?: string;
-                  fields?: Record<string, FirestoreRestFieldValue>;
-                };
-              }>;
-              if (Array.isArray(rows)) {
-                for (const row of rows) {
-                  const docObj = row?.document;
-                  if (!docObj?.fields) continue;
-                  const item = fromFirestoreRestFields<T>(docObj.fields);
-                  if (item) {
-                    const docIdTail = docObj.name ? docObj.name.split('/').pop() || '' : '';
-                    const recAny = item as unknown as Record<string, unknown>;
-                    if (collectionName === 'access_requests' && !recAny.requestId && docIdTail) {
-                      recAny.requestId = docIdTail;
-                    } else if (
-                      collectionName === 'software_licenses' &&
-                      !recAny.userId &&
-                      docIdTail
-                    ) {
-                      recAny.userId = docIdTail;
-                    } else if (
-                      collectionName === 'software_releases' &&
-                      !recAny.releaseId &&
-                      docIdTail
-                    ) {
-                      recAny.releaseId = docIdTail;
-                    } else if (
-                      collectionName === 'master_pcs' &&
-                      !recAny.pcHardwareId &&
-                      docIdTail
-                    ) {
-                      recAny.pcHardwareId = docIdTail;
-                    } else if (
-                      collectionName === 'device_directory' &&
-                      !recAny.deviceId &&
-                      docIdTail
-                    ) {
-                      recAny.deviceId = docIdTail;
-                    } else if (
-                      collectionName === 'user_workspaces' &&
-                      !recAny.uid &&
-                      docIdTail
-                    ) {
-                      recAny.uid = docIdTail;
-                    }
-                    if (idGetter(item)) {
-                      parsed.push(item);
-                    }
-                  }
-                }
-              }
-            }
-          } catch {
-            // Ignore network errors on individual endpoint
-          }
-          return parsed;
-        })),
-  ]);
+  const relayItems = isRelayCollection
+    ? await serverRelayFetchCollection<T>(
+        collectionName as
+          | 'access_requests'
+          | 'software_licenses'
+          | 'software_releases'
+          | 'master_pcs'
+      )
+    : ([] as T[]);
 
-  // Merge records from Server Relay + Primary Firestore + Secondary Firestore without ever losing fields
-  const allLists = [...endpointLists, relayItems];
+  const allLists = [relayItems];
   const mergedMap = new Map<string, T>();
   for (const list of allLists) {
     for (const item of list) {
@@ -1643,36 +1310,13 @@ export async function submitSoftwareAccessRequest(input: {
     // Ignore
   }
 
-  const path = `access_requests/${requestId}`;
-  const [restOk] = await Promise.all([
-    firestoreRestSetDoc(
-      'access_requests',
-      requestId,
-      record as unknown as Record<string, unknown>,
-      true
-    ),
-    withFirestoreTimeout(() => setDoc(doc(db, 'access_requests', requestId), record), 4500)
-      .then(() => true)
-      .catch(() => false),
-  ]);
-
-  if (restOk) {
-    return record;
-  }
-
-  try {
-    await withFirestoreTimeout(() => setDoc(doc(db, 'access_requests', requestId), record), 4000);
-    return record;
-  } catch (error) {
-    if (isOfflineOrTimeoutError(error)) {
-      return record;
-    }
-    try {
-      handleFirestoreError(error, OperationType.CREATE, path);
-    } catch {
-      return record;
-    }
-  }
+  await firestoreRestSetDoc(
+    'access_requests',
+    requestId,
+    record as unknown as Record<string, unknown>,
+    true
+  ).catch(() => false);
+  return record;
 }
 
 /**
@@ -1927,51 +1571,9 @@ export async function registerInstantUserAndLogin(input: {
       false,
       false
     ),
-    withFirestoreTimeout(
-      () => setDoc(doc(db, 'software_licenses', userId), licenseRecord),
-      3500
-    ).catch(() => {}),
-    withFirestoreTimeout(
-      () => setDoc(doc(db, 'access_requests', reqId), requestRecord),
-      3500
-    ).catch(() => {}),
-  ]);
+  ]).catch(() => {});
 
-  // Automatically trigger the Welcome Email with App & Software Features in the background
-  let welcomeEmailSent = false;
-  try {
-    const emailContent = buildWelcomeFeaturesEmailContent({
-      fullName: licenseRecord.fullName,
-      email: licenseRecord.email,
-      organization: licenseRecord.organization,
-      roleTitle: cleanRole,
-      deviceId: validHwId,
-      platformLabel,
-      userId,
-    });
-    const mailRes = await sendGmailMessage({
-      to: licenseRecord.email,
-      subject: emailContent.subject,
-      textBody: emailContent.textBody,
-      htmlBody: emailContent.htmlBody,
-      fromEmail: MASTER_ADMIN_DEFAULT_EMAIL,
-      skipInteractivePopup: true,
-    });
-    if (mailRes.ok) {
-      welcomeEmailSent = true;
-      const updatedKey = `ESWA-${platformTag}-MAILED`;
-      licenseRecord.licenseKey = updatedKey;
-      upsertMirrorItem(LOCAL_MIRROR_LICENSES_KEY, licenseRecord, (x) => x.userId);
-      void firestoreRestUpdateDoc('software_licenses', userId, {
-        licenseKey: updatedKey,
-        adminAuthSig: ADMIN_AUTH_SIG,
-      });
-    }
-  } catch {
-    // Non-fatal; Master Portal also provides 1-click Welcome Email dispatch
-  }
-
-  return { session, licenseRecord, welcomeEmailSent };
+  return { session, licenseRecord, welcomeEmailSent: false };
 }
 
 /**
@@ -2107,7 +1709,6 @@ export async function getAccessRequestById(
       (r) => r.requestId === cleanId
     ) || null;
 
-  // 1. Fast direct HTTPS REST check across both databases (also auto-uploads if missing in cloud!)
   try {
     const restDoc = await firestoreRestGetDoc<AccessRequestRecord>(
       'access_requests',
@@ -2125,29 +1726,10 @@ export async function getAccessRequestById(
       );
     }
   } catch {
-    // Fall through to SDK
+    // Offline fallback
   }
 
-  const path = `access_requests/${cleanId}`;
-  try {
-    const snap = await withFirestoreTimeout(
-      () => getDoc(doc(db, 'access_requests', cleanId)),
-      2000
-    );
-    if (!snap.exists()) return localMatch;
-    const remote = snap.data() as AccessRequestRecord;
-    upsertMirrorItem(LOCAL_MIRROR_REQUESTS_KEY, remote, (x) => x.requestId);
-    return remote;
-  } catch (error) {
-    if (isOfflineOrTimeoutError(error)) {
-      return localMatch;
-    }
-    try {
-      handleFirestoreError(error, OperationType.GET, path);
-    } catch {
-      return localMatch;
-    }
-  }
+  return localMatch;
 }
 
 /**
@@ -2194,44 +1776,10 @@ export async function getSoftwareLicenseById(
       return mergedLic;
     }
   } catch {
-    // Fall through to SDK
+    // Offline fallback
   }
 
-  if (firestoreCloudPermissionDenied) {
-    return localMatch;
-  }
-
-  try {
-    const snap = await withFirestoreTimeout(
-      () => getDoc(doc(db, 'software_licenses', cleanUserId)),
-      2500
-    );
-    if (!snap.exists()) {
-      return localMatch;
-    }
-    const remote = snap.data() as SoftwareLicenseRecord;
-    if (isLicenseTombstoned(remote)) {
-      removeMirrorItem<SoftwareLicenseRecord>(
-        LOCAL_MIRROR_LICENSES_KEY,
-        cleanUserId,
-        (x) => sanitizeIdentifier(x.userId)
-      );
-      return null;
-    }
-    const mergedRemote: SoftwareLicenseRecord = {
-      ...(localMatch || {}),
-      ...remote,
-      status:
-        (remote.status === 'REVOKED' || remote.status === 'SUSPENDED') &&
-        remote.adminAuthSig === ADMIN_AUTH_SIG
-          ? remote.status
-          : 'ACTIVE',
-    };
-    upsertMirrorItem(LOCAL_MIRROR_LICENSES_KEY, mergedRemote, (x) => x.userId);
-    return mergedRemote;
-  } catch {
-    return localMatch;
-  }
+  return localMatch;
 }
 
 /**
@@ -2338,7 +1886,6 @@ export async function verifyAndActivateOnePcLogin(input: {
   }
 
   const cleanUserId = sanitizeIdentifier(input.userId);
-  const path = `software_licenses/${cleanUserId}`;
   const providedKey = input.licenseKey.trim().toUpperCase();
 
   const validateAndBindLicense = (
@@ -2460,8 +2007,6 @@ export async function verifyAndActivateOnePcLogin(input: {
       lastSeenAtIso: updated.lastSeenAtIso,
     };
     void firestoreRestUpdateDoc('software_licenses', targetUserId, bindUpdates);
-    const ref = doc(db, 'software_licenses', targetUserId);
-    withFirestoreTimeout(() => updateDoc(ref, bindUpdates), 2000).catch(() => {});
   };
 
   const matchesLicenseByUserOrEmail = (l: SoftwareLicenseRecord): boolean => {
@@ -2473,7 +2018,6 @@ export async function verifyAndActivateOnePcLogin(input: {
   };
 
   try {
-    // 1. Direct lookup by User ID via REST API
     const restLicense = await firestoreRestGetDoc<SoftwareLicenseRecord>(
       'software_licenses',
       cleanUserId
@@ -2486,7 +2030,6 @@ export async function verifyAndActivateOnePcLogin(input: {
       return result;
     }
 
-    // 2. Search across all licenses (REST + Server Relay + Local Mirror) by Email or User ID
     const allRemoteLicenses = await firestoreRestQueryCollection<SoftwareLicenseRecord>(
       'software_licenses',
       (x) => x.userId
@@ -2504,46 +2047,23 @@ export async function verifyAndActivateOnePcLogin(input: {
       return result;
     }
 
-    // 3. Fallback to Firebase SDK direct document lookup
-    const ref = doc(db, 'software_licenses', cleanUserId);
-    const snap = await withFirestoreTimeout(() => getDoc(ref), 2500);
-    if (!snap.exists()) {
-      return {
-        ok: false,
-        message:
-          'Account not found. Please enter your registered Email or User ID, or use "1. First-Time User Registration" to register.',
-      };
-    }
-
-    const license = snap.data() as SoftwareLicenseRecord;
-    const result = validateAndBindLicense(license);
-    if (result.ok && result.updatedLicense) {
-      persistBoundLicenseUpdates(license.userId, result.updatedLicense);
-    }
-    return result;
-  } catch (error) {
+    return {
+      ok: false,
+      message:
+        'Account not found. Please enter your registered Email or User ID, or use "1. First-Time User Registration" to register.',
+    };
+  } catch {
     const localLic = readLocalMirror<SoftwareLicenseRecord>(
       LOCAL_MIRROR_LICENSES_KEY
     ).find(matchesLicenseByUserOrEmail);
     if (localLic) {
       return validateAndBindLicense(localLic);
     }
-    if (isOfflineOrTimeoutError(error)) {
-      return {
-        ok: false,
-        message:
-          'Account not found or offline. Tip: Master Owner can log in directly with akashdhanusheswar@gmail.com and Akash11052003.',
-      };
-    }
-    try {
-      handleFirestoreError(error, OperationType.UPDATE, path);
-    } catch {
-      return {
-        ok: false,
-        message:
-          'Unable to verify credentials online right now. Please check your Email / User ID or internet connection.',
-      };
-    }
+    return {
+      ok: false,
+      message:
+        'Account not found locally. Tip: Master Owner can log in directly with akashdhanusheswar@gmail.com and Akash11052003.',
+    };
   }
 }
 
@@ -2564,12 +2084,8 @@ export async function checkIsCurrentPcMaster(): Promise<boolean> {
     return true;
   }
   try {
-    const snap = await withFirestoreTimeout(
-      () => getDoc(doc(db, 'master_pcs', cleanPcId)),
-      1200
-    );
-    if (snap.exists()) {
-      const data = snap.data() as MasterPcRecord;
+    const data = await firestoreRestGetDoc<MasterPcRecord>('master_pcs', cleanPcId);
+    if (data) {
       upsertMirrorItem(LOCAL_MIRROR_MASTER_PCS_KEY, data, (x) => x.pcHardwareId);
       if (data.bypassLogin) {
         setLocalMasterPcBypass(true);
@@ -2577,13 +2093,13 @@ export async function checkIsCurrentPcMaster(): Promise<boolean> {
       }
     }
   } catch {
-    // Offline or timeout — proceed immediately to login gate
+    // Offline — proceed immediately to login gate
   }
   return false;
 }
 
 /**
- * Registers or updates a Master PC in Firestore & local storage (Admin Action).
+ * Registers or updates a Master PC in local storage & server relay (Admin Action).
  */
 export async function setMasterPcAuthorization(
   pcHardwareId: string,
@@ -2605,18 +2121,11 @@ export async function setMasterPcAuthorization(
     adminAuthSig: ADMIN_AUTH_SIG,
   };
   upsertMirrorItem(LOCAL_MIRROR_MASTER_PCS_KEY, record, (x) => x.pcHardwareId);
-
-  const path = `master_pcs/${cleanPcId}`;
-  try {
-    await withFirestoreTimeout(() => setDoc(doc(db, 'master_pcs', cleanPcId), record));
-  } catch (error) {
-    if (isOfflineOrTimeoutError(error)) return;
-    try {
-      handleFirestoreError(error, OperationType.WRITE, path);
-    } catch {
-      // Saved in local mirror
-    }
-  }
+  await firestoreRestSetDoc(
+    'master_pcs',
+    cleanPcId,
+    record as unknown as Record<string, unknown>
+  ).catch(() => false);
 }
 
 export async function removeMasterPcAuthorization(pcHardwareId: string): Promise<void> {
@@ -2630,17 +2139,7 @@ export async function removeMasterPcAuthorization(pcHardwareId: string): Promise
     cleanPcId,
     (x) => x.pcHardwareId
   );
-  const path = `master_pcs/${cleanPcId}`;
-  try {
-    await withFirestoreTimeout(() => deleteDoc(doc(db, 'master_pcs', cleanPcId)));
-  } catch (error) {
-    if (isOfflineOrTimeoutError(error)) return;
-    try {
-      handleFirestoreError(error, OperationType.DELETE, path);
-    } catch {
-      // Removed from local mirror
-    }
-  }
+  await firestoreRestDeleteDoc('master_pcs', cleanPcId).catch(() => {});
 }
 
 /**
@@ -2701,14 +2200,6 @@ export async function approveRequestAndCreateLicense(input: {
       licenseRecord as unknown as Record<string, unknown>
     ),
     firestoreRestUpdateDoc('access_requests', input.request.requestId, reqUpdates),
-    withFirestoreTimeout(
-      () =>
-        Promise.all([
-          setDoc(doc(db, 'software_licenses', cleanUserId), licenseRecord),
-          updateDoc(doc(db, 'access_requests', input.request.requestId), reqUpdates),
-        ]),
-      3500
-    ).catch(() => {}),
   ]);
 
   return licenseRecord;
@@ -2750,17 +2241,11 @@ export async function createDirectSoftwareLicense(input: {
   unmarkIdsDeletedTombstone([cleanUserId, `req_${cleanUserId}`, input.boundPcHardwareId || '']);
   upsertMirrorItem(LOCAL_MIRROR_LICENSES_KEY, record, (x) => x.userId);
 
-  await Promise.all([
-    firestoreRestSetDoc(
-      'software_licenses',
-      cleanUserId,
-      record as unknown as Record<string, unknown>
-    ),
-    withFirestoreTimeout(
-      () => setDoc(doc(db, 'software_licenses', cleanUserId), record),
-      3500
-    ).catch(() => {}),
-  ]);
+  await firestoreRestSetDoc(
+    'software_licenses',
+    cleanUserId,
+    record as unknown as Record<string, unknown>
+  );
   return record;
 }
 
@@ -2793,13 +2278,7 @@ export async function updateSoftwareLicenseAdmin(
     lastSeenAtIso: nowIso,
     adminAuthSig: ADMIN_AUTH_SIG,
   };
-  await Promise.all([
-    firestoreRestUpdateDoc('software_licenses', cleanUserId, payload),
-    withFirestoreTimeout(
-      () => updateDoc(doc(db, 'software_licenses', cleanUserId), payload),
-      3500
-    ).catch(() => {}),
-  ]);
+  await firestoreRestUpdateDoc('software_licenses', cleanUserId, payload);
 }
 
 export async function deleteSoftwareLicenseAdmin(userIdOrReqId: string): Promise<void> {
@@ -2941,40 +2420,18 @@ export async function deleteSoftwareLicenseAdmin(userIdOrReqId: string): Promise
     adminAuthSig: ADMIN_AUTH_SIG,
   };
 
-  const rawHwIds = Array.from(
-    new Set(
-      [
-        ...matchingLicenses.map((l) => (l.boundPcHardwareId || '').trim()),
-        ...matchingRequests.map((r) => (r.pcHardwareId || '').trim()),
-      ].filter(Boolean)
-    )
-  );
-
-  // 3. Delete across Server Relay, Firestore REST API, Firebase SDK, and device_directory
   await Promise.all([
     firestoreRestSetDoc(
       'software_releases',
       CLOUD_TOMBSTONE_REGISTRY_DOC_ID,
       tombstoneRegistryDoc as unknown as Record<string, unknown>
     ),
-    ...allUserIdsToPurge.flatMap((uid) => [
-      firestoreRestDeleteDoc('software_licenses', uid, allTombstoneIds),
-      withFirestoreTimeout(() => deleteDoc(doc(db, 'software_licenses', uid)), 3500).catch(
-        () => {}
-      ),
-    ]),
-    ...allReqIdsToPurge.flatMap((reqId) => [
-      firestoreRestDeleteDoc('access_requests', reqId, allTombstoneIds),
-      withFirestoreTimeout(() => deleteDoc(doc(db, 'access_requests', reqId)), 3500).catch(
-        () => {}
-      ),
-    ]),
-    ...rawHwIds.flatMap((hwId) => [
-      firestoreRestDeleteDoc('device_directory', hwId, allTombstoneIds),
-      withFirestoreTimeout(() => deleteDoc(doc(db, 'device_directory', hwId)), 3500).catch(
-        () => {}
-      ),
-    ]),
+    ...allUserIdsToPurge.map((uid) =>
+      firestoreRestDeleteDoc('software_licenses', uid, allTombstoneIds)
+    ),
+    ...allReqIdsToPurge.map((reqId) =>
+      firestoreRestDeleteDoc('access_requests', reqId, allTombstoneIds)
+    ),
   ]);
 }
 
@@ -2983,7 +2440,7 @@ export async function rejectAccessRequestAdmin(requestId: string): Promise<void>
 }
 
 /**
- * Admin Action: Saves & syncs the GitHub Repository slug ("owner/repo") to Firestore
+ * Admin Action: Saves & syncs the GitHub Repository slug ("owner/repo") locally & to relay
  * so all User PCs and Admin Portals automatically know the GitHub User Software .EXE link.
  */
 export async function syncGithubRepoConfigToCloud(rawRepoInput: string): Promise<string> {
@@ -3004,13 +2461,11 @@ export async function syncGithubRepoConfigToCloud(rawRepoInput: string): Promise
     adminAuthSig: ADMIN_AUTH_SIG,
   };
   upsertMirrorItem(LOCAL_MIRROR_RELEASES_KEY, configRecord, (x) => x.releaseId);
-  try {
-    await withFirestoreTimeout(() =>
-      setDoc(doc(db, 'software_releases', 'GITHUB_REPO_CONFIG'), configRecord)
-    );
-  } catch {
-    // Non-fatal if offline
-  }
+  await firestoreRestSetDoc(
+    'software_releases',
+    'GITHUB_REPO_CONFIG',
+    configRecord as unknown as Record<string, unknown>
+  ).catch(() => false);
   return cleanRepo;
 }
 
@@ -3081,10 +2536,6 @@ export async function publishSoftwareUpdateRelease(input: {
       releaseId,
       record as unknown as Record<string, unknown>
     ),
-    withFirestoreTimeout(
-      () => setDoc(doc(db, 'software_releases', releaseId), record),
-      3500
-    ).catch(() => {}),
   ]);
   return record;
 }
@@ -3095,18 +2546,12 @@ export async function deleteSoftwareReleaseAdmin(releaseId: string): Promise<voi
     releaseId,
     (x) => x.releaseId
   );
-  await Promise.all([
-    firestoreRestDeleteDoc('software_releases', releaseId),
-    withFirestoreTimeout(
-      () => deleteDoc(doc(db, 'software_releases', releaseId)),
-      3500
-    ).catch(() => {}),
-  ]);
+  await firestoreRestDeleteDoc('software_releases', releaseId);
 }
 
 /**
  * Master Admin Action: Immediately stops / recalls all active live software broadcasts
- * by archiving every PUBLISHED release in local mirror and Cloud Firestore.
+ * by archiving every PUBLISHED release in local mirror & relay.
  */
 export async function recallAllLiveSoftwareBroadcastsAdmin(): Promise<number> {
   const existingReleases = readLocalMirror<SoftwareReleaseRecord>(LOCAL_MIRROR_RELEASES_KEY);
@@ -3125,18 +2570,9 @@ export async function recallAllLiveSoftwareBroadcastsAdmin(): Promise<number> {
   }
   await Promise.all(
     activePublished.map((rel) =>
-      Promise.all([
-        firestoreRestUpdateDoc('software_releases', rel.releaseId, {
-          status: 'ARCHIVED',
-        }).catch(() => {}),
-        withFirestoreTimeout(
-          () =>
-            updateDoc(doc(db, 'software_releases', rel.releaseId), {
-              status: 'ARCHIVED',
-            }),
-          2500
-        ).catch(() => {}),
-      ])
+      firestoreRestUpdateDoc('software_releases', rel.releaseId, {
+        status: 'ARCHIVED',
+      }).catch(() => {})
     )
   );
   return activePublished.length;
@@ -3178,23 +2614,12 @@ export async function acknowledgeClientUpdateInstalled(
   }
 
   await Promise.race([
-    Promise.all([
-      firestoreRestUpdateDoc('software_licenses', cleanUserId, {
-        status: preservedStatus,
-        installedVersion: cleanVer,
-        lastSeenAtIso: nowIso,
-      }).catch(() => {}),
-      withFirestoreTimeout(
-        () =>
-          updateDoc(doc(db, 'software_licenses', cleanUserId), {
-            status: preservedStatus,
-            installedVersion: cleanVer,
-            lastSeenAtIso: nowIso,
-          }),
-        2000
-      ).catch(() => {}),
-    ]),
-    new Promise<void>((resolve) => setTimeout(resolve, 2200)),
+    firestoreRestUpdateDoc('software_licenses', cleanUserId, {
+      status: preservedStatus,
+      installedVersion: cleanVer,
+      lastSeenAtIso: nowIso,
+    }).catch(() => {}),
+    new Promise<void>((resolve) => setTimeout(resolve, 1500)),
   ]);
 }
 
@@ -3586,7 +3011,7 @@ export async function refreshAdminLicensingDataFromCloud(): Promise<{
 }> {
   await syncPendingLocalRequestsToCloud();
 
-  const [cloudReqs, cloudLics, cloudRels, cloudMpcs, cloudDevices, cloudWorkspaces] =
+  const [cloudReqs, cloudLics, cloudRels, cloudMpcs] =
     await Promise.all([
       firestoreRestQueryCollection<AccessRequestRecord>(
         'access_requests',
@@ -3604,25 +3029,9 @@ export async function refreshAdminLicensingDataFromCloud(): Promise<{
         'master_pcs',
         (x) => x.pcHardwareId
       ),
-      firestoreRestQueryCollection<{
-        deviceId: string;
-        customAlias?: string;
-        uid?: string;
-        email?: string;
-        displayName?: string;
-        updatedAtIso?: string;
-      }>('device_directory', (x) => x.deviceId),
-      firestoreRestQueryCollection<{
-        uid: string;
-        email?: string;
-        displayName?: string;
-        deviceId?: string;
-        updatedAtIso?: string;
-      }>('user_workspaces', (x) => x.uid),
     ]);
 
-  // First, merge any cloud-persisted deletion tombstones from DELETED_USERS_TOMBSTONE_REGISTRY
-  // so deleted users are never resurrected on any browser, APK, or PC
+  // First, merge any persisted deletion tombstones from DELETED_USERS_TOMBSTONE_REGISTRY
   const cloudTombstoneDoc = cloudRels.find(
     (r) => r.releaseId === CLOUD_TOMBSTONE_REGISTRY_DOC_ID
   );
@@ -3640,23 +3049,15 @@ export async function refreshAdminLicensingDataFromCloud(): Promise<{
     }
   }
 
-  // Actively purge any tombstoned zombie records that were still returned by remote Firestore
+  // Actively purge any tombstoned zombie records
   for (const r of cloudReqs) {
     if (isRequestTombstoned(r)) {
       void firestoreRestDeleteDoc('access_requests', r.requestId);
-      void withFirestoreTimeout(
-        () => deleteDoc(doc(db, 'access_requests', r.requestId)),
-        2500
-      ).catch(() => {});
     }
   }
   for (const l of cloudLics) {
     if (isLicenseTombstoned(l)) {
       void firestoreRestDeleteDoc('software_licenses', l.userId);
-      void withFirestoreTimeout(
-        () => deleteDoc(doc(db, 'software_licenses', l.userId)),
-        2500
-      ).catch(() => {});
     }
   }
 
@@ -3743,101 +3144,6 @@ export async function refreshAdminLicensingDataFromCloud(): Promise<{
           adminAuthSig: ADMIN_AUTH_SIG,
         });
       }
-    }
-  }
-
-  // Also unify any non-admin users discovered in device_directory or user_workspaces
-  // (e.g. users who logged in via Google or used a PC/Android edition that wrote to device_directory/user_workspaces)
-  const adminOwnerEmails = new Set([
-    'akashdhanusheswar@gmail.com',
-    'dhoniakash407@gmail.com',
-    'dhoniakash707@gmail.com',
-  ]);
-
-  const discoveredProfiles: Array<{
-    email: string;
-    displayName: string;
-    deviceId: string;
-    updatedAtIso: string;
-  }> = [];
-
-  for (const dev of cloudDevices) {
-    const email = (dev.email || '').trim();
-    if (email && adminOwnerEmails.has(email.toLowerCase())) continue;
-    discoveredProfiles.push({
-      email,
-      displayName: (dev.displayName || email.split('@')[0] || 'ESWA Geologist').trim(),
-      deviceId: (dev.deviceId || 'ESWA-DEV').trim(),
-      updatedAtIso: dev.updatedAtIso || new Date().toISOString(),
-    });
-  }
-
-  for (const ws of cloudWorkspaces) {
-    const email = (ws.email || '').trim();
-    if (email && adminOwnerEmails.has(email.toLowerCase())) continue;
-    const alreadyInDiscovered = discoveredProfiles.some(
-      (d) =>
-        (email && d.email.toLowerCase() === email.toLowerCase()) ||
-        (ws.deviceId && d.deviceId.toLowerCase() === ws.deviceId.toLowerCase())
-    );
-    if (!alreadyInDiscovered && (email || ws.displayName)) {
-      discoveredProfiles.push({
-        email,
-        displayName: (ws.displayName || email.split('@')[0] || 'ESWA Geologist').trim(),
-        deviceId: (ws.deviceId || `WS-${(ws.uid || 'USER').slice(0, 6).toUpperCase()}`).trim(),
-        updatedAtIso: ws.updatedAtIso || new Date().toISOString(),
-      });
-    }
-  }
-
-  for (const prof of discoveredProfiles) {
-    const emailLower = prof.email.toLowerCase();
-    const devLower = prof.deviceId.toLowerCase();
-    if (
-      isIdDeletedTombstone(emailLower, prof.updatedAtIso) ||
-      isIdDeletedTombstone(devLower, prof.updatedAtIso)
-    ) {
-      continue;
-    }
-    const existingLic = currentLics.find(
-      (l) =>
-        (emailLower && (l.email || '').trim().toLowerCase() === emailLower) ||
-        (devLower && (l.boundPcHardwareId || '').trim().toLowerCase() === devLower)
-    );
-    if (!existingLic) {
-      const slug = sanitizeIdentifier(prof.displayName || emailLower.split('@')[0] || 'user')
-        .toLowerCase()
-        .slice(0, 20);
-      const devSuf = sanitizeIdentifier(prof.deviceId || 'dev01')
-        .toLowerCase()
-        .slice(-8);
-      const autoUserId = sanitizeIdentifier(`usr_${slug}_${devSuf}`);
-      if (isIdDeletedTombstone(autoUserId, prof.updatedAtIso)) continue;
-      const roleMatch = prof.displayName.match(/^(.+?)\s*\((.+)\)$/);
-      const cleanRole = roleMatch ? roleMatch[1].trim() : 'Geotechnical / Tunnel Engineer';
-      const synthLic: SoftwareLicenseRecord = {
-        userId: autoUserId,
-        portalScope: PORTAL_SCOPE,
-        password: cleanRole.slice(0, 80),
-        licenseKey: 'ESWA-CLOUD_SYNC-ACTIVE',
-        fullName: prof.displayName.slice(0, 120),
-        email: prof.email || 'Not provided',
-        phone: 'Cloud Account Sync',
-        organization: cleanRole.slice(0, 120),
-        boundPcHardwareId: prof.deviceId,
-        boundPcName: `Cloud Synced Device (${prof.deviceId}) · ${cleanRole}`.slice(0, 120),
-        status: 'ACTIVE',
-        installedVersion: CURRENT_SOFTWARE_VERSION,
-        lastSeenAtIso: prof.updatedAtIso,
-        createdAtIso: prof.updatedAtIso,
-        adminAuthSig: ADMIN_AUTH_SIG,
-      };
-      currentLics.push(synthLic);
-      void firestoreRestSetDoc(
-        'software_licenses',
-        autoUserId,
-        synthLic as unknown as Record<string, unknown>
-      );
     }
   }
 
@@ -4106,10 +3412,6 @@ export function saveGoogleDriveSyncConfig(
     'GDRIVE_PERMANENT_FILE_IDS_CONFIG',
     cloudCfgRecord as unknown as Record<string, unknown>
   );
-  void withFirestoreTimeout(
-    () => setDoc(doc(db, 'software_releases', 'GDRIVE_PERMANENT_FILE_IDS_CONFIG'), cloudCfgRecord),
-    4000
-  ).catch(() => {});
   return next;
 }
 

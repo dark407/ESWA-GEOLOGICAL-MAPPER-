@@ -84,7 +84,6 @@ import {
   exportCompleteEswaAppPackageToFile,
   exportSingleFieldRoundToFile,
   exportSinglePhotogrammetryRecordToFile,
-  FirebaseGoogleUser,
   importEswaUniversalPackageFromFile,
   loadCombinedFieldStore,
   moveFieldExcavationRound,
@@ -2036,7 +2035,6 @@ interface ProjectMemoryModalProps {
     locationId?: string,
     domain?: 'TUNNEL' | 'BENCH' | 'TRENCH' | 'SLOPE' | 'ROCK_SURFACE'
   ) => void;
-  googleUser?: FirebaseGoogleUser | null;
 }
 
 const ProjectMemoryModalContent: React.FC<ProjectMemoryModalProps> = ({
@@ -2046,7 +2044,6 @@ const ProjectMemoryModalContent: React.FC<ProjectMemoryModalProps> = ({
   onRefreshSavedProjects,
   onRefreshProjectsState,
   onOpenFieldRoundInWorkspace,
-  googleUser,
 }) => {
   const [domainFilter, setDomainFilter] = useState<StorageDomainFilter>('ALL');
   const [fieldStore, setFieldStore] = useState<FieldMappingStoreState>(() =>
@@ -2348,7 +2345,7 @@ const ProjectMemoryModalContent: React.FC<ProjectMemoryModalProps> = ({
 
             <button
               type="button"
-              onClick={() => exportCompleteEswaAppPackageToFile(googleUser)}
+              onClick={() => exportCompleteEswaAppPackageToFile()}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-bold text-[11px] shadow-xs cursor-pointer"
               title="Export all Projects, Mapping Files & Photos into a single .eswa.json file"
             >

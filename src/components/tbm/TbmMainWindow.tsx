@@ -1,7 +1,7 @@
 // ============================================================================
 // ESWA TBM MECHANIZED TUNNELING — MAIN WINDOW
 // Built to match the high-grade NATM welcome window:
-// Top bar with Google Login, Reviews & Device ID (Isolated to TBM), Settings
+// Top bar with Auto-Update Toggle, Feedback, Device ID (Isolated to TBM), Settings
 // Main Window with ONLY TWO OPTIONS:
 // 1. TBM Data Analysis & Engineering Workflow (with Resume button)
 // 2. Data & Storage / Import & Export
@@ -22,7 +22,7 @@ import {
 import { EswaAppBackgroundWatermark, EswaTunnelLogo, playEswaWelcomeChime } from '../EswaBrandIdentity';
 import { useTheme } from '../../context/ThemeContext';
 import { IndustryMode } from '../../types/tunnel';
-import type { GoogleUserAccountInfo, GeologistUserProfile } from '../../engine/userCloudAndPackageEngine';
+import type { GeologistUserProfile } from '../../engine/userCloudAndPackageEngine';
 import {
   loadTbmProjects,
   loadTbmLocations,
@@ -34,20 +34,14 @@ import {
 import { TbmDataStorageModal } from './TbmDataStorageModal';
 import { TbmWorkflowShell, TbmWorkflowStage } from './TbmWorkflowShell';
 import { DeviceIdAndNotificationHeaderWidget } from '../DeviceIdReviewAndNotificationCenter';
-import { GoogleCloudSyncHeaderControl } from '../GoogleCloudSyncHeaderControl';
 
 interface TbmMainWindowProps {
   industryMode: IndustryMode;
   onChangeIndustryMode: (mode: IndustryMode) => void;
-  googleUser?: GoogleUserAccountInfo | null;
-  onUserChanged?: (user: GoogleUserAccountInfo | null) => void;
   activeGeologist?: GeologistUserProfile | null;
   onOpenGlobalSettings: () => void;
   onOpenContinuousTunnelLog?: () => void;
   onOpenCoreLogging?: () => void;
-  isAuthBusy?: boolean;
-  onGoogleSignIn?: () => void;
-  onGoogleSignOut?: () => void;
   isMasterSoftware?: boolean;
   onOpenAdminPortal?: () => void;
   pendingRequestCount?: number;
@@ -58,17 +52,12 @@ interface TbmMainWindowProps {
 export const TbmMainWindow: React.FC<TbmMainWindowProps> = React.memo(({
   industryMode,
   onChangeIndustryMode,
-  googleUser,
-  onUserChanged,
   activeGeologist,
   onOpenGlobalSettings,
   onOpenFeedback,
   onOpenBlastCalculator,
   onOpenContinuousTunnelLog,
   onOpenCoreLogging,
-  isAuthBusy = false,
-  onGoogleSignIn,
-  onGoogleSignOut,
   isMasterSoftware = false,
   onOpenAdminPortal,
   pendingRequestCount = 0,
@@ -163,7 +152,6 @@ export const TbmMainWindow: React.FC<TbmMainWindowProps> = React.memo(({
       <div className="absolute top-3 right-3 sm:top-5 sm:right-6 flex flex-wrap items-center justify-end gap-2 z-20">
         {!isMasterSoftware && (
           <DeviceIdAndNotificationHeaderWidget
-            currentUser={googleUser}
             industryMode={industryMode}
             onlyAutoUpdate
           />
@@ -190,17 +178,11 @@ export const TbmMainWindow: React.FC<TbmMainWindowProps> = React.memo(({
             <span className="font-semibold">Blast Calc</span>
           </button>
         )}
-        <GoogleCloudSyncHeaderControl
-          googleUser={googleUser}
-          onUserChanged={onUserChanged}
-          onOpenSettingsAccount={onOpenGlobalSettings}
-          variant="dark-cyan"
-        />
         <button
           type="button"
           onClick={onOpenGlobalSettings}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900/90 border border-slate-700 hover:border-cyan-500 text-slate-200 shadow-sm transition-all cursor-pointer active:scale-95"
-          title="Open Settings (Google Account, Device ID, Theme Colors, Projects & Profiles)"
+          title="Open Settings (Device ID, Offline Preferences, Theme Colors & Geologist Profiles)"
         >
           <Settings className="w-4 h-4 text-cyan-400 hover:rotate-90 transition-transform duration-300" />
           <span className="font-semibold">Settings</span>

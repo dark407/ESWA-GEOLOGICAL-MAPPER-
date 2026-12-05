@@ -208,6 +208,7 @@ import {
   Zap,
   GitFork,
 } from 'lucide-react';
+import { registerEscapeHandler } from '../engine/stepBackNavigationEngine';
 import { EswaTunnelLogo } from './EswaBrandIdentity';
 import {
   SimpleAddonTab,
@@ -847,28 +848,191 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
     canvasStageSize.recalculate,
   ]);
 
-  // Spacebar hold for instant Canvas Pan & Keyboard Shortcuts (Undo/Redo/Escape/Enter/Backspace)
+  // Spacebar hold for instant Canvas Pan & Keyboard Shortcuts (Undo/Redo/Save/Zoom/Delete/Enter/Backspace)
+  // Ref holding live state so Escape/keyboard handlers always operate cleanly without churning listeners
+  const mappingShortcutRef = useRef<{
+    radialMenuPos: { x: number; y: number } | null;
+    pendingJointConfirmation: PendingJointConfirmation | null;
+    showRockSupportModal: boolean;
+    showUnfoldedRolloutModal: boolean;
+    showSheetSetModal: boolean;
+    showPhotogrammetryModal: boolean;
+    show3DPhotoTunnelModal: boolean;
+    show3DStrikeDipModal: boolean;
+    showMatlabAnalyzerModal: boolean;
+    showJunctionFactorModal: boolean;
+    showSimpleAccuracyModal: boolean;
+    showTracedFeaturesDrawer: boolean;
+    showSetTableDrawer: boolean;
+    showAILearningDrawer: boolean;
+    showLayerMenu: boolean;
+    isDrawingLithologyPolygon: boolean;
+    draftLithologyPoints: Point2D[];
+    draftJointPoints: Point2D[];
+    measurePts: Point2D[];
+    addingControlPointMode: boolean;
+    drawingCustomMaskMode: boolean;
+    splFirstPointUV: { u: number; v: number } | null;
+    canUndoAny: boolean;
+    selectedJointId: string | null;
+    selectedControlPointId: string | null;
+    selectedSymbolId: string | null;
+    selectedLithologyRegionId: string | null;
+    handleUndoAny: () => void;
+    handleRedoAny: () => void;
+    handleDeleteSelectedAny: () => void;
+  } | null>(null);
+
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.code === 'Space' && !isSpacePanning) {
-        e.preventDefault();
-        setIsSpacePanning(true);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) {
-          onRedo();
-        } else {
-          onUndo();
+    const unregisterEsc = registerEscapeHandler(
+      'natm_mapping_workspace_esc',
+      () => {
+        const s = mappingShortcutRef.current;
+        if (!s) return false;
+        if (s.radialMenuPos) {
+          setRadialMenuPos(null);
+          return true;
         }
-      } else if (e.key === 'Escape') {
-        if (isDrawingLithologyPolygon) {
+        if (s.pendingJointConfirmation) {
+          setPendingJointConfirmation(null);
+          return true;
+        }
+        if (s.showRockSupportModal) {
+          setShowRockSupportModal(false);
+          return true;
+        }
+        if (s.showUnfoldedRolloutModal) {
+          setShowUnfoldedRolloutModal(false);
+          return true;
+        }
+        if (s.showSheetSetModal) {
+          setShowSheetSetModal(false);
+          return true;
+        }
+        if (s.showPhotogrammetryModal) {
+          setShowPhotogrammetryModal(false);
+          return true;
+        }
+        if (s.show3DPhotoTunnelModal) {
+          setShow3DPhotoTunnelModal(false);
+          return true;
+        }
+        if (s.show3DStrikeDipModal) {
+          setShow3DStrikeDipModal(false);
+          return true;
+        }
+        if (s.showMatlabAnalyzerModal) {
+          setShowMatlabAnalyzerModal(false);
+          return true;
+        }
+        if (s.showJunctionFactorModal) {
+          setShowJunctionFactorModal(false);
+          return true;
+        }
+        if (s.showSimpleAccuracyModal) {
+          setShowSimpleAccuracyModal(false);
+          return true;
+        }
+        if (s.showTracedFeaturesDrawer) {
+          setShowTracedFeaturesDrawer(false);
+          return true;
+        }
+        if (s.showSetTableDrawer) {
+          setShowSetTableDrawer(false);
+          return true;
+        }
+        if (s.showAILearningDrawer) {
+          setShowAILearningDrawer(false);
+          return true;
+        }
+        if (s.showLayerMenu) {
+          setShowLayerMenu(false);
+          return true;
+        }
+        if (s.isDrawingLithologyPolygon || s.draftLithologyPoints.length > 0) {
           setDraftLithologyPoints([]);
           setIsDrawingLithologyPolygon(false);
           setReopenedLithologyRegionId(null);
-        } else if (draftJointPoints.length > 0) {
+          onUpdateStatusMessage?.('Cancelled draft lithology polygon (Esc).');
+          return true;
+        }
+        if (s.draftJointPoints.length > 0) {
           setDraftJointPoints([]);
+          setIsFreehandDrawingJoint(false);
+          onUpdateStatusMessage?.('Cancelled unfinished trace (Esc).');
+          return true;
+        }
+        if (s.addingControlPointMode || s.drawingCustomMaskMode || s.splFirstPointUV || s.measurePts.length > 0) {
+          setAddingControlPointMode(false);
+          setDrawingCustomMaskMode(false);
+          setSplFirstPointUV(null);
+          setMeasurePts([]);
+          return true;
+        }
+        if (s.canUndoAny) {
+          s.handleUndoAny();
+          onUpdateStatusMessage?.('Undid last action (Esc).');
+          return true;
+        }
+        if (
+          s.selectedJointId ||
+          s.selectedControlPointId ||
+          s.selectedSymbolId ||
+          s.selectedLithologyRegionId
+        ) {
+          setSelectedJointId(null);
+          setSelectedJointVertexIdx(null);
+          setSelectedControlPointId(null);
+          setSelectedSymbolId(null);
+          setSelectedLithologyRegionId(null);
+          return true;
+        }
+        return false;
+      },
+      85
+    );
+    return unregisterEsc;
+  }, [onUpdateStatusMessage]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+
+      const s = mappingShortcutRef.current;
+      const isCtrlOrCmd = e.metaKey || e.ctrlKey;
+      const lower = e.key.toLowerCase();
+
+      if (e.code === 'Space' && !isSpacePanning) {
+        e.preventDefault();
+        setIsSpacePanning(true);
+      } else if (isCtrlOrCmd && lower === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          s?.handleRedoAny();
+        } else {
+          s?.handleUndoAny();
+        }
+      } else if (isCtrlOrCmd && lower === 'y') {
+        e.preventDefault();
+        s?.handleRedoAny();
+      } else if (isCtrlOrCmd && lower === 's') {
+        e.preventDefault();
+        onSaveOfflineDraft?.();
+        onUpdateStatusMessage?.('Saved tunnel mapping draft locally (Ctrl+S).');
+      } else if (e.key === 'Delete') {
+        if (
+          s &&
+          (s.selectedControlPointId ||
+            s.selectedSymbolId ||
+            s.selectedLithologyRegionId ||
+            s.selectedJointId)
+        ) {
+          e.preventDefault();
+          s.handleDeleteSelectedAny();
         }
       } else if (e.key === 'Backspace') {
         if (isDrawingLithologyPolygon && draftLithologyPoints.length > 0) {
@@ -880,6 +1044,27 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
         ) {
           e.preventDefault();
           setDraftJointPoints((prev) => prev.slice(0, -1));
+        }
+      } else if (!isCtrlOrCmd && !e.altKey) {
+        if (e.key === '+' || e.key === '=') {
+          e.preventDefault();
+          setViewport((v) => ({ ...v, zoom: Math.min(6, Number((v.zoom * 1.15).toFixed(2))) }));
+        } else if (e.key === '-') {
+          e.preventDefault();
+          setViewport((v) => ({ ...v, zoom: Math.max(0.35, Number((v.zoom / 1.15).toFixed(2))) }));
+        } else if (e.key === '0') {
+          e.preventDefault();
+          setViewport({ zoom: 1, panX: 0, panY: 0 });
+        } else if (lower === 'v') {
+          setActiveTool('select');
+        } else if (lower === 'g') {
+          setShowCadGrid((prev) => !prev);
+        } else if (e.key === 'F3') {
+          e.preventDefault();
+          setCadOsnapEnabled((prev) => !prev);
+        } else if (e.key === 'F12') {
+          e.preventDefault();
+          setCadDynInputEnabled((prev) => !prev);
         }
       }
     };
@@ -901,8 +1086,8 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
     draftLithologyPoints.length,
     activeTool,
     draftJointPoints.length,
-    onUndo,
-    onRedo,
+    onSaveOfflineDraft,
+    onUpdateStatusMessage,
   ]);
 
   // Lithology, Control Points & Geological Symbols update wrappers with Undo/Redo history tracking (Sections 5, 13, 15)

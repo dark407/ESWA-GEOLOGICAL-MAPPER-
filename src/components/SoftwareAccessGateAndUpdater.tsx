@@ -25,7 +25,6 @@ import {
   subscribeClientSoftwareUpdates,
   verifyAndActivateOnePcLogin,
 } from '../engine/softwareLicensingEngine';
-import { signInWithGoogleAccount } from '../engine/userCloudAndPackageEngine';
 import {
   downloadMasterAndroidApk,
   downloadUserAndroidApk,
@@ -200,12 +199,6 @@ export const SoftwareAccessGate: React.FC<SoftwareAccessGateProps> = ({
         roleTitle: roleTitle.trim(),
         purposeNotes: purposeNotes.trim(),
       });
-      if (result.session?.email) {
-        void signInWithGoogleAccount({
-          email: result.session.email,
-          displayName: result.session.fullName,
-        });
-      }
       onAuthorizedSession(result.session);
     } catch (err: unknown) {
       setRegisterError(
@@ -260,12 +253,6 @@ export const SoftwareAccessGate: React.FC<SoftwareAccessGateProps> = ({
       if (!res.ok || !res.session) {
         setLoginError(res.message);
       } else {
-        if (res.session.email) {
-          void signInWithGoogleAccount({
-            email: res.session.email,
-            displayName: res.session.fullName,
-          });
-        }
         onAuthorizedSession(res.session);
       }
     } catch (err: unknown) {
@@ -579,14 +566,14 @@ export const SoftwareAccessGate: React.FC<SoftwareAccessGateProps> = ({
 
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-300">
-                  Google Email or User ID (or Master Admin Email)
+                  Email or User ID
                 </span>
                 <input
                   type="text"
                   required
                   value={userId}
                   onChange={(e) => setUserId(e.target.value)}
-                  placeholder="Enter your Google Email (e.g. name@gmail.com) or User ID"
+                  placeholder="Enter your Email or User ID"
                   className="w-full px-3.5 py-2.5 rounded-lg border text-sm font-mono focus:outline-none"
                   style={{
                     backgroundColor: '#0F172A',

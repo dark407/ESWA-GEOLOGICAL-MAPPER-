@@ -1,24 +1,7 @@
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDocs,
-  onSnapshot,
-  orderBy,
-  query,
-  setDoc,
-  updateDoc,
-} from 'firebase/firestore';
-import {
-  auth,
-  db,
-  getAccessToken,
   getApiBase,
   getSavedGmailAppPassword,
-  isCloudFirestoreAvailable,
-  markFirestoreCloudPermissionDenied,
   saveGmailAppPassword,
-  sendGmailMessage,
 } from '../firebase';
 
 export interface UserFeedbackItem {
@@ -34,7 +17,6 @@ export interface UserFeedbackItem {
 }
 
 const LOCAL_FEEDBACK_QUEUE_KEY = 'eswa_offline_feedback_queue_v1';
-const FEEDBACK_COLLECTION = 'eswa_user_feedback';
 
 export function getOfflineFeedbackQueue(): UserFeedbackItem[] {
   if (typeof window === 'undefined') return [];
@@ -83,15 +65,7 @@ export async function submitUserFeedback(data: {
   queue.unshift(feedbackItem);
   saveOfflineFeedbackQueue(queue);
 
-  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
-    try {
-      const docRef = doc(db, FEEDBACK_COLLECTION, feedbackItem.id);
-      await setDoc(docRef, feedbackItem);
-    } catch (err) {
-      markFirestoreCloudPermissionDenied(err);
-    }
-  }
-  return { success: true, message: 'Thank you! Your feedback has been saved.' };
+  return { success: true, message: 'Thank you! Your feedback has been saved locally.' };
 }
 
 /**
@@ -109,43 +83,10 @@ export function subscribeToAllFeedback(callback: (items: UserFeedbackItem[]) => 
     window.addEventListener('storage', onLocalUpdate);
   }
 
-  let unsubFirestore = () => {};
-  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
-    try {
-      const colRef = collection(db, FEEDBACK_COLLECTION);
-      const q = query(colRef, orderBy('createdAt', 'desc'));
-      unsubFirestore = onSnapshot(
-        q,
-        (snapshot) => {
-          const items: UserFeedbackItem[] = [];
-          snapshot.forEach((d) => {
-            items.push(d.data() as UserFeedbackItem);
-          });
-          if (items.length > 0) {
-            callback(items);
-          } else {
-            emitLocal();
-          }
-        },
-        (err) => {
-          markFirestoreCloudPermissionDenied(err);
-          emitLocal();
-        }
-      );
-    } catch (err) {
-      markFirestoreCloudPermissionDenied(err);
-    }
-  }
-
   return () => {
     if (typeof window !== 'undefined') {
       window.removeEventListener('eswa-feedback-queue-updated', onLocalUpdate);
       window.removeEventListener('storage', onLocalUpdate);
-    }
-    try {
-      unsubFirestore();
-    } catch {
-      // Ignore
     }
   };
 }
@@ -161,14 +102,6 @@ export async function updateFeedbackStatus(
     item.id === feedbackId ? { ...item, status } : item
   );
   saveOfflineFeedbackQueue(queue);
-  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
-    try {
-      const docRef = doc(db, FEEDBACK_COLLECTION, feedbackId);
-      await updateDoc(docRef, { status });
-    } catch (err) {
-      markFirestoreCloudPermissionDenied(err);
-    }
-  }
 }
 
 /**
@@ -177,14 +110,6 @@ export async function updateFeedbackStatus(
 export async function deleteFeedbackItem(feedbackId: string): Promise<void> {
   const queue = getOfflineFeedbackQueue().filter((item) => item.id !== feedbackId);
   saveOfflineFeedbackQueue(queue);
-  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
-    try {
-      const docRef = doc(db, FEEDBACK_COLLECTION, feedbackId);
-      await deleteDoc(docRef);
-    } catch (err) {
-      markFirestoreCloudPermissionDenied(err);
-    }
-  }
 }
 
 /**
@@ -221,7 +146,6 @@ export function verifyMasterFixedCredentials(
 
 const LEGACY_OTP_VERIFIED_KEY = 'eswa_master_verified_session_v1';
 const MASTER_VERIFIED_TOKEN_KEY = 'eswa_master_fixed_pass_verified_v4';
-const MASTER_CHALLENGE_COLLECTION = 'eswa_master_auth_challenges';
 
 function getTodayDateKey(): string {
   try {
@@ -397,31 +321,10 @@ export async function requestMasterEmailCode(
   let deliveryMethod = '';
 
   const savedSmtpPass = (options?.smtpAppPassword || getSavedGmailAppPassword()).trim();
-  const cachedToken = await getAccessToken().catch(() => null);
   const apiBase = getApiBase();
 
-  // 2. If user clicked "Connect Gmail & Send Code" (or has token/SMTP configured), use sendGmailMessage
+  // 2. Call backend proxy endpoint to store challenge locally if available
   try {
-    const gmailRes = await sendGmailMessage({
-      to: cleanEmail,
-      subject,
-      textBody,
-      htmlBody,
-      fromEmail: cleanEmail,
-      smtpAppPassword: savedSmtpPass || undefined,
-      skipInteractivePopup: !options?.useGoogleOAuthPopup,
-    });
-    if (gmailRes.ok) {
-      emailSent = true;
-      deliveryMethod = gmailRes.method || 'GMAIL_DIRECT';
-    }
-  } catch {
-    // Continue to backend & FormSubmit channels
-  }
-
-  // 3. Call backend proxy endpoint to store challenge & dispatch email from server
-  try {
-    const freshToken = await getAccessToken().catch(() => cachedToken);
     const srvResp = await fetch(`${apiBase}/api/auth/send-master-code`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -429,7 +332,6 @@ export async function requestMasterEmailCode(
         email: cleanEmail,
         code,
         smtpAppPassword: savedSmtpPass || undefined,
-        accessToken: freshToken || undefined,
       }),
     });
     if (srvResp.ok) {
@@ -439,9 +341,7 @@ export async function requestMasterEmailCode(
       };
       if (srvData.emailDelivered) {
         emailSent = true;
-        if (!deliveryMethod) {
-          deliveryMethod = srvData.method || 'SERVER_SMTP_RELAY';
-        }
+        deliveryMethod = srvData.method || 'SERVER_SMTP_RELAY';
       }
     }
   } catch (backendErr) {
@@ -509,23 +409,13 @@ export async function requestMasterEmailCode(
     }
   }
 
-  // 6. Attempt Firestore persistence only if Gmail Cloud Sync is active and verified
-  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
-    try {
-      const docRef = doc(db, MASTER_CHALLENGE_COLLECTION, 'active_challenge');
-      await setDoc(docRef, challenge);
-    } catch (err) {
-      markFirestoreCloudPermissionDenied(err);
-    }
-  }
-
   return {
     success: true,
     emailSent,
     method: deliveryMethod || 'INSTANT_MASTER_CHALLENGE',
     message: emailSent
       ? `6-Digit verification code (${code}) sent to ${cleanEmail} via ${deliveryMethod}. You can also use the instant backup code below.`
-      : `6-Digit Master Verification Code generated for ${cleanEmail}. If email delivery is delayed or filtered, use the instant backup code below or connect Gmail.`,
+      : `6-Digit Master Verification Code generated locally for ${cleanEmail}.`,
     demoCode: code,
   };
 }
@@ -580,27 +470,7 @@ export async function verifyMasterEmailCode(
       }
     }
   } catch {
-    // Continue to Firestore check
-  }
-
-  // 3. Check Firestore collection only if Gmail Cloud Sync is active and verified
-  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
-    try {
-      const snapshot = await getDocs(collection(db, MASTER_CHALLENGE_COLLECTION));
-      let matched = false;
-      snapshot.forEach((d) => {
-        const data = d.data();
-        if (data.code === clean) {
-          matched = true;
-        }
-      });
-      if (matched) {
-        saveMasterLocallyVerified(cleanEmail);
-        return true;
-      }
-    } catch (err) {
-      markFirestoreCloudPermissionDenied(err);
-    }
+    // Offline fallback
   }
 
   return false;

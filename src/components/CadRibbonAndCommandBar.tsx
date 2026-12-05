@@ -395,7 +395,7 @@ export const CadRibbonAndCommandBar: React.FC<CadRibbonAndCommandBarProps> = mem
               data-role="button"
               data-action="undo"
               className="p-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-25 rounded cursor-pointer"
-              title="Undo (Ctrl+Z)"
+              title="Undo (Esc / Ctrl+Z)"
             >
               <Undo2 className="w-3.5 h-3.5" />
             </button>
@@ -408,7 +408,7 @@ export const CadRibbonAndCommandBar: React.FC<CadRibbonAndCommandBarProps> = mem
               data-role="button"
               data-action="redo"
               className="p-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-25 rounded cursor-pointer"
-              title="Redo (Ctrl+Y)"
+              title="Redo (Ctrl+Y / Ctrl+Shift+Z)"
             >
               <Redo2 className="w-3.5 h-3.5" />
             </button>

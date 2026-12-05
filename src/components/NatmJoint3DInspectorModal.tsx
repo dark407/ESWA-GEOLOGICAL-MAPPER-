@@ -82,14 +82,8 @@ import {
   clampDip,
   Vec3D,
   getTunnelRelativeDirectionLabel,
-  getCrownStrikePair,
   calculateJointFractureIntensityAndArea,
-  constructPlaneFromFaceTraceHinge,
-  constructPlaneFromTraceHinge,
-  constructTraceAnchoredPlaneFromOrientation,
   buildTunnelCrossSectionProfileMetric,
-  FaceTraceHingePlaneResult,
-  TraceHingePlaneResult,
   JointFractureIntensityAndAreaResult,
   pointToTunnel3DMetric,
   constructCurvedCrownPlaneAndTrace,
@@ -97,7 +91,6 @@ import {
   TracePivotEndpoint,
   DipHalfCircleSense,
   isStrikeMeasuredOnPanel,
-  computeEndpointPivotedTracePoints,
   isDipDirectionInwardForPanel,
   PlaneEquation,
   computeRoofArchArcLengthTable,
@@ -470,11 +463,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
   externalDipDirection,
   externalDipAmount,
   externalCrownDipSign,
-  externalTracePivotEndpoint,
-  externalOrientationEditAxis,
   onLiveOrientationChange,
-  onTracePivotEndpointChange,
-  onOrientationEditAxisChange,
   onSelectInspectTarget,
   onReflectProjectedCuts,
   isEmptyPlaceholder = false,
@@ -622,38 +611,14 @@ const NatmJoint3DInspectorModalContent: React.FC<
     currentJoint.panel || 'face',
     tunnelGeometry
   );
-  const isCrownOrSurface = isStrikeMeasuredPanel;
-  const isFaceTrace = !tunnelGeometry.isVerticalShaft && currentJoint.panel === 'face';
-  const isWallTrace =
-    currentJoint.panel === 'left_wall' ||
-    currentJoint.panel === 'right_wall' ||
-    (Boolean(tunnelGeometry.isVerticalShaft) &&
-      (currentJoint.panel === 'crown' || currentJoint.panel === 'shaft_sn'));
-  const isCrownTrace = isStrikeMeasuredPanel;
 
-  const [isHingeRotationActive, setIsHingeRotationActive] = useState<boolean>(
-    inspectTargetType !== 'dip_surface'
+  const [hingeDipDeg, setHingeDipDeg] = useState<number>(resolvedInitialDip || 60);
+  // Dip Sense passively derived from Dip Direction relative to the active panel
+  const initialSenseForTarget: DipHalfCircleSense = isDipDirectionInwardForPanel(
+    resolvedInitialDipDir,
+    activePortionPanel,
+    tunnelGeometry
   );
-  const [isStrikeLineHingeLocked, setIsStrikeLineHingeLocked] = useState<boolean>(false);
-  const [hingeDipDeg, setHingeDipDeg] = useState<number>(resolvedInitialDip || 90);
-  // Dip Half-Circle Sense ('inwards' = Dip Inward against face/rock, 'outwards' = Dip Outward toward face/cavity)
-  const initialSenseForTarget: DipHalfCircleSense =
-    inspectTargetType === 'dip_surface'
-      ? currentDipSurface?.dipSense ??
-        (currentDipSurface?.crownDipSign === '-90'
-          ? 'outwards'
-          : isDipDirectionInwardForPanel(
-              resolvedInitialDipDir,
-              currentDipSurface?.panel || 'face',
-              tunnelGeometry
-            ))
-      : currentJoint.crownDipSign === '-90'
-      ? 'outwards'
-      : isDipDirectionInwardForPanel(
-          resolvedInitialDipDir,
-          currentJoint.panel || 'face',
-          tunnelGeometry
-        );
 
   const [hingeDipSide, setHingeDipSide] = useState<'heading' | 'collar'>(
     initialSenseForTarget === 'outwards' ? 'collar' : 'heading'
@@ -661,202 +626,31 @@ const NatmJoint3DInspectorModalContent: React.FC<
   const [dipHalfCircleSense, setDipHalfCircleSense] =
     useState<DipHalfCircleSense>(initialSenseForTarget);
 
-  // Endpoint-based Dip / Strike Pivot State & Two-Step Edit Axis Tracking
-  const [tracePivotEndpoint, setTracePivotEndpoint] = useState<TracePivotEndpoint | null>(
-    externalTracePivotEndpoint ?? null
-  );
-  const [orientationEditAxis, setOrientationEditAxis] = useState<
-    'dip_amount' | 'dip_direction' | null
-  >(externalOrientationEditAxis ?? null);
-  const [isEndpointPromptActive, setIsEndpointPromptActive] = useState<boolean>(false);
   const [isDipAmountEdited, setIsDipAmountEdited] = useState<boolean>(false);
   const [isStrikeDirEdited, setIsStrikeDirEdited] = useState<boolean>(false);
-  const [initialDipDirectionForPivot, setInitialDipDirectionForPivot] = useState<number>(
-    resolvedInitialDipDir
-  );
-  const [pivotBaseTracePoints, setPivotBaseTracePoints] = useState<FieldPoint2D[]>(
-    currentJoint.points || []
-  );
-  const lastSelfSavedPointsSigRef = useRef<string>('');
 
-  const selectTracePivotEndpoint = (ep: TracePivotEndpoint | null) => {
-    setTracePivotEndpoint(ep);
-    setIsEndpointPromptActive(false);
-    onTracePivotEndpointChange?.(ep);
-    if (ep) {
-      if (!isStrikeMeasuredPanel) {
-        setOrientationEditAxis('dip_amount');
-        setIsDipAmountEdited(true);
-        onOrientationEditAxisChange?.('dip_amount');
-      } else {
-        setOrientationEditAxis('dip_direction');
-        setIsStrikeDirEdited(true);
-        onOrientationEditAxisChange?.('dip_direction');
-      }
-    }
-  };
-
-  const selectOrientationEditAxis = (axis: 'dip_amount' | 'dip_direction' | null) => {
-    setOrientationEditAxis(axis);
-    if (axis === 'dip_direction') {
-      setIsEndpointPromptActive(false);
-    }
-    onOrientationEditAxisChange?.(axis);
-  };
-
-  const handleDipHalfCircleSenseChange = (nextSense: DipHalfCircleSense) => {
-    const nextSide: 'heading' | 'collar' = nextSense === 'inwards' ? 'heading' : 'collar';
-    const curGeomSense = isDipDirectionInwardForPanel(
-      dipDirection ?? 135,
-      currentJoint.panel || 'face',
-      tunnelGeometry
-    );
-    const shouldFlip180 = nextSense !== curGeomSense || nextSense !== dipHalfCircleSense;
-    setDipHalfCircleSense(nextSense);
-    setHingeDipSide(nextSide);
-    if (inspectTargetType !== 'dip_surface') {
-      setIsDipAmountEdited(true);
-      setIsHingeRotationActive(true);
-      if (!isStrikeMeasuredPanel) {
-        selectOrientationEditAxis('dip_amount');
-        if (!tracePivotEndpoint) setIsEndpointPromptActive(true);
-      }
-    } else {
-      setIsDipAmountEdited(true);
-    }
-    if (shouldFlip180) {
-      setDipDirection((prev) => (((prev ?? 135) + 180) % 360 + 360) % 360);
-    }
-  };
-
-  const handleRequestDipAmountChange = (nextDip: number, explicitSense?: DipHalfCircleSense) => {
+  const handleRequestDipAmountChange = (nextDip: number) => {
     const clamped = Math.max(0, Math.min(90, Math.round(nextDip)));
-    if (explicitSense) {
-      const nextSide: 'heading' | 'collar' = explicitSense === 'inwards' ? 'heading' : 'collar';
-      setDipHalfCircleSense(explicitSense);
-      setHingeDipSide(nextSide);
-    }
-    if (inspectTargetType === 'dip_surface') {
-      setIsHingeRotationActive(false);
-      setIsDipAmountEdited(true);
-      setDipAmount(clamped);
-      setHingeDipDeg(clamped);
-      return;
-    }
     setIsDipAmountEdited(true);
-    setIsHingeRotationActive(true);
-    selectOrientationEditAxis('dip_amount');
-    if (!isStrikeMeasuredPanel && tracePivotEndpoint === null) {
-      setIsEndpointPromptActive(true);
-    }
     setDipAmount(clamped);
     setHingeDipDeg(clamped);
-  };
-
-  // Continuous 0°..180° Half-Circle Protractor angle:
-  // 0°..90° = Dip Inwards (0° Horizontal Inwards -> 90° Vertical)
-  // 90°..180° = Dip Outwards (90° Vertical -> 180° Horizontal Outwards, i.e., dipAmount = 180 - angle)
-  const halfCircleProtractorAngle = useMemo(() => {
-    const d = Math.max(0, Math.min(90, dipAmount ?? 60));
-    return dipHalfCircleSense === 'inwards' ? d : 180 - d;
-  }, [dipAmount, dipHalfCircleSense]);
-
-  const handleHalfCircleProtractorChange = (angle0to180: number) => {
-    const clamped180 = Math.max(0, Math.min(180, Math.round(angle0to180)));
-    const nextSense: DipHalfCircleSense = clamped180 <= 90 ? 'inwards' : 'outwards';
-    const nextDip = clamped180 <= 90 ? clamped180 : 180 - clamped180;
-    const isFlipping = nextSense !== dipHalfCircleSense;
-    if (isFlipping) {
-      setDipDirection((prev) => (((prev ?? 135) + 180) % 360 + 360) % 360);
-    }
-    handleRequestDipAmountChange(nextDip, nextSense);
   };
 
   const handleRequestDipDirectionOrStrikeChange = (nextDipDir: number) => {
     const normDir = ((Math.round(nextDipDir) % 360) + 360) % 360;
     const syncedSense = isDipDirectionInwardForPanel(
       normDir,
-      currentJoint.panel || 'face',
+      activePortionPanel,
       tunnelGeometry
     );
     setHingeDipSide(syncedSense === 'inwards' ? 'heading' : 'collar');
-
-    if (inspectTargetType === 'dip_surface') {
-      setDipHalfCircleSense(syncedSense);
-      setIsHingeRotationActive(false);
-      setIsStrikeDirEdited(true);
-      setDipDirection(normDir);
-      return;
-    }
-
-    selectOrientationEditAxis('dip_direction');
+    setDipHalfCircleSense(syncedSense);
     setIsStrikeDirEdited(true);
-    setIsHingeRotationActive(true);
-    if (isStrikeMeasuredPanel) {
-      setDipHalfCircleSense(syncedSense);
-      setIsStrikeLineHingeLocked(false);
-      if (tracePivotEndpoint === null) {
-        setIsEndpointPromptActive(true);
-      }
-    }
     setDipDirection(normDir);
   };
 
-  // Active 2D trace points pivoted around Starting Point (P1) or Ending Point (P2) from immutable base points
-  const activeTracePoints = useMemo(() => {
-    const basePts =
-      pivotBaseTracePoints && pivotBaseTracePoints.length >= 2
-        ? pivotBaseTracePoints
-        : currentJoint.points;
-    return computeEndpointPivotedTracePoints({
-      points: basePts,
-      panel: currentJoint.panel || 'face',
-      geom: tunnelGeometry,
-      pivotEndpoint: tracePivotEndpoint,
-      targetDipAmountDeg: dipAmount ?? 60,
-      targetDipDirectionDeg: dipDirection ?? 135,
-      initialDipDirectionDeg: initialDipDirectionForPivot,
-      isDipAmountEdited,
-      isStrikeDirEdited,
-      dipHalfCircleSense,
-    });
-  }, [
-    pivotBaseTracePoints,
-    currentJoint.points,
-    currentJoint.panel,
-    tunnelGeometry,
-    tracePivotEndpoint,
-    dipAmount,
-    dipDirection,
-    initialDipDirectionForPivot,
-    isDipAmountEdited,
-    isStrikeDirEdited,
-    dipHalfCircleSense,
-  ]);
-
-  const handleTraceHingeAngleOrSideChange = (
-    nextHingeDeg: number,
-    nextSide: 'heading' | 'collar' = hingeDipSide
-  ) => {
-    const clampedHinge = Math.max(0, Math.min(90, Math.round(nextHingeDeg)));
-    const isFlippingSide = nextSide !== hingeDipSide;
-    const nextSense: DipHalfCircleSense = nextSide === 'heading' ? 'inwards' : 'outwards';
-    setHingeDipDeg(clampedHinge);
-    setHingeDipSide(nextSide);
-    setDipHalfCircleSense(nextSense);
-    if (activeTracePoints && activeTracePoints.length >= 2) {
-      const targetPrefDir = isFlippingSide
-        ? ((dipDirection + 180) % 360 + 360) % 360
-        : dipDirection;
-      if (isFlippingSide) {
-        setDipDirection(targetPrefDir);
-      } else {
-        handleRequestDipAmountChange(clampedHinge, nextSense);
-      }
-    } else {
-      setDipAmount(clampedHinge);
-    }
-  };
+  // Keep 2D traced polyline/surface points stationary when tilting Dip Amount or rotating Dip Direction
+  const activeTracePoints = currentJoint.points;
 
   const [measurementSource, setMeasurementSource] = useState<'MANUAL_COMPASS' | 'GEOMETRIC_FIT' | 'PHOTOGRAMMETRY_MULTIVIEW'>(
     currentJoint.inspection3D?.measurementSource || (currentJoint.editedByCompass ? 'MANUAL_COMPASS' : 'GEOMETRIC_FIT')
@@ -900,37 +694,17 @@ const NatmJoint3DInspectorModalContent: React.FC<
         : 65;
     const resolvedDir = currentJoint.dipDirection ?? 135;
     setDipDirection(resolvedDir);
-    setInitialDipDirectionForPivot(resolvedDir);
     setDipAmount(resolvedDip);
     setHingeDipDeg(resolvedDip);
-    const initSense: DipHalfCircleSense =
-      inspectTargetType === 'dip_surface'
-        ? currentDipSurface?.dipSense ??
-          (currentDipSurface?.crownDipSign === '-90'
-            ? 'outwards'
-            : isDipDirectionInwardForPanel(
-                resolvedDir,
-                currentDipSurface?.panel || 'face',
-                tunnelGeometry
-              ))
-        : currentJoint.crownDipSign === '-90'
-        ? 'outwards'
-        : isDipDirectionInwardForPanel(
-            resolvedDir,
-            currentJoint.panel || 'face',
-            tunnelGeometry
-          );
+    const initSense: DipHalfCircleSense = isDipDirectionInwardForPanel(
+      resolvedDir,
+      activePortionPanel,
+      tunnelGeometry
+    );
     setHingeDipSide(initSense === 'outwards' ? 'collar' : 'heading');
     setDipHalfCircleSense(initSense);
-    setIsHingeRotationActive(inspectTargetType !== 'dip_surface');
-    setIsStrikeLineHingeLocked(false);
-    setTracePivotEndpoint(externalTracePivotEndpoint ?? null);
-    setOrientationEditAxis(externalOrientationEditAxis ?? null);
-    setIsEndpointPromptActive(false);
     setIsDipAmountEdited(false);
     setIsStrikeDirEdited(false);
-    setPivotBaseTracePoints(currentJoint.points || []);
-    lastSelfSavedPointsSigRef.current = '';
     setJointSetId(currentJoint.setId || 'unassigned');
     setMeasurementSource(
       currentJoint.inspection3D?.measurementSource || (currentJoint.editedByCompass ? 'MANUAL_COMPASS' : 'GEOMETRIC_FIT')
@@ -952,48 +726,6 @@ const NatmJoint3DInspectorModalContent: React.FC<
     setPersistenceConfidence(currentJoint.inspection3D?.persistenceConfidence || 'MEDIUM');
     setLinkedTraceIds(currentJoint.inspection3D?.linkedTraceIds || []);
   }, [currentJointId, currentDipSurfaceId, inspectTargetType, isSurfaceMapping]);
-
-  // Keep pivot base points synced when a trace's raw points change externally (not from our own ALIGN_TRACE echo)
-  useEffect(() => {
-    const pts = currentJoint.points || [];
-    const sig = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(';');
-    if (sig && sig !== lastSelfSavedPointsSigRef.current && !tracePivotEndpoint) {
-      setPivotBaseTracePoints(pts);
-    }
-  }, [currentJoint.points, tracePivotEndpoint]);
-
-  // Sync external endpoint pivot & orientation edit axis from Workspace Compass Dock
-  useEffect(() => {
-    if (externalTracePivotEndpoint !== undefined && externalTracePivotEndpoint !== tracePivotEndpoint) {
-      setTracePivotEndpoint(externalTracePivotEndpoint);
-      if (externalTracePivotEndpoint) {
-        setIsEndpointPromptActive(false);
-        if (!isStrikeMeasuredPanel) setIsDipAmountEdited(true);
-        else setIsStrikeDirEdited(true);
-      }
-    }
-  }, [externalTracePivotEndpoint]);
-
-  useEffect(() => {
-    if (externalOrientationEditAxis !== undefined && externalOrientationEditAxis !== orientationEditAxis) {
-      setOrientationEditAxis(externalOrientationEditAxis);
-      if (externalOrientationEditAxis === 'dip_amount') {
-        setIsDipAmountEdited(true);
-        if (!isStrikeMeasuredPanel && tracePivotEndpoint === null && inspectTargetType === 'joint') {
-          setIsEndpointPromptActive(true);
-        } else {
-          setIsEndpointPromptActive(false);
-        }
-      } else if (externalOrientationEditAxis === 'dip_direction') {
-        setIsStrikeDirEdited(true);
-        if (isStrikeMeasuredPanel && tracePivotEndpoint === null && inspectTargetType === 'joint') {
-          setIsEndpointPromptActive(true);
-        } else {
-          setIsEndpointPromptActive(false);
-        }
-      }
-    }
-  }, [externalOrientationEditAxis]);
 
   // Check if current joint has unsaved edits
   const hasUnsavedChanges = useMemo(() => {
@@ -1097,18 +829,17 @@ const NatmJoint3DInspectorModalContent: React.FC<
       typeof externalDipAmount === 'number' && !isNaN(externalDipAmount)
         ? Math.max(0, Math.min(90, Math.round(externalDipAmount)))
         : undefined;
-    const extSign =
-      externalCrownDipSign === '+90' || externalCrownDipSign === '-90'
+    const derivedExtSign: '+90' | '-90' | undefined =
+      normExtDir !== undefined
+        ? isDipDirectionInwardForPanel(normExtDir, activePortionPanel, tunnelGeometry) === 'outwards'
+          ? '-90'
+          : '+90'
+        : externalCrownDipSign === '+90' || externalCrownDipSign === '-90'
         ? externalCrownDipSign
         : undefined;
 
-    const key = `${normExtDir ?? ''}|${clampedExtAmt ?? ''}|${extSign ?? ''}`;
+    const key = `${normExtDir ?? ''}|${clampedExtAmt ?? ''}|${derivedExtSign ?? ''}`;
     if (key === lastExternalOrientationRef.current) return;
-    const prevVals = prevExternalValuesRef.current;
-    const dirChangedExternally =
-      normExtDir !== undefined && prevVals.dir !== undefined && normExtDir !== prevVals.dir;
-    const amtChangedExternally =
-      clampedExtAmt !== undefined && prevVals.amt !== undefined && clampedExtAmt !== prevVals.amt;
     prevExternalValuesRef.current = { dir: normExtDir, amt: clampedExtAmt };
 
     lastExternalOrientationRef.current = key;
@@ -1121,36 +852,22 @@ const NatmJoint3DInspectorModalContent: React.FC<
       setDipAmount((prev) => (prev === clampedExtAmt ? prev : clampedExtAmt));
       setHingeDipDeg((prev) => (prev === clampedExtAmt ? prev : clampedExtAmt));
     }
-    if (extSign !== undefined) {
-      const nextSense: DipHalfCircleSense = extSign === '-90' ? 'outwards' : 'inwards';
+    if (derivedExtSign !== undefined) {
+      const nextSense: DipHalfCircleSense = derivedExtSign === '-90' ? 'outwards' : 'inwards';
       setDipHalfCircleSense((prev) => (prev === nextSense ? prev : nextSense));
-      const nextSide: 'heading' | 'collar' = extSign === '-90' ? 'collar' : 'heading';
+      const nextSide: 'heading' | 'collar' = derivedExtSign === '-90' ? 'collar' : 'heading';
       setHingeDipSide((prev) => (prev === nextSide ? prev : nextSide));
     }
-    if (amtChangedExternally && !dirChangedExternally && inspectTargetType === 'joint') {
-      setIsDipAmountEdited(true);
-      setOrientationEditAxis('dip_amount');
-      if (!isStrikeMeasuredPanel && tracePivotEndpoint === null) {
-        setIsEndpointPromptActive(true);
-      }
-    } else if (dirChangedExternally && !amtChangedExternally && inspectTargetType === 'joint') {
-      setIsStrikeDirEdited(true);
-      setOrientationEditAxis('dip_direction');
-      if (isStrikeMeasuredPanel && tracePivotEndpoint === null) {
-        setIsEndpointPromptActive(true);
-      } else {
-        setIsEndpointPromptActive(false);
-      }
-    }
-  }, [embeddedSplitMode, isEmptyPlaceholder, externalDipDirection, externalDipAmount, externalCrownDipSign]);
+  }, [embeddedSplitMode, isEmptyPlaceholder, externalDipDirection, externalDipAmount, externalCrownDipSign, activePortionPanel, tunnelGeometry]);
 
   useEffect(() => {
     if (!embeddedSplitMode || isEmptyPlaceholder) return;
     const { dir: rawExtDir, amt: rawExtAmt, sign: extSign, cb } = externalOrientationRef.current;
     if (!cb) return;
-    const currentSign: '+90' | '-90' = hingeDipSide === 'collar' ? '-90' : '+90';
     const normDir = ((Math.round(dipDirection) % 360) + 360) % 360;
     const normAmt = Math.max(0, Math.min(90, Math.round(dipAmount)));
+    const passiveSense = isDipDirectionInwardForPanel(normDir, activePortionPanel, tunnelGeometry);
+    const currentSign: '+90' | '-90' = passiveSense === 'outwards' ? '-90' : '+90';
     const internalKey = `${normDir}|${normAmt}|${currentSign}`;
 
     if (pendingExternalEchoSkipRef.current === internalKey) {
@@ -1170,7 +887,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
       lastExternalOrientationRef.current = internalKey;
       cb(normDir, normAmt, currentSign);
     }
-  }, [embeddedSplitMode, isEmptyPlaceholder, dipDirection, dipAmount, hingeDipSide]);
+  }, [embeddedSplitMode, isEmptyPlaceholder, dipDirection, dipAmount, activePortionPanel, tunnelGeometry]);
 
   const [tracedPlaneDepthMode, setTracedPlaneDepthMode] = useState<'MATCH_TRACE' | 'ONE_SIDED' | 'HALF_TRACE'>('MATCH_TRACE');
   const defaultCalculatedExt = useMemo(() => {
@@ -1279,70 +996,14 @@ const NatmJoint3DInspectorModalContent: React.FC<
     );
   }, [currentJoint.panel, activeTracePoints, dipDirection, dipAmount, tunnelGeometry]);
 
-  // 3a-ii. Trace Hinge-Axis Plane Calculation (Pinned to Active Endpoint-Pivoted Trace Line on all Tunnel, Shaft & Surface panels)
-  const hingePlaneResult = useMemo<TraceHingePlaneResult | null>(() => {
-    if (!isHingeRotationActive || activeTracePoints.length < 2) return null;
-    if (isStrikeLineHingeLocked && !isStrikeDirEdited) {
-      return constructPlaneFromTraceHinge(
-        activeTracePoints,
-        currentJoint.panel || 'face',
-        dipAmount ?? hingeDipDeg,
-        hingeDipSide,
-        tunnelGeometry,
-        true,
-        dipDirection
-      );
-    }
-    return constructTraceAnchoredPlaneFromOrientation(
-      activeTracePoints,
-      currentJoint.panel || 'face',
-      dipDirection ?? 135,
-      dipAmount ?? 60,
-      tunnelGeometry,
-      hingeDipSide,
-      isDipAmountEdited
-    );
-  }, [
-    isHingeRotationActive,
-    activeTracePoints,
-    currentJoint.panel,
-    dipDirection,
-    dipAmount,
-    hingeDipDeg,
-    hingeDipSide,
-    tunnelGeometry,
-    isStrikeLineHingeLocked,
-    isStrikeDirEdited,
-    isDipAmountEdited,
-  ]);
-
-  // 1. Strike Convention & Angles (keeps Strike invariant only when rotating around an explicitly locked Strike Line Hinge)
+  // 1. Strike Convention & Angles (Dip Amount tilts strictly through Dip Direction)
   const strikeInfo = useMemo(() => {
     const base = calculateStrikeFromDipDirection(dipDirection ?? 135, dipAmount ?? 60);
-    if (isStrikeLineHingeLocked && !isStrikeDirEdited && hingePlaneResult) {
-      const fixedStrike = hingePlaneResult.strikeRhrDeg;
-      const fixedAlt = (fixedStrike + 180) % 360;
-      const p1 = Math.min(fixedStrike, fixedAlt);
-      const p2 = Math.max(fixedStrike, fixedAlt);
-      const pairLabel = `${String(p1).padStart(3, '0')}° ↔ ${String(p2).padStart(3, '0')}°`;
-      return {
-        ...base,
-        strikeRhrDeg: fixedStrike,
-        strikeAltDeg: fixedAlt,
-        strikePair: {
-          strike1: p1,
-          strike2: p2,
-          label: pairLabel,
-        },
-        strikePairLabel: pairLabel,
-        isOrientationComplete: true,
-      };
-    }
     return {
       ...base,
       isOrientationComplete: true,
     };
-  }, [dipDirection, dipAmount, isStrikeLineHingeLocked, isStrikeDirEdited, hingePlaneResult]);
+  }, [dipDirection, dipAmount]);
 
   // 1b. True Dip vs. Surface Apparent Dips Matrix (Analytical Geological Calculation)
   const apparentMatrix = useMemo<TunnelSurfacesApparentDipMatrix>(() => {
@@ -1353,7 +1014,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
     );
   }, [dipDirection, dipAmount, tunnelGeometry?.driveAzimuthDeg]);
 
-  // 2. Anchor Point Derived from active (endpoint-pivoted) 2D polyline vertices or user-selected plot anchor
+  // 2. Anchor Point Derived from mapped 2D polyline / dip surface polygon centroid
   const anchorPoint = useMemo(() => {
     const pull = plotPlaneAdvanceM;
     if (plotPlaneAnchorType === 'FACE_CENTER') {
@@ -1371,24 +1032,33 @@ const NatmJoint3DInspectorModalContent: React.FC<
     if (plotPlaneAnchorType === 'INVERT') {
       return { x: pull, y: (tunnelGeometry.widthM || 8.5) / 2, z: 0.1 };
     }
-    const derived = deriveAnchorPointFromPoints(activeTracePoints, currentJoint.panel, tunnelGeometry);
-    if (currentJoint.panel === 'face' && !tunnelGeometry.isVerticalShaft) {
+    const sourcePts =
+      inspectTargetType === 'dip_surface' && currentDipSurface?.outlinePolygon?.length
+        ? currentDipSurface.outlinePolygon
+        : activeTracePoints;
+    const derived = deriveAnchorPointFromPoints(sourcePts, activePortionPanel, tunnelGeometry);
+    if (activePortionPanel === 'face' && !tunnelGeometry.isVerticalShaft) {
       return { ...derived, x: pull };
     }
     return derived;
-  }, [plotPlaneAnchorType, plotPlaneAdvanceM, activeTracePoints, currentJoint.panel, tunnelGeometry]);
+  }, [
+    plotPlaneAnchorType,
+    plotPlaneAdvanceM,
+    inspectTargetType,
+    currentDipSurface,
+    activeTracePoints,
+    activePortionPanel,
+    tunnelGeometry,
+  ]);
 
-  // Exact 2D Traced Joint Length in Meters
+  // Exact 2D Traced Joint / Dip Surface Length in Meters
   const currentTraceLengthM = useMemo(() => {
     const rawLen =
-      hingePlaneResult?.traceLengthM ||
-      calculatePolylineLengthM(activeTracePoints, currentJoint.panel || 'face', tunnelGeometry) ||
-      1.2;
+      calculatePolylineLengthM(activeTracePoints, activePortionPanel, tunnelGeometry) || 1.2;
     return Number(Math.max(0.2, rawLen).toFixed(2));
-  }, [hingePlaneResult, activeTracePoints, currentJoint.panel, tunnelGeometry]);
+  }, [activeTracePoints, activePortionPanel, tunnelGeometry]);
 
   // 3b. ISRM & Rock Mechanics Fracture Intensity & Occupied Area Calculation
-  // Note: Endpoint rotation is an isometry preserving trace length, so depend on currentJoint.points to avoid per-frame recalculation
   const fractureIntensityResult = useMemo<JointFractureIntensityAndAreaResult>(() => {
     return calculateJointFractureIntensityAndArea(
       currentJoint.points,
@@ -1398,45 +1068,8 @@ const NatmJoint3DInspectorModalContent: React.FC<
     );
   }, [currentJoint.points, currentJoint.panel, allRoundJoints, tunnelGeometry]);
 
-  // Step 1 Dip Tilt on Dip-Measured Panels (Face, Left Wall, Right Wall, Shaft Quadrant Walls):
-  // When user is adjusting Dip Amount (orientationEditAxis === 'dip_amount'), tilt the 3D plane purely
-  // by exact Dip Amount (0° horizontal <-> 90° vertical) at constant Dip Direction around P1/P2/Midpoint,
-  // avoiding sideways direction drift. Step 2 (orientationEditAxis === 'dip_direction') hinges on the tilted trace!
-  const isStep1DipTiltActive =
-    inspectTargetType === 'joint' &&
-    !isStrikeMeasuredPanel &&
-    orientationEditAxis === 'dip_amount';
-
-  const pivotAnchor3D = useMemo<Vec3D>(() => {
-    if (
-      inspectTargetType === 'joint' &&
-      tracePivotEndpoint &&
-      activeTracePoints &&
-      activeTracePoints.length >= 2
-    ) {
-      const targetPt =
-        tracePivotEndpoint === 'start'
-          ? activeTracePoints[0]
-          : activeTracePoints[activeTracePoints.length - 1];
-      return pointToTunnel3DMetric(targetPt, currentJoint.panel || 'face', tunnelGeometry);
-    }
-    return anchorPoint;
-  }, [inspectTargetType, tracePivotEndpoint, activeTracePoints, currentJoint.panel, tunnelGeometry, anchorPoint]);
-
-  // 3. Mathematical Plane Equation
+  // 3. Mathematical Plane Equation (Unified for Joint Traces & Dip Surfaces: Dip Amount tilts purely through Dip Direction)
   const plane = useMemo(() => {
-    if (isStep1DipTiltActive) {
-      return constructJointPlane(
-        dipDirection ?? 135,
-        dipAmount ?? 60,
-        pivotAnchor3D,
-        tunnelGeometry?.driveAzimuthDeg ?? 0,
-        Boolean(tunnelGeometry?.isVerticalShaft)
-      );
-    }
-    if (hingePlaneResult) {
-      return hingePlaneResult;
-    }
     return constructJointPlane(
       dipDirection ?? 135,
       dipAmount ?? 60,
@@ -1445,11 +1078,8 @@ const NatmJoint3DInspectorModalContent: React.FC<
       Boolean(tunnelGeometry?.isVerticalShaft)
     );
   }, [
-    isStep1DipTiltActive,
-    hingePlaneResult,
     dipDirection,
     dipAmount,
-    pivotAnchor3D,
     anchorPoint,
     tunnelGeometry?.driveAzimuthDeg,
     tunnelGeometry?.isVerticalShaft,
@@ -1678,12 +1308,9 @@ const NatmJoint3DInspectorModalContent: React.FC<
   };
 
   // Keep latest control state in refs for zero-lag event handlers
-  const inspectTargetTypeRef = useRef(inspectTargetType);
-  const isStrikeLineHingeLockedRef = useRef(isStrikeLineHingeLocked);
   useEffect(() => {
-    inspectTargetTypeRef.current = inspectTargetType;
-    isStrikeLineHingeLockedRef.current = isStrikeLineHingeLocked;
-  }, [inspectTargetType, isStrikeLineHingeLocked]);
+    // reserved for future viewport interaction refs
+  }, [inspectTargetType]);
 
   // -------------------------------------------------------------------------
   // 1. INITIALIZE PERSISTENT THREE.JS WEBGL CONTEXT & ON-DEMAND RENDER ENGINE ONCE
@@ -1852,14 +1479,9 @@ const NatmJoint3DInspectorModalContent: React.FC<
         target.y += dy * panSpeed;
         requestRender();
       } else if (mouseButton === 0 && (is3DGizmoDragModeRef.current || e.altKey)) {
-        if (inspectTargetTypeRef.current === 'dip_surface') {
-          setIsHingeRotationActive(false);
-        }
         setIsStrikeDirEdited(true);
         setIsDipAmountEdited(true);
-        if (!isStrikeLineHingeLockedRef.current) {
-          setDipDirection((prev) => Math.round(((prev + dx * 0.65) % 360 + 360) % 360));
-        }
+        setDipDirection((prev) => Math.round(((prev + dx * 0.65) % 360 + 360) % 360));
         setDipAmount((prev) => {
           const next = Math.max(0, Math.min(90, Math.round(prev + dy * 0.45)));
           setHingeDipDeg(next);
@@ -1917,12 +1539,9 @@ const NatmJoint3DInspectorModalContent: React.FC<
         prevTouch = { x: t.clientX, y: t.clientY };
 
         if (is3DGizmoDragModeRef.current) {
-          if (inspectTargetTypeRef.current === 'dip_surface') {
-            setIsHingeRotationActive(false);
-          }
-          if (!isStrikeLineHingeLockedRef.current) {
-            setDipDirection((prev) => Math.round(((prev + dx * 0.65) % 360 + 360) % 360));
-          }
+          setIsStrikeDirEdited(true);
+          setIsDipAmountEdited(true);
+          setDipDirection((prev) => Math.round(((prev + dx * 0.65) % 360 + 360) % 360));
           setDipAmount((prev) => {
             const next = Math.max(0, Math.min(90, Math.round(prev + dy * 0.45)));
             setHingeDipDeg(next);
@@ -2689,20 +2308,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
     const toThreeZ = (xTunnel: number) => (isVertShaft3D ? xTunnel : pullL3D - xTunnel);
     const toThreeVecZ = (vxTunnel: number) => (isVertShaft3D ? vxTunnel : -vxTunnel);
 
-    let effectiveAnchor =
-      planeDisplayMode === 'TRACED_LENGTH' && hingePlaneResult
-        ? hingePlaneResult.traceMidPoint
-        : anchorPoint;
-    if (isStep1DipTiltActive && planeDisplayMode === 'TRACED_LENGTH' && hingePlaneResult) {
-      // Keep the patch centered over the trace while lying strictly on the P1/P2-pivoted plane
-      const mid = hingePlaneResult.traceMidPoint;
-      const distOffPlane = plane.a * mid.x + plane.b * mid.y + plane.c * mid.z + plane.d;
-      effectiveAnchor = {
-        x: mid.x - distOffPlane * plane.a,
-        y: mid.y - distOffPlane * plane.b,
-        z: mid.z - distOffPlane * plane.c,
-      };
-    }
+    const effectiveAnchor = anchorPoint;
     const ax = effectiveAnchor.y;
     const ay = effectiveAnchor.z;
     const az = toThreeZ(effectiveAnchor.x);
@@ -2721,7 +2327,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
     const tracedHalfLen = Math.max(0.15, currentTraceLengthM / 2);
     const isCrownNonPenetratingHinge =
-      !tunnelGeometry.isVerticalShaft && (currentJoint.panel === 'crown' || isStrikeLineHingeLocked);
+      !tunnelGeometry.isVerticalShaft && currentJoint.panel === 'crown';
     const roofProfile = buildTunnelCrossSectionProfileMetric(tunnelGeometry);
     const getCrownArchRoofY = (xPos: number): number => {
       return roofProfile.getRoofZAtY(xPos);
@@ -2969,7 +2575,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
           // Helper: interpolate along the 3D curved crown trace when inspecting a Crown joint
           const sampleCrownCurve3D = (uFrac: number): [number, number, number] | null => {
-            if (!crownCurvedData || isStrikeLineHingeLocked || crownCurvedData.editedCurve3D.length < 2) {
+            if (!crownCurvedData || crownCurvedData.editedCurve3D.length < 2) {
               return null;
             }
             const pts = crownCurvedData.editedCurve3D;
@@ -3105,7 +2711,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
           }
 
           // Exact 3D Polyline of the Crown Curved Intersection Trace (or 2D Mapped Trace Points)
-          if (crownCurvedData && !isStrikeLineHingeLocked && crownCurvedData.editedCurve3D.length >= 2) {
+          if (crownCurvedData && crownCurvedData.editedCurve3D.length >= 2) {
             // 1. Live Edited Curved Crown Trace where the 3D plane cuts right through the crown arch
             const editedPts = crownCurvedData.editedCurve3D.map(
               (m) => new THREE.Vector3(m.y, m.z, toThreeZ(m.x))
@@ -3134,27 +2740,6 @@ const NatmJoint3DInspectorModalContent: React.FC<
             const polyGeo = new THREE.BufferGeometry().setFromPoints(polyPts);
             const polyMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, linewidth: 4 });
             group.add(new THREE.Line(polyGeo, polyMat));
-
-            // If trace was pivoted around Starting (P1) or Ending (P2) point, also show original trace for reference
-            if (
-              tracePivotEndpoint &&
-              (isDipAmountEdited || isStrikeDirEdited) &&
-              currentJoint.points &&
-              currentJoint.points.length >= 2
-            ) {
-              const origPts = currentJoint.points.map((pt) => {
-                const m = pointToTunnel3DMetric(pt, currentJoint.panel || 'face', tunnelGeometry);
-                return new THREE.Vector3(m.y, m.z, toThreeZ(m.x));
-              });
-              const origGeo = new THREE.BufferGeometry().setFromPoints(origPts);
-              const origMat = new THREE.LineBasicMaterial({
-                color: 0x94a3b8,
-                linewidth: 2,
-                transparent: true,
-                opacity: 0.5,
-              });
-              group.add(new THREE.Line(origGeo, origMat));
-            }
           }
         }
       } else if (planeDisplayMode === 'EXTENDED') {
@@ -3454,70 +3039,6 @@ const NatmJoint3DInspectorModalContent: React.FC<
       group.add(haloMesh);
     }
 
-    // 5a. Dedicated Glowing Golden Hinge Axis along Mapped Joint Trace (Face, Walls & Crown)
-    if (hingePlaneResult) {
-      const p1 = hingePlaneResult.traceStartPoint;
-      const p2 = hingePlaneResult.traceEndPoint;
-      // Coordinates in Three.js: X = Y_geom (width), Y = Z_geom (elevation), Z = toThreeZ(X_geom)
-      const v1 = new THREE.Vector3(p1.y, p1.z, toThreeZ(p1.x));
-      const v2 = new THREE.Vector3(p2.y, p2.z, toThreeZ(p2.x));
-      const hVec = new THREE.Vector3().subVectors(v2, v1);
-      const hLen = hVec.length();
-
-      if (hLen > 0.02) {
-        // Glowing gold cylinder along the mapped trace line
-        const hingeCylGeo = new THREE.CylinderGeometry(0.045, 0.045, hLen, 16);
-        const hingeCylMat = new THREE.MeshStandardMaterial({
-          color: 0xfbbf24,
-          emissive: 0xd97706,
-          emissiveIntensity: 0.85,
-          metalness: 0.7,
-          roughness: 0.2,
-        });
-        const hingeCyl = new THREE.Mesh(hingeCylGeo, hingeCylMat);
-        hingeCyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), hVec.clone().normalize());
-        hingeCyl.position.copy(v1.clone().add(v2).multiplyScalar(0.5));
-        group.add(hingeCyl);
-
-        // Terminal Spheres: Highlight selected Starting Point (P1) or Ending Point (P2)
-        const isStartSelected = tracePivotEndpoint === 'start';
-        const isEndSelected = tracePivotEndpoint === 'end';
-
-        const sp1Geo = new THREE.SphereGeometry(isStartSelected ? 0.16 : 0.1, 20, 20);
-        const sp1Mat = new THREE.MeshStandardMaterial({
-          color: isStartSelected ? 0x10b981 : 0xfde047,
-          emissive: isStartSelected ? 0x059669 : 0xf59e0b,
-          emissiveIntensity: 0.95,
-        });
-        const sp1 = new THREE.Mesh(sp1Geo, sp1Mat);
-        sp1.position.copy(v1);
-        group.add(sp1);
-
-        const sp2Geo = new THREE.SphereGeometry(isEndSelected ? 0.16 : 0.1, 20, 20);
-        const sp2Mat = new THREE.MeshStandardMaterial({
-          color: isEndSelected ? 0x06b6d4 : 0xfde047,
-          emissive: isEndSelected ? 0x0284c7 : 0xf59e0b,
-          emissiveIntensity: 0.95,
-        });
-        const sp2 = new THREE.Mesh(sp2Geo, sp2Mat);
-        sp2.position.copy(v2);
-        group.add(sp2);
-
-        if (tracePivotEndpoint) {
-          const pivotVec = isStartSelected ? v1 : v2;
-          const pivotBadge = createBillboardLabel(
-            isStartSelected ? 'P1 START (BASE)' : 'P2 END (BASE)',
-            '#0f172a',
-            isStartSelected ? '#6ee7b7' : '#67e8f9',
-            1.45,
-            0.28
-          );
-          pivotBadge.position.set(pivotVec.x, pivotVec.y + 0.28, pivotVec.z);
-          group.add(pivotBadge);
-        }
-      }
-    }
-
     // 5a. 3D Geological Disk Gizmo & Normal/Dip Vectors around Anchor
     if (inspectTargetType === 'dip_surface' || is3DGizmoDragMode) {
       const gizmoRadius = Math.max(0.75, Math.min(2.2, currentTraceLengthM * 0.55));
@@ -3738,23 +3259,18 @@ const NatmJoint3DInspectorModalContent: React.FC<
     currentJoint,
     currentJoint.panel,
     activeTracePoints,
-    tracePivotEndpoint,
     isDipAmountEdited,
     isStrikeDirEdited,
     dipHalfCircleSense,
-    hingePlaneResult,
     crownCurvedData,
     hingeDipDeg,
     dipDirection,
     dipAmount,
     currentTraceLengthM,
-    isStrikeLineHingeLocked,
     showLegendOverlay,
     inspectTargetType,
     currentDipSurface,
     is3DGizmoDragMode,
-    isStep1DipTiltActive,
-    orientationEditAxis,
   ]);
 
   // -------------------------------------------------------------------------
@@ -3793,14 +3309,21 @@ const NatmJoint3DInspectorModalContent: React.FC<
       linkedTraceIds,
     };
 
+    const passiveSense = isDipDirectionInwardForPanel(
+      strikeInfo.dipDirectionDeg,
+      activePortionPanel,
+      tunnelGeometry
+    );
+    const passiveCrownSign: '+90' | '-90' = passiveSense === 'outwards' ? '-90' : '+90';
+
     if (inspectTargetType === 'dip_surface' && currentDipSurface && onSaveDipSurface) {
       const updatedSurface: FieldDipPlaneSurface = {
         ...currentDipSurface,
         dipDirection: strikeInfo.dipDirectionDeg,
         dipAmount: strikeInfo.dipDeg,
         strike: strikeInfo.strikeRhrDeg,
-        crownDipSign: hingeDipSide === 'collar' ? '-90' : '+90',
-        dipSense: dipHalfCircleSense,
+        crownDipSign: passiveCrownSign,
+        dipSense: passiveSense,
         setId: jointSetId,
         enabledCutPanels: { ...enabledCutPanels },
         orientationMeasured: true,
@@ -3821,24 +3344,14 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
     const nextPoints =
       applyMode === 'ALIGN_TRACE'
-        ? tracePivotEndpoint && (isDipAmountEdited || isStrikeDirEdited)
-          ? currentJoint.panel === 'crown' && !tunnelGeometry.isVerticalShaft && crownCurvedData
-            ? crownCurvedData.editedCanvasPoints
-            : activeTracePoints
-          : recomputeAlignedCanvasTracePoints(
-              activeTracePoints,
-              currentJoint.panel,
-              strikeInfo.dipDirectionDeg,
-              strikeInfo.dipDeg,
-              tunnelGeometry
-            )
+        ? recomputeAlignedCanvasTracePoints(
+            activeTracePoints,
+            currentJoint.panel,
+            strikeInfo.dipDirectionDeg,
+            strikeInfo.dipDeg,
+            tunnelGeometry
+          )
         : currentJoint.points;
-
-    if (applyMode === 'ALIGN_TRACE' && nextPoints && nextPoints.length >= 2) {
-      lastSelfSavedPointsSigRef.current = nextPoints
-        .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
-        .join(';');
-    }
 
     const updated: FieldJointTrace = {
       ...currentJoint,
@@ -3846,7 +3359,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
       dipDirection: strikeInfo.dipDirectionDeg,
       dipAmount: strikeInfo.dipDeg,
       strike: strikeInfo.strikeRhrDeg,
-      crownDipSign: hingeDipSide === 'collar' ? '-90' : '+90',
+      crownDipSign: passiveCrownSign,
       editedByCompass: true,
       orientationMeasured: true,
       setId: jointSetId,
@@ -3869,6 +3382,11 @@ const NatmJoint3DInspectorModalContent: React.FC<
       inspectTargetType === 'dip_surface' && currentDipSurface
         ? currentDipSurface.id
         : currentJoint.id;
+    const passiveSense = isDipDirectionInwardForPanel(
+      strikeInfo.dipDirectionDeg,
+      activePortionPanel,
+      tunnelGeometry
+    );
     onReflectProjectedCuts?.({
       sourceId,
       sourceType: inspectTargetType,
@@ -3876,7 +3394,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
       dipDirection: strikeInfo.dipDirectionDeg,
       dipAmount: strikeInfo.dipDeg,
       strike: strikeInfo.strikeRhrDeg,
-      crownDipSign: hingeDipSide === 'collar' ? '-90' : '+90',
+      crownDipSign: passiveSense === 'outwards' ? '-90' : '+90',
       setId: jointSetId,
       planeDisplayMode,
       enabledCutPanels: { ...enabledCutPanels },
@@ -3886,17 +3404,15 @@ const NatmJoint3DInspectorModalContent: React.FC<
     });
   };
 
-  // Automatic Zero-Lag Debounced Reflection to 3D Canvas & Orientation Metadata (2D line stays stationary unless pivot chosen)
+  // Automatic Zero-Lag Debounced Reflection to Canvas & Orientation Metadata (keeps drawn 2D trace stationary)
   useEffect(() => {
     if (isEmptyPlaceholder) return;
     if (!isDipAmountEdited && !isStrikeDirEdited && !hasUnsavedChanges) return;
     const timer = window.setTimeout(() => {
-      const mode: 'TEXT_ONLY' | 'ALIGN_TRACE' =
-        tracePivotEndpoint && (isDipAmountEdited || isStrikeDirEdited) ? 'ALIGN_TRACE' : 'TEXT_ONLY';
-      handleSaveInspection(mode);
+      handleSaveInspection('TEXT_ONLY');
     }, 160);
     return () => window.clearTimeout(timer);
-  }, [isEmptyPlaceholder, dipDirection, dipAmount, dipHalfCircleSense, hingeDipSide, jointSetId, tracePivotEndpoint, isDipAmountEdited, isStrikeDirEdited]);
+  }, [isEmptyPlaceholder, dipDirection, dipAmount, dipHalfCircleSense, hingeDipSide, jointSetId, isDipAmountEdited, isStrikeDirEdited]);
 
   // Export Inspection CSV
   const handleExportCsv = () => {
@@ -4469,85 +3985,6 @@ const NatmJoint3DInspectorModalContent: React.FC<
             )}
           </div>
         </div>
-
-        {/* TWO-STEP ENDPOINT PIVOT & HINGE WORKFLOW STRIP (Joint Traces across Tunnel, Shaft & Surface) */}
-        {inspectTargetType === 'joint' && !isEmptyPlaceholder && (
-          <div
-            className={`shrink-0 flex items-center justify-between gap-2 px-2.5 py-1 border-t overflow-x-auto no-scrollbar ${
-              isEndpointPromptActive
-                ? 'bg-amber-950/60 border-amber-500/70'
-                : 'bg-slate-900/95 border-slate-800'
-            }`}
-          >
-            <div className="flex items-center gap-1.5 text-[10.5px] font-mono whitespace-nowrap shrink-0">
-              <span
-                className={`font-bold ${
-                  isEndpointPromptActive ? 'text-amber-300' : 'text-slate-300'
-                }`}
-              >
-                {isEndpointPromptActive
-                  ? isStrikeMeasuredPanel
-                    ? 'Select Base Point for Strike:'
-                    : 'Select Base Point to Dip:'
-                  : isStrikeMeasuredPanel
-                  ? '1. Strike Base:'
-                  : '1. Dip Base:'}
-              </span>
-              <button
-                type="button"
-                onClick={() => selectTracePivotEndpoint('start')}
-                className={`px-2 py-0.5 rounded font-mono font-bold border cursor-pointer transition-colors ${
-                  tracePivotEndpoint === 'start'
-                    ? 'bg-emerald-500 text-slate-950 border-emerald-300 font-black'
-                    : isEndpointPromptActive
-                    ? 'bg-amber-500/20 text-amber-200 border-amber-400 hover:bg-amber-500/30'
-                    : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
-                }`}
-                title="Anchor Starting Point (P1) and pivot from it"
-              >
-                P1 Start
-              </button>
-              <button
-                type="button"
-                onClick={() => selectTracePivotEndpoint('end')}
-                className={`px-2 py-0.5 rounded font-mono font-bold border cursor-pointer transition-colors ${
-                  tracePivotEndpoint === 'end'
-                    ? 'bg-cyan-500 text-slate-950 border-cyan-300 font-black'
-                    : isEndpointPromptActive
-                    ? 'bg-amber-500/20 text-amber-200 border-amber-400 hover:bg-amber-500/30'
-                    : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
-                }`}
-                title="Anchor Ending Point (P2) and pivot from it"
-              >
-                P2 End
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5 text-[10.5px] font-mono whitespace-nowrap shrink-0">
-              <span className="text-slate-600">·</span>
-              <button
-                type="button"
-                onClick={() =>
-                  selectOrientationEditAxis(isStrikeMeasuredPanel ? 'dip_amount' : 'dip_direction')
-                }
-                className={`px-2 py-0.5 rounded font-mono font-bold border cursor-pointer transition-colors ${
-                  (isStrikeMeasuredPanel
-                    ? orientationEditAxis === 'dip_amount'
-                    : orientationEditAxis === 'dip_direction')
-                    ? 'bg-sky-500 text-slate-950 border-sky-300 font-black'
-                    : 'bg-slate-950 text-sky-300 border-sky-500/40 hover:bg-sky-500/20'
-                }`}
-                title={
-                  isStrikeMeasuredPanel
-                    ? 'Lock Strike trace and tilt Dip Amount hinge-based'
-                    : 'Complete Dip tilt and rotate Dip Direction hinge-based around the trace'
-                }
-              >
-                {isStrikeMeasuredPanel ? '2. Hinge Dip Amt' : '2. Hinge Dip Dir'}
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* BOTTOM SINGLE-LINE CONTROL DOCK: Plane Mode | Portion Toggles | OK */}
         <div className="shrink-0 flex items-center justify-between gap-2 px-2 py-1.5 bg-slate-900 border-t border-slate-800 overflow-x-auto no-scrollbar">
@@ -5189,22 +4626,8 @@ const NatmJoint3DInspectorModalContent: React.FC<
                           ((Math.atan2(dy, dx) * 180) / Math.PI + 90 + 360) % 360;
                         const nextDir = Math.round((driveAz + relClickDeg) % 360);
                         const nextDip = Math.max(0, Math.min(90, Math.round((dist / R) * 90)));
-                        if (inspectTargetType === 'dip_surface') {
-                          setIsHingeRotationActive(false);
-                          setDipDirection(nextDir);
-                          setDipAmount(nextDip);
-                          setHingeDipDeg(nextDip);
-                        } else if (isCrownOrSurface) {
-                          setDipAmount(nextDip);
-                          setHingeDipDeg(Math.max(1, nextDip));
-                          if (Math.abs(nextDir - (dipDirection ?? 135)) >= 3) {
-                            handleRequestDipDirectionOrStrikeChange(nextDir);
-                          }
-                        } else {
-                          // On Face & Walls: Plane stays anchored to the drawn joint trace hinge while updating Dip Direction
-                          setDipDirection(nextDir);
-                          handleRequestDipAmountChange(nextDip);
-                        }
+                        handleRequestDipDirectionOrStrikeChange(nextDir);
+                        handleRequestDipAmountChange(nextDip);
                       };
 
                       return (
@@ -5288,11 +4711,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
                   <div className="sm:col-span-7 space-y-2.5">
                     <div className="space-y-1">
                       <NumericStepperInput
-                        label={
-                          isCrownOrSurface
-                            ? 'Strike / Dip Direction (0°–359° · Rotates Plane)'
-                            : 'Dip Direction (0°–359°)'
-                        }
+                        label="Dip Direction (0°–359°)"
                         value={dipDirection ?? 135}
                         min={0}
                         max={359}
@@ -5355,11 +4774,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
                     <div className="space-y-1.5 pt-1 border-t border-slate-700/70">
                       <NumericStepperInput
-                        label={
-                          isCrownOrSurface
-                            ? 'Dip Amount Around Strike Trace (0°–90°)'
-                            : 'Dip Amount (0°–90° · Inwards / Outwards Half-Circle)'
-                        }
+                        label="Dip Amount (0°–90° · Through Active Dip Direction)"
                         value={dipAmount ?? 60}
                         min={0}
                         max={90}
@@ -5370,241 +4785,24 @@ const NatmJoint3DInspectorModalContent: React.FC<
                           handleRequestDipAmountChange(val);
                         }}
                       />
-
-                      {/* DIP INWARD (Against Face) vs DIP OUTWARD (Toward Face) BUTTONS */}
-                      <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-                        <button
-                          type="button"
-                          onClick={() => handleDipHalfCircleSenseChange('inwards')}
-                          className={`py-1.5 px-2 rounded-lg text-[10px] font-mono font-bold cursor-pointer border transition-colors flex flex-col items-center justify-center leading-tight ${
-                            dipHalfCircleSense === 'inwards'
-                              ? 'bg-emerald-500 text-slate-950 border-emerald-300 font-black shadow-sm'
-                              : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
-                          }`}
-                          title="Dip Inward (Against Face): tilts 3D plane into rock mass away from opening"
-                        >
-                          <span>↙ Dip Inward ({dipAmount ?? 60}°)</span>
-                          <span className="text-[8.5px] opacity-80">Against Face (Into Rock)</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDipHalfCircleSenseChange('outwards')}
-                          className={`py-1.5 px-2 rounded-lg text-[10px] font-mono font-bold cursor-pointer border transition-colors flex flex-col items-center justify-center leading-tight ${
-                            dipHalfCircleSense === 'outwards'
-                              ? 'bg-amber-500 text-slate-950 border-amber-300 font-black shadow-sm'
-                              : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
-                          }`}
-                          title="Dip Outward (Toward Face): tilts 3D plane toward excavation face / opening"
-                        >
-                          <span>↘ Dip Outward ({dipAmount ?? 60}°)</span>
-                          <span className="text-[8.5px] opacity-80">Toward Face (Into Opening)</span>
-                        </button>
+                      <input
+                        type="range"
+                        min={0}
+                        max={90}
+                        value={dipAmount ?? 60}
+                        onChange={(e) => handleRequestDipAmountChange(Number(e.target.value))}
+                        className="w-full accent-amber-500 cursor-pointer h-2 bg-slate-900 rounded-lg"
+                        title={`Tilt Dip Amount (0°–90°) purely along active Dip Direction ${String(dipDirection ?? 135).padStart(3, '0')}°`}
+                      />
+                      <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 px-0.5">
+                        <span>0° Horizontal</span>
+                        <span className="text-amber-300 font-bold">
+                          Tilting via Dip Dir {String(dipDirection ?? 135).padStart(3, '0')}°
+                        </span>
+                        <span>90° Vertical</span>
                       </div>
-
-                      {/* INTERACTIVE 180° HALF-CIRCLE DIP AMOUNT PROTRACTOR (INWARDS 0°..90°..0° OUTWARDS) */}
-                      <div className="p-2 rounded-xl bg-slate-950/90 border border-slate-700/80 space-y-1.5">
-                        <div className="flex items-center justify-between text-[9.5px] font-mono">
-                          <span className="text-emerald-400 font-bold">◀ 0° Inwards</span>
-                          <span className="text-amber-300 font-black">
-                            180° Half-Circle: {dipAmount ?? 60}° {dipHalfCircleSense === 'inwards' ? 'INWARDS' : 'OUTWARDS'}
-                          </span>
-                          <span className="text-amber-400 font-bold">0° Outwards ▶</span>
-                        </div>
-                        {(() => {
-                          const hCx = 110;
-                          const hCy = 16;
-                          const hR = 76;
-                          // Map halfCircleProtractorAngle (0..180) to semi-circle below horizontal baseline:
-                          // 0° Inwards = Left (180°), 90° Vertical = Bottom (90°), 180° (0° Outwards) = Right (0°)
-                          const thetaRad = ((180 - halfCircleProtractorAngle) * Math.PI) / 180;
-                          const tipX = hCx + hR * Math.cos(thetaRad);
-                          const tipY = hCy + hR * Math.sin(thetaRad);
-
-                          const updateFromHalfCirclePointer = (e: React.PointerEvent<SVGSVGElement>) => {
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 220;
-                            const py = Math.max(hCy, ((e.clientY - rect.top) / Math.max(1, rect.height)) * 106);
-                            const dx = px - hCx;
-                            const dy = Math.max(0, py - hCy);
-                            // Angle from left horizontal (180°) through bottom (90°) to right horizontal (0°)
-                            const rawDeg = (Math.atan2(dy, dx) * 180) / Math.PI; // 0..180
-                            const angle0to180 = Math.round(180 - Math.max(0, Math.min(180, rawDeg)));
-                            handleHalfCircleProtractorChange(angle0to180);
-                          };
-
-                          return (
-                            <svg
-                              viewBox="0 0 220 106"
-                              className="w-full h-24 cursor-pointer touch-none select-none"
-                              onPointerDown={(e) => {
-                                e.currentTarget.setPointerCapture(e.pointerId);
-                                updateFromHalfCirclePointer(e);
-                              }}
-                              onPointerMove={(e) => {
-                                if (e.buttons > 0) {
-                                  updateFromHalfCirclePointer(e);
-                                }
-                              }}
-                            >
-                              {/* Inwards Quadrant Fill (Left Half: 0° Inwards to 90° Vertical) */}
-                              <path
-                                d={`M ${hCx} ${hCy} L ${hCx - hR} ${hCy} A ${hR} ${hR} 0 0 0 ${hCx} ${hCy + hR} Z`}
-                                fill={dipHalfCircleSense === 'inwards' ? 'rgba(16, 185, 129, 0.18)' : 'rgba(15, 23, 42, 0.7)'}
-                                stroke="#1e293b"
-                                strokeWidth="1"
-                              />
-                              {/* Outwards Quadrant Fill (Right Half: 90° Vertical to 0° Outwards) */}
-                              <path
-                                d={`M ${hCx} ${hCy} L ${hCx} ${hCy + hR} A ${hR} ${hR} 0 0 0 ${hCx + hR} ${hCy} Z`}
-                                fill={dipHalfCircleSense === 'outwards' ? 'rgba(245, 158, 11, 0.18)' : 'rgba(15, 23, 42, 0.7)'}
-                                stroke="#1e293b"
-                                strokeWidth="1"
-                              />
-                              {/* Outer Half-Circle Protractor Arc */}
-                              <path
-                                d={`M ${hCx - hR} ${hCy} A ${hR} ${hR} 0 0 0 ${hCx + hR} ${hCy}`}
-                                fill="none"
-                                stroke="#38bdf8"
-                                strokeWidth="1.75"
-                              />
-                              {/* Horizontal Top Baseline (0° Inwards <-> Pivot <-> 0° Outwards) */}
-                              <line
-                                x1={hCx - hR - 8}
-                                y1={hCy}
-                                x2={hCx + hR + 8}
-                                y2={hCy}
-                                stroke="#475569"
-                                strokeWidth="1.5"
-                              />
-                              {/* 90° Vertical Plumb Line */}
-                              <line
-                                x1={hCx}
-                                y1={hCy}
-                                x2={hCx}
-                                y2={hCy + hR}
-                                stroke="#64748b"
-                                strokeWidth="1.2"
-                                strokeDasharray="3,2"
-                              />
-                              {/* Protractor Degree Ticks every 30° */}
-                              {[0, 30, 60, 90, 120, 150, 180].map((ang180) => {
-                                const rRad = ((180 - ang180) * Math.PI) / 180;
-                                const x1 = hCx + (hR - 5) * Math.cos(rRad);
-                                const y1 = hCy + (hR - 5) * Math.sin(rRad);
-                                const x2 = hCx + hR * Math.cos(rRad);
-                                const y2 = hCy + hR * Math.sin(rRad);
-                                const lx = hCx + (hR + 11) * Math.cos(rRad);
-                                const ly = hCy + (hR + 10) * Math.sin(rRad);
-                                const dispDeg = ang180 <= 90 ? ang180 : 180 - ang180;
-                                return (
-                                  <g key={ang180}>
-                                    <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#94a3b8" strokeWidth="1.3" />
-                                    <text
-                                      x={lx}
-                                      y={ly + 2}
-                                      textAnchor="middle"
-                                      fill={ang180 === 90 ? '#f8fafc' : ang180 < 90 ? '#6ee7b7' : '#fcd34d'}
-                                      fontSize="7.5"
-                                      fontWeight="bold"
-                                    >
-                                      {dispDeg}°
-                                    </text>
-                                  </g>
-                                );
-                              })}
-                              {/* Active Dip Vector Ray from Base Pivot */}
-                              <line
-                                x1={hCx}
-                                y1={hCy}
-                                x2={tipX}
-                                y2={tipY}
-                                stroke={dipHalfCircleSense === 'inwards' ? '#10b981' : '#f59e0b'}
-                                strokeWidth="3"
-                              />
-                              {/* Base Pivot Point (P1 Start or P2 End) */}
-                              <circle cx={hCx} cy={hCy} r="4.5" fill="#06b6d4" stroke="#ffffff" strokeWidth="1.5" />
-                              {/* Draggable Dip Handle on Half-Circle */}
-                              <circle
-                                cx={tipX}
-                                cy={tipY}
-                                r="6"
-                                fill={dipHalfCircleSense === 'inwards' ? '#10b981' : '#f59e0b'}
-                                stroke="#ffffff"
-                                strokeWidth="2"
-                              />
-                              <text x={hCx - 42} y={hCy + 28} textAnchor="middle" fill="#6ee7b7" fontSize="8" fontWeight="bold">
-                                INWARDS
-                              </text>
-                              <text x={hCx + 42} y={hCy + 28} textAnchor="middle" fill="#fcd34d" fontSize="8" fontWeight="bold">
-                                OUTWARDS
-                              </text>
-                            </svg>
-                          );
-                        })()}
-
-                        {/* Continuous 180° Half-Circle Slider (0° Inwards -> 90° Vertical -> 0° Outwards) */}
-                        <input
-                          type="range"
-                          min={0}
-                          max={180}
-                          value={halfCircleProtractorAngle}
-                          onChange={(e) => handleHalfCircleProtractorChange(Number(e.target.value))}
-                          className="w-full accent-amber-500 cursor-pointer h-2 bg-slate-900 rounded-lg"
-                          title="Sweep across full 180° Half-Circle: Left (0°–90° Dip Inwards) ↔ Center (90° Vertical) ↔ Right (90°–0° Dip Outwards)"
-                        />
-
-                        {/* Quick Base Point (P1 Start / P2 End) Selector Strip */}
-                        {inspectTargetType !== 'dip_surface' && (
-                          <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-800 text-[9.5px]">
-                            <span className="text-slate-400 font-bold">Base Pivot:</span>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => selectTracePivotEndpoint('start')}
-                                className={`px-2 py-0.5 rounded font-mono font-bold cursor-pointer border ${
-                                  tracePivotEndpoint === 'start'
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-300 font-black'
-                                    : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
-                                }`}
-                              >
-                                P1 Start
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => selectTracePivotEndpoint('end')}
-                                className={`px-2 py-0.5 rounded font-mono font-bold cursor-pointer border ${
-                                  tracePivotEndpoint === 'end'
-                                    ? 'bg-cyan-500 text-slate-950 border-cyan-300 font-black'
-                                    : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
-                                }`}
-                              >
-                                P2 End
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  selectOrientationEditAxis(
-                                    isStrikeMeasuredPanel ? 'dip_amount' : 'dip_direction'
-                                  )
-                                }
-                                className={`px-2 py-0.5 rounded font-mono font-bold cursor-pointer border ${
-                                  (isStrikeMeasuredPanel
-                                    ? orientationEditAxis === 'dip_amount'
-                                    : orientationEditAxis === 'dip_direction')
-                                    ? 'bg-sky-500 text-slate-950 border-sky-300 font-black'
-                                    : 'bg-slate-900 text-sky-300 border-sky-500/40 hover:bg-sky-500/20'
-                                }`}
-                                title="Complete Step 1 and enter Step 2 Hinge Rotation"
-                              >
-                                Done → Hinge
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
                       <div className="flex items-center justify-between gap-1">
-                        {[15, 30, 45, 60, 75, 90].map((deg) => (
+                        {[0, 15, 30, 45, 60, 75, 90].map((deg) => (
                           <button
                             key={deg}
                             type="button"
@@ -5638,578 +4836,87 @@ const NatmJoint3DInspectorModalContent: React.FC<
                 </span>
               </div>
 
-              {/* FACE TRACE HINGE ROTATION CONTROL (Pinned strictly to mapped joint trace) */}
-              {isFaceTrace && isHingeRotationActive && (
-                <div className="p-3 rounded-lg bg-gradient-to-br from-amber-500/15 via-slate-900 to-amber-950/20 border border-amber-500/40 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                      <span className="text-[11px] font-bold text-amber-300">
-                        {isSurfaceMapping
-                          ? `${domainPanelMap.face.shortLabel} Trace Hinge Axis:`
-                          : 'Face Trace Hinge Axis:'}
-                      </span>
-                    </div>
-                    <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-bold border border-amber-500/40 text-[10px]">
-                      Trace: {hingePlaneResult?.traceLengthM.toFixed(2) ?? '0.00'}m
-                    </span>
-                  </div>
-
-                  {/* Live Dip Angle Slider around Traced Line */}
-                  <div className="space-y-1.5 bg-slate-900/90 p-2.5 rounded-lg border border-amber-500/20">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-bold text-slate-200">Rotation Angle Around Trace (Dip δ):</span>
-                      <span className="font-mono font-black text-amber-400 bg-amber-950/90 px-2 py-0.5 rounded border border-amber-500/50 text-xs shadow-sm">
-                        {dipAmount ?? hingeDipDeg}°
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={90}
-                      value={dipAmount ?? hingeDipDeg}
-                      onChange={(e) => handleRequestDipAmountChange(Number(e.target.value))}
-                      className="w-full accent-amber-500 cursor-pointer h-2 bg-slate-800 rounded-lg"
-                    />
-                    {/* Quick Preset Angles */}
-                    <div className="flex items-center justify-between gap-1 pt-1">
-                      {[90, 75, 60, 45, 30, 15].map((deg) => (
-                        <button
-                          key={deg}
-                          type="button"
-                          onClick={() => handleRequestDipAmountChange(deg)}
-                          className={`flex-1 py-1 rounded text-[9.5px] font-mono cursor-pointer border transition-all ${
-                            (dipAmount ?? hingeDipDeg) === deg
-                              ? 'bg-amber-500 text-slate-950 border-amber-300 font-bold shadow-sm'
-                              : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                          }`}
-                        >
-                          {deg}°
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Dipping Direction Side Toggle */}
-                  <div className="space-y-1 pt-0.5">
-                    <div className="flex items-center justify-between text-[10px] text-slate-300">
-                      <span>
-                        Dipping Side relative to {isSurfaceMapping ? domainPanelMap.face.shortLabel : 'Face'}:
-                      </span>
-                      <span className="font-mono font-bold text-amber-300">
-                        {hingeDipSide === 'heading'
-                          ? isSurfaceMapping
-                            ? 'Into Rock Mass (+Z)'
-                            : 'Ahead (+Z Advance)'
-                          : isSurfaceMapping
-                          ? 'Outward / Daylight (-Z)'
-                          : 'Back (-Z Portal)'}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <NumericStepperInput
+                    label="Dip Direction (α)"
+                    value={dipDirection ?? 135}
+                    min={0}
+                    max={359}
+                    step={1}
+                    unit="°"
+                    isCircular={true}
+                    isLight={isLight}
+                    onChange={(val) => handleRequestDipDirectionOrStrikeChange(val)}
+                  />
+                  <input
+                    type="range"
+                    min="0"
+                    max="359"
+                    value={dipDirection ?? 135}
+                    onChange={(e) => handleRequestDipDirectionOrStrikeChange(Number(e.target.value))}
+                    className="w-full accent-amber-500 cursor-pointer"
+                  />
+                  <div className="flex items-center justify-between gap-1 pt-0.5">
+                    {[
+                      { d: 0, label: 'FWD' },
+                      { d: 90, label: 'R' },
+                      { d: 180, label: 'BACK' },
+                      { d: 270, label: 'L' },
+                    ].map((btn) => (
                       <button
+                        key={btn.d}
                         type="button"
-                        onClick={() => handleTraceHingeAngleOrSideChange(dipAmount ?? hingeDipDeg, 'heading')}
-                        className={`py-1.5 px-2 rounded text-[10px] font-bold cursor-pointer transition-all border ${
-                          hingeDipSide === 'heading'
-                            ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-sm'
+                        onClick={() => handleRequestDipDirectionOrStrikeChange(btn.d)}
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono cursor-pointer border ${
+                          (dipDirection ?? 135) === btn.d
+                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
                             : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
                         }`}
                       >
-                        {isSurfaceMapping ? 'Dip Into Rock Mass (+Z)' : 'Dip Ahead into Heading (+Z)'}
+                        {btn.label}
                       </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <NumericStepperInput
+                    label="Dip Angle (δ)"
+                    value={dipAmount ?? 60}
+                    min={0}
+                    max={90}
+                    step={1}
+                    unit="°"
+                    isLight={isLight}
+                    onChange={(val) => handleRequestDipAmountChange(val)}
+                  />
+                  <input
+                    type="range"
+                    min={0}
+                    max={90}
+                    value={dipAmount ?? 60}
+                    onChange={(e) => handleRequestDipAmountChange(Number(e.target.value))}
+                    className="w-full accent-amber-500 cursor-pointer"
+                  />
+                  <div className="flex items-center justify-between gap-1 pt-0.5">
+                    {[90, 75, 60, 45, 30, 0].map((a) => (
                       <button
+                        key={a}
                         type="button"
-                        onClick={() => handleTraceHingeAngleOrSideChange(dipAmount ?? hingeDipDeg, 'collar')}
-                        className={`py-1.5 px-2 rounded text-[10px] font-bold cursor-pointer transition-all border ${
-                          hingeDipSide === 'collar'
-                            ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-sm'
+                        onClick={() => handleRequestDipAmountChange(a)}
+                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono cursor-pointer border transition-all ${
+                          (dipAmount ?? 60) === a
+                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold shadow-sm'
                             : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
                         }`}
                       >
-                        {isSurfaceMapping ? 'Dip Outward / Daylight (-Z)' : 'Dip Back to Collar (-Z)'}
+                        {a}°
                       </button>
-                    </div>
-                  </div>
-
-                  {/* Live Derived Geological Orientation */}
-                  <div className="p-2 rounded bg-slate-800/90 border border-slate-700/80 shadow-md flex items-center justify-between text-[10px] font-mono">
-                    <div>
-                      <span className="text-slate-400">Derived Dip: </span>
-                      <strong className="text-amber-400 font-bold">{dipAmount}°</strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Dip Dir: </span>
-                      <strong className="text-cyan-400 font-bold">
-                        {dipDirection}°
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Strike: </span>
-                      <strong className="text-emerald-400 font-bold">
-                        {strikeInfo.strikeRhrDeg}°
-                      </strong>
-                    </div>
-                  </div>
-
-                  {/* Crown Portion / Strike Line Hinge Lock Toggle */}
-                  <label
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex items-center gap-2 cursor-pointer pt-1 text-[9.5px] text-amber-300 hover:text-amber-200 border-t border-amber-500/20"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isStrikeLineHingeLocked}
-                      onChange={(e) => {
-                        e.stopPropagation();
-                        setIsStrikeLineHingeLocked(e.target.checked);
-                      }}
-                      className="accent-amber-500 rounded cursor-pointer"
-                    />
-                    <span>
-                      {isSurfaceMapping
-                        ? `Strike Hinge Mode (Lock Strike ${strikeInfo.strikePairLabel} as stationary hinge when adjusting dip)`
-                        : `Crown Portion Strike Hinge Mode (Lock Strike ${strikeInfo.strikePairLabel} as non-penetrating hinge when decreasing dip)`}
-                    </span>
-                  </label>
-                </div>
-              )}
-
-              {/* WALL TRACE HINGE ROTATION CONTROL (Left Wall & Right Wall) */}
-              {isWallTrace && isHingeRotationActive && (
-                <div className="p-3 rounded-lg bg-gradient-to-br from-emerald-500/15 via-slate-900 to-emerald-950/20 border border-emerald-500/40 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                      <span className="text-[11px] font-bold text-emerald-300">
-                        {tunnelGeometry.isVerticalShaft
-                          ? currentJoint.panel === 'left_wall'
-                            ? '1. NE Wall (0°–90°)'
-                            : currentJoint.panel === 'right_wall'
-                            ? '3. SW Wall (180°–270°)'
-                            : '4. WN Wall (270°–360°)'
-                          : isSurfaceMapping
-                          ? getPortionShort(currentJoint.panel)
-                          : currentJoint.panel === 'left_wall'
-                          ? 'Left Wall'
-                          : 'Right Wall'}{' '}
-                        Trace Hinge Axis:
-                      </span>
-                    </div>
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold border border-emerald-500/40 text-[10px]">
-                      Trace: {hingePlaneResult?.traceLengthM.toFixed(2) ?? '0.00'}m
-                    </span>
-                  </div>
-
-                  <p className="text-[10px] text-slate-300 leading-snug">
-                    The traced joint line on the{' '}
-                    {tunnelGeometry.isVerticalShaft
-                      ? 'vertical shaft quadrant wall'
-                      : isSurfaceMapping
-                      ? getPortionShort(currentJoint.panel)
-                      : currentJoint.panel === 'left_wall'
-                      ? 'left sidewall'
-                      : 'right sidewall'}{' '}
-                    is locked as the <strong className="text-emerald-300">stationary hinge axis</strong>. Sliding Dip Direction or Dip Amount rotates and tilts the 3D plane smoothly around the traced joint.
-                  </p>
-
-                  {/* Live Dip Angle Slider around Sidewall Traced Line */}
-                  <div className="space-y-1.5 bg-slate-900/90 p-2.5 rounded-lg border border-emerald-500/20">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-bold text-slate-200">Rotation Angle Around Wall Trace (Dip δ):</span>
-                      <span className="font-mono font-black text-emerald-400 bg-emerald-950/90 px-2 py-0.5 rounded border border-emerald-500/50 text-xs shadow-sm">
-                        {dipAmount ?? hingeDipDeg}°
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={90}
-                      value={dipAmount ?? hingeDipDeg}
-                      onChange={(e) => handleRequestDipAmountChange(Number(e.target.value))}
-                      className="w-full accent-emerald-500 cursor-pointer h-2 bg-slate-800 rounded-lg"
-                    />
-                    {/* Quick Preset Angles */}
-                    <div className="flex items-center justify-between gap-1 pt-1">
-                      {[90, 75, 60, 45, 30, 15].map((deg) => (
-                        <button
-                          key={deg}
-                          type="button"
-                          onClick={() => handleRequestDipAmountChange(deg)}
-                          className={`flex-1 py-1 rounded text-[9.5px] font-mono cursor-pointer border transition-all ${
-                            (dipAmount ?? hingeDipDeg) === deg
-                              ? 'bg-emerald-500 text-slate-950 border-emerald-300 font-bold shadow-sm'
-                              : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                          }`}
-                        >
-                          {deg}°
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Dipping Direction Side Toggle for Wall */}
-                  <div className="space-y-1 pt-0.5">
-                    <div className="flex items-center justify-between text-[10px] text-slate-300">
-                      <span>Dipping Side relative to {isSurfaceMapping ? getPortionShort(currentJoint.panel) : 'Wall'}:</span>
-                      <span className="font-mono font-bold text-emerald-300">
-                        {hingeDipSide === 'heading'
-                          ? (currentJoint.panel === 'left_wall' ? 'Into Left Rock (+Y)' : 'Into Right Rock (-Y)')
-                          : isSurfaceMapping
-                          ? 'Outward Into Exposure'
-                          : 'Into Tunnel Opening'}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleTraceHingeAngleOrSideChange(dipAmount ?? hingeDipDeg, 'heading')}
-                        className={`py-1.5 px-2 rounded text-[10px] font-bold cursor-pointer transition-all border ${
-                          hingeDipSide === 'heading'
-                            ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-sm'
-                            : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                        }`}
-                      >
-                        {currentJoint.panel === 'left_wall' ? 'Dip into Left Rock (+Y)' : 'Dip into Right Rock (-Y)'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleTraceHingeAngleOrSideChange(dipAmount ?? hingeDipDeg, 'collar')}
-                        className={`py-1.5 px-2 rounded text-[10px] font-bold cursor-pointer transition-all border ${
-                          hingeDipSide === 'collar'
-                            ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-sm'
-                            : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                        }`}
-                      >
-                        {isSurfaceMapping ? 'Dip Outward Into Exposure' : 'Dip into Tunnel Cavity'}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Live Derived Geological Orientation */}
-                  <div className="p-2 rounded bg-slate-800/90 border border-slate-700/80 shadow-md flex items-center justify-between text-[10px] font-mono">
-                    <div>
-                      <span className="text-slate-400">Derived Dip: </span>
-                      <strong className="text-emerald-400 font-bold">{dipAmount}°</strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Dip Dir: </span>
-                      <strong className="text-cyan-400 font-bold">
-                        {dipDirection}°
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Strike: </span>
-                      <strong className="text-amber-400 font-bold">
-                        {strikeInfo.strikeRhrDeg}°
-                      </strong>
-                    </div>
-                  </div>
-
-                  {/* Toggle */}
-                  <label
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex items-center gap-2 cursor-pointer pt-0.5 text-[9.5px] text-slate-400 hover:text-slate-200"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isHingeRotationActive}
-                      onChange={(e) => {
-                        e.stopPropagation();
-                        setIsHingeRotationActive(e.target.checked);
-                      }}
-                      className="accent-emerald-500 rounded cursor-pointer"
-                    />
-                    <span>Strictly lock rotation axis to mapped trace on {isSurfaceMapping ? getPortionShort(currentJoint.panel) : 'sidewall'} (Recommended)</span>
-                  </label>
-                </div>
-              )}
-
-              {/* CROWN CURVED STRIKE LINE & 3D PLANE CUTTING THROUGH CURVE CONTROL */}
-              {isCrownTrace && isHingeRotationActive && (
-                <div className="p-3 rounded-lg bg-gradient-to-br from-sky-500/15 via-slate-900 to-sky-950/20 border border-sky-500/40 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
-                      <span className="text-[11px] font-bold text-sky-300">
-                        {tunnelGeometry.isVerticalShaft
-                          ? '2. ES Wall (90°–180°) Trace Hinge & Dip Tilt:'
-                          : isSurfaceMapping
-                          ? `${domainPanelMap.crown.shortLabel} Dip Direction & Dip Amount:`
-                          : 'Crown Dip Direction & Dip Amount:'}
-                      </span>
-                    </div>
-                    <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 font-mono font-bold border border-sky-500/40 text-[10px]">
-                      Dip: {String(dipDirection ?? 135).padStart(3, '0')}° / {dipAmount ?? hingeDipDeg}°
-                    </span>
-                  </div>
-
-                  <p className="text-[10px] text-slate-300 leading-snug">
-                    {tunnelGeometry.isVerticalShaft ? (
-                      <>
-                        The mapped trace on <strong className="text-sky-300">2. ES Wall (90°–180°)</strong> acts as the{' '}
-                        <strong className="text-sky-300">stationary hinge axis</strong> on the vertical shaft wall (Pull 0m at bottom to {tunnelGeometry.pullLengthM}m at top).
-                      </>
-                    ) : (
-                      <>
-                        In <strong className="text-sky-300">{isSurfaceMapping ? 'Surface Mapping' : 'Crown Mapping'}</strong>, your 2D trace stays stationary while changing <strong className="text-sky-300">Dip Direction</strong> or <strong className="text-cyan-300">Dip Amount</strong> updates the 3D cutting plane live.
-                      </>
-                    )}
-                  </p>
-
-                  {/* Live Crown/Surface Dip Direction Slider (0° - 359°) */}
-                  <div className="space-y-1.5 bg-slate-900/90 p-2.5 rounded-lg border border-cyan-500/25">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-bold text-slate-200">
-                        {isSurfaceMapping ? 'Surface' : 'Crown'} Dip Direction (α):
-                      </span>
-                      <span className="font-mono font-black text-cyan-400 bg-cyan-950/90 px-2 py-0.5 rounded border border-cyan-500/50 text-xs shadow-sm">
-                        {String(dipDirection ?? 135).padStart(3, '0')}°
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={359}
-                      value={dipDirection ?? 135}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        handleRequestDipDirectionOrStrikeChange(val);
-                      }}
-                      className="w-full accent-cyan-400 cursor-pointer h-2 bg-slate-800 rounded-lg"
-                    />
-                    <div className="flex items-center justify-between gap-1 pt-0.5">
-                      {[
-                        { d: 0, label: '000° FWD' },
-                        { d: 90, label: '090° R' },
-                        { d: 180, label: '180° BACK' },
-                        { d: 270, label: '270° L' },
-                      ].map((btn) => (
-                        <button
-                          key={btn.d}
-                          type="button"
-                          onClick={() => handleRequestDipDirectionOrStrikeChange(btn.d)}
-                          className={`flex-1 py-0.5 rounded text-[9px] font-mono cursor-pointer border ${
-                            (dipDirection ?? 135) === btn.d
-                              ? 'bg-cyan-500 text-slate-950 border-cyan-300 font-bold'
-                              : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                          }`}
-                        >
-                          {btn.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Live Crown Dip Amount Slider (1° - 90°) */}
-                  <div className="space-y-1.5 bg-slate-900/90 p-2.5 rounded-lg border border-sky-500/20">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-bold text-slate-200">
-                        Dip Amount Around Strike Trace Hinge (δ):
-                      </span>
-                      <span className="font-mono font-black text-sky-400 bg-sky-950/90 px-2 py-0.5 rounded border border-sky-500/50 text-xs shadow-sm">
-                        {dipAmount ?? hingeDipDeg}°
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={1}
-                      max={90}
-                      value={dipAmount ?? hingeDipDeg}
-                      onChange={(e) => handleRequestDipAmountChange(Number(e.target.value))}
-                      className="w-full accent-sky-500 cursor-pointer h-2 bg-slate-800 rounded-lg"
-                    />
-                    {/* Quick Preset Angles */}
-                    <div className="flex items-center justify-between gap-1 pt-1">
-                      {[90, 80, 70, 60, 45, 30].map((deg) => (
-                        <button
-                          key={deg}
-                          type="button"
-                          onClick={() => handleRequestDipAmountChange(deg)}
-                          className={`flex-1 py-1 rounded text-[9.5px] font-mono cursor-pointer border transition-all ${
-                            (dipAmount ?? hingeDipDeg) === deg
-                              ? 'bg-sky-500 text-slate-950 border-sky-300 font-bold shadow-sm'
-                              : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                          }`}
-                        >
-                          {deg}°
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Live Derived Orientation */}
-                  <div className="p-2 rounded bg-slate-800/90 border border-slate-700/80 shadow-md flex items-center justify-between text-[10px] font-mono">
-                    <div>
-                      <span className="text-slate-400">Dip Amount: </span>
-                      <strong className="text-sky-400 font-bold">{dipAmount ?? hingeDipDeg}°</strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Dip Dir: </span>
-                      <strong className="text-cyan-400 font-bold">
-                        {String(dipDirection ?? 135).padStart(3, '0')}°
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Strike (RHR): </span>
-                      <strong className="text-emerald-400 font-bold">
-                        {strikeInfo.strikeRhrDeg}°
-                      </strong>
-                    </div>
-                  </div>
-
-                  {/* Two Canvas Sync Options directly inside Crown Inspector Card */}
-                  <div className="grid grid-cols-2 gap-1.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => handleSaveInspection('TEXT_ONLY')}
-                      className="py-1.5 px-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono text-[10px] font-black cursor-pointer shadow"
-                    >
-                      Change Text Only on Canvas
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSaveInspection('ALIGN_TRACE')}
-                      className="py-1.5 px-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono text-[10px] font-black cursor-pointer shadow"
-                    >
-                      Change Trace Alignment
-                    </button>
-                  </div>
-
-                  {/* Optional Strike Lock Toggle */}
-                  <label
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex items-center gap-2 cursor-pointer pt-0.5 text-[9.5px] text-slate-400 hover:text-slate-200"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isStrikeLineHingeLocked}
-                      onChange={(e) => {
-                        e.stopPropagation();
-                        setIsStrikeLineHingeLocked(e.target.checked);
-                      }}
-                      className="accent-sky-500 rounded cursor-pointer"
-                    />
-                    <span>Lock initial chord strike angle (optional)</span>
-                  </label>
-                </div>
-              )}
-
-              {/* Standard Inputs (shown if hinge rotation is manually deactivated) */}
-              {!isHingeRotationActive && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <NumericStepperInput
-                      label="Dip Direction (α)"
-                      value={dipDirection ?? 135}
-                      min={0}
-                      max={359}
-                      step={1}
-                      unit="°"
-                      isCircular={true}
-                      isLight={isLight}
-                      onChange={(val) => handleRequestDipDirectionOrStrikeChange(val)}
-                    />
-                    <input
-                      type="range"
-                      min="0"
-                      max="359"
-                      value={dipDirection ?? 135}
-                      onChange={(e) => handleRequestDipDirectionOrStrikeChange(Number(e.target.value))}
-                      className="w-full accent-amber-500 cursor-pointer"
-                    />
-                    {/* Quick Preset Buttons in Tunnel Coordinates */}
-                    <div className="flex items-center justify-between gap-1 pt-0.5">
-                      {[
-                        { d: 0, label: 'FWD' },
-                        { d: 90, label: 'R' },
-                        { d: 180, label: 'BACK' },
-                        { d: 270, label: 'L' },
-                      ].map((btn) => (
-                        <button
-                          key={btn.d}
-                          type="button"
-                          onClick={() => handleRequestDipDirectionOrStrikeChange(btn.d)}
-                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono cursor-pointer border ${
-                            (dipDirection ?? 135) === btn.d
-                              ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
-                              : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                          }`}
-                        >
-                          {btn.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <NumericStepperInput
-                      label="Dip Angle (δ)"
-                      value={dipAmount ?? 60}
-                      min={currentJoint.panel === 'crown' ? 1 : 0}
-                      max={90}
-                      step={1}
-                      unit="°"
-                      isLight={isLight}
-                      onChange={(val) => {
-                        const clamped = currentJoint.panel === 'crown' ? Math.max(1, Math.min(90, val)) : val;
-                        handleRequestDipAmountChange(clamped);
-                      }}
-                    />
-                    <input
-                      type="range"
-                      min={currentJoint.panel === 'crown' ? 1 : 0}
-                      max={90}
-                      value={dipAmount ?? 60}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        const clamped = currentJoint.panel === 'crown' ? Math.max(1, Math.min(90, val)) : val;
-                        handleRequestDipAmountChange(clamped);
-                      }}
-                      className="w-full accent-amber-500 cursor-pointer"
-                    />
-                    {/* Quick Preset Angles */}
-                    <div className="flex items-center justify-between gap-1 pt-0.5">
-                      {(currentJoint.panel === 'crown' ? [90, 80, 70, 60, 45, 30] : [90, 75, 60, 45, 30, 0]).map((a) => (
-                        <button
-                          key={a}
-                          type="button"
-                          onClick={() => handleRequestDipAmountChange(a)}
-                          className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono cursor-pointer border transition-all ${
-                            (dipAmount ?? 60) === a
-                              ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold shadow-sm'
-                              : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                          }`}
-                        >
-                          {a === 90 ? '90°' : `${a}°`}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Re-enable Trace Hinge Lock */}
-                  <div className="col-span-2 pt-2 border-t border-slate-700/60">
-                    <label
-                      onClick={(e) => e.stopPropagation()}
-                      className="flex items-center gap-2 cursor-pointer text-[9.5px] text-slate-400 hover:text-slate-200"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isHingeRotationActive}
-                        onChange={(e) => {
-                          e.stopPropagation();
-                          setIsHingeRotationActive(e.target.checked);
-                        }}
-                        className="accent-amber-500 rounded cursor-pointer"
-                      />
-                      <span>
-                        Lock 3D orientation strictly to mapped trace on{' '}
-                        {isSurfaceMapping ? getPortionShort(currentJoint.panel) : currentJoint.panel.replace('_', ' ')} (Trace Hinge Mode)
-                      </span>
-                    </label>
+                    ))}
                   </div>
                 </div>
-              )}
+              </div>
 
 
               {/* 3D Plane Extent & Rockmass Extension Controls */}
@@ -7171,7 +5878,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
                   {/* SINGLE COMPACT BOTTOM STATUS PILL */}
                   <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-slate-950/95 border border-amber-400/70 text-white shadow-lg flex items-center gap-2.5 font-mono text-[11px] z-20 select-none pointer-events-auto">
                     <span className="text-amber-400 font-black">
-                      Dip {dipAmount ?? 60}° ({dipHalfCircleSense === 'inwards' ? 'Inwards' : 'Outwards'})
+                      Dip {dipAmount ?? 60}°
                     </span>
                     <span className="text-slate-600">·</span>
                     <span className="text-cyan-300 font-bold">

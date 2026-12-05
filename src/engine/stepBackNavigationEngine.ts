@@ -23,11 +23,20 @@ export interface KeyboardShortcutDef {
   label: string;
   category: 'NAVIGATION' | 'MAPPING' | 'GEOTECH' | 'SYSTEM';
   description: string;
+  when?: () => boolean;
   action: () => void;
 }
 
-// Active step-back handler registry
+export interface EscapeHandlerItem {
+  id: string;
+  priority: number;
+  handler: () => boolean | void;
+  timestamp: number;
+}
+
+// Active step-back & escape handler registries
 const stepBackStack: StepBackHandlerItem[] = [];
+const escapeHandlers: EscapeHandlerItem[] = [];
 const shortcutRegistry = new Map<string, KeyboardShortcutDef>();
 
 let lastBackPressTimestamp = 0;
@@ -163,6 +172,30 @@ export function getAllKeyboardShortcuts(): KeyboardShortcutDef[] {
   return Array.from(shortcutRegistry.values());
 }
 
+export function registerEscapeHandler(
+  id: string,
+  handler: () => boolean | void,
+  priority = 50
+): () => void {
+  const existingIdx = escapeHandlers.findIndex((item) => item.id === id);
+  if (existingIdx !== -1) {
+    escapeHandlers.splice(existingIdx, 1);
+  }
+  escapeHandlers.push({
+    id,
+    priority,
+    handler,
+    timestamp: Date.now(),
+  });
+  escapeHandlers.sort((a, b) => b.priority - a.priority || b.timestamp - a.timestamp);
+  return () => {
+    const idx = escapeHandlers.findIndex((item) => item.id === id);
+    if (idx !== -1) {
+      escapeHandlers.splice(idx, 1);
+    }
+  };
+}
+
 /**
  * Global keyboard event handler
  */
@@ -175,14 +208,46 @@ export function initializeGlobalKeyboardShortcuts() {
       target &&
       (target.tagName === 'INPUT' ||
         target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
         target.isContentEditable ||
-        (target.getAttribute('contenteditable') === 'true'));
+        target.getAttribute('contenteditable') === 'true');
 
-    // 1. ESCAPE always steps back, even if typing (unless popup dropdown handles it)
+    // 1. ESCAPE: Close top app-level modal (priority >= 100) first; otherwise delegate to active workspace Escape/Undo handler
     if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      triggerStepBack();
+      const topOverlay = stepBackStack.find((item) => item.priority >= 100);
+      if (topOverlay) {
+        e.preventDefault();
+        e.stopPropagation();
+        unregisterStepBackHandler(topOverlay.id);
+        try {
+          topOverlay.handler();
+        } catch (err) {
+          console.warn(`[ESWA Navigation] Overlay handler ${topOverlay.id} error:`, err);
+        }
+        return;
+      }
+
+      if (isTyping && target) {
+        target.blur();
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
+      const sortedEscHandlers = [...escapeHandlers].sort(
+        (a, b) => b.priority - a.priority || b.timestamp - a.timestamp
+      );
+      for (const escItem of sortedEscHandlers) {
+        try {
+          if (escItem.handler() === true) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+        } catch (err) {
+          console.warn(`[ESWA Navigation] Escape handler ${escItem.id} error:`, err);
+        }
+      }
       return;
     }
 
@@ -192,17 +257,27 @@ export function initializeGlobalKeyboardShortcuts() {
     }
 
     const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+    const isMacUndoRedoInput = isTyping && isCtrlOrMeta && ['z', 'y'].includes(e.key.toLowerCase());
+    if (isMacUndoRedoInput) {
+      return;
+    }
 
-    // Check registered shortcuts first
+    // Check registered shortcuts
     for (const shortcut of shortcutRegistry.values()) {
+      if (shortcut.when && !shortcut.when()) {
+        continue;
+      }
+
       const parts = shortcut.keyCombo.toLowerCase().split('+').map((p) => p.trim());
       const needsCtrl = parts.includes('ctrl') || parts.includes('cmd');
       const needsShift = parts.includes('shift');
       const needsAlt = parts.includes('alt');
       const keyName = parts[parts.length - 1];
 
+      const isSingleShiftedSymbol =
+        parts.length === 1 && keyName.length === 1 && !/[a-z0-9]/i.test(keyName);
       const matchesCtrl = needsCtrl ? isCtrlOrMeta : !isCtrlOrMeta;
-      const matchesShift = needsShift ? e.shiftKey : !e.shiftKey;
+      const matchesShift = isSingleShiftedSymbol ? true : needsShift ? e.shiftKey : !e.shiftKey;
       const matchesAlt = needsAlt ? e.altKey : !e.altKey;
       const matchesKey = e.key.toLowerCase() === keyName.toLowerCase();
 

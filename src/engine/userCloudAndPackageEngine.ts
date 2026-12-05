@@ -1,39 +1,5 @@
 import {
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  User,
-} from 'firebase/auth';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  setDoc,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
-import {
-  auth,
-  db,
-  firestoreCloudPermissionDenied,
-  firestoreQuotaExceeded,
-  googleSignIn,
-  handleFirestoreError,
-  isCloudFirestoreAvailable,
-  isEmbeddedWebViewOrRestrictedOrigin,
-  isGmailCloudSyncEnabled,
-  isQuotaOrRateLimitError,
-  markFirestoreCloudPermissionDenied,
-  OperationType,
-  resetCloudSyncGuards,
-  setGmailCloudSyncEnabled,
+  getSavedGmailAppPassword,
 } from '../firebase';
 import {
   buildFieldMappingTwoPageWordHtml,
@@ -156,7 +122,6 @@ export interface EswaCompleteAppPackage {
   tbmVaultData?: Record<string, any>;
   miningVaultData?: Record<string, any>;
   surfaceMappingData?: Record<string, any>;
-  digitalTwinStore?: any;
 }
 
 export const FIELD_STAGE_LABELS: Record<string, string> = {
@@ -713,7 +678,6 @@ export function buildCompleteEswaAppPackage(
   const tbmVaultData = collectByPrefixes(['eswa_tbm_']);
   const miningVaultData = collectByPrefixes(['eswa_mining_']);
   const surfaceMappingData = collectByPrefixes(['eswa_surface_mapping_']);
-  const digitalTwinStore = readJsonSafe<any>('eswa_digital_twin_beta_store_v1', null);
 
   return {
     packageType: 'ESWA_COMPLETE_APP_PACKAGE_V1',
@@ -739,7 +703,6 @@ export function buildCompleteEswaAppPackage(
     tbmVaultData,
     miningVaultData,
     surfaceMappingData,
-    digitalTwinStore,
   };
 }
 
@@ -1108,19 +1071,6 @@ export function applyImportedEswaPayload(
     mergeKeyedMapIntoStorage(parsed.miningVaultData);
     mergeKeyedMapIntoStorage(parsed.surfaceMappingData);
 
-    if (parsed.digitalTwinStore && typeof parsed.digitalTwinStore === 'object') {
-      try {
-        const rawDt = mode === 'replace' ? null : localStorage.getItem('eswa_digital_twin_beta_store_v1');
-        const curDt = rawDt ? JSON.parse(rawDt) : {};
-        localStorage.setItem(
-          'eswa_digital_twin_beta_store_v1',
-          JSON.stringify({ ...curDt, ...parsed.digitalTwinStore })
-        );
-      } catch {
-        // Ignore
-      }
-    }
-
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('eswa-workspace-synced'));
     }
@@ -1271,7 +1221,6 @@ function buildCloudSafePayloadJson(fullPkg: EswaCompleteAppPackage): string {
     tbmVaultData: stripHeavyImageStringsForCloud(fullPkg.tbmVaultData) as Record<string, any>,
     miningVaultData: stripHeavyImageStringsForCloud(fullPkg.miningVaultData) as Record<string, any>,
     surfaceMappingData: stripHeavyImageStringsForCloud(fullPkg.surfaceMappingData) as Record<string, any>,
-    digitalTwinStore: stripHeavyImageStringsForCloud(fullPkg.digitalTwinStore),
   };
 
   let serialized = JSON.stringify(compactPkg);
@@ -1282,26 +1231,12 @@ function buildCloudSafePayloadJson(fullPkg: EswaCompleteAppPackage): string {
   serialized = JSON.stringify(compactPkg);
   if (serialized.length <= 880000) return serialized;
 
-  compactPkg.digitalTwinStore = undefined;
-  serialized = JSON.stringify(compactPkg);
-  if (serialized.length <= 880000) return serialized;
-
   compactPkg.photogrammetrySavedProjects = (compactPkg.photogrammetrySavedProjects || []).slice(-40);
   compactPkg.fieldMappingStore = {
     ...compactPkg.fieldMappingStore,
     rounds: (compactPkg.fieldMappingStore.rounds || []).slice(-40),
   };
   return JSON.stringify(compactPkg);
-}
-
-function mapFirebaseUserToAccountInfo(u: User | null): GoogleUserAccountInfo | null {
-  if (!u) return null;
-  return {
-    uid: u.uid,
-    email: u.email || 'user@gmail.com',
-    displayName: u.displayName || u.email || 'ESWA Geologist',
-    photoURL: u.photoURL || null,
-  };
 }
 
 export function computeGoogleUserUidFromEmail(email: string): string {
@@ -1316,17 +1251,12 @@ export function computeGoogleUserUidFromEmail(email: string): string {
   return `guser_${slug}_${hex}`;
 }
 
-export function saveGoogleUserSessionLocally(account: GoogleUserAccountInfo | null): void {
+export function saveGoogleUserSessionLocally(_account: GoogleUserAccountInfo | null): void {
   if (typeof window === 'undefined') return;
   try {
-    if (account) {
-      localStorage.setItem('eswa_active_google_user_v1', JSON.stringify(account));
-      localStorage.removeItem('eswa_google_user_explicitly_signed_out_v1');
-    } else {
-      localStorage.removeItem('eswa_active_google_user_v1');
-      localStorage.setItem('eswa_google_user_explicitly_signed_out_v1', 'true');
-    }
-    window.dispatchEvent(new CustomEvent('eswa-google-user-changed', { detail: account }));
+    localStorage.removeItem('eswa_active_google_user_v1');
+    localStorage.removeItem('eswa_google_user_explicitly_signed_out_v1');
+    window.dispatchEvent(new CustomEvent('eswa-google-user-changed', { detail: null }));
   } catch {
     // Ignore storage errors
   }
@@ -1335,214 +1265,28 @@ export function saveGoogleUserSessionLocally(account: GoogleUserAccountInfo | nu
 export function subscribeToGoogleUserAccount(
   callback: (user: GoogleUserAccountInfo | null) => void
 ): () => void {
-  const emitCurrent = () => {
-    const current = getSavedGoogleUser();
-    callback(current);
-  };
-
-  emitCurrent();
-
-  const onCustomChange = (e: Event) => {
-    const custom = e as CustomEvent<GoogleUserAccountInfo | null>;
-    if (custom.detail !== undefined) {
-      callback(custom.detail);
-    } else {
-      emitCurrent();
-    }
-  };
-  const onStorageChange = (e: StorageEvent) => {
-    if (!e.key || e.key === 'eswa_active_google_user_v1') {
-      emitCurrent();
-    }
-  };
-
-  if (typeof window !== 'undefined') {
-    window.addEventListener('eswa-google-user-changed', onCustomChange);
-    window.addEventListener('storage', onStorageChange);
-  }
-
-  const unsubFirebase = onAuthStateChanged(auth, (u) => {
-    if (u) {
-      const mapped = mapFirebaseUserToAccountInfo(u);
-      if (mapped) {
-        try {
-          localStorage.setItem('eswa_active_google_user_v1', JSON.stringify(mapped));
-          localStorage.removeItem('eswa_google_user_explicitly_signed_out_v1');
-        } catch {
-          // Ignore
-        }
-      }
-      callback(mapped);
-    } else {
-      callback(getSavedGoogleUser());
-    }
-  });
-
-  return () => {
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('eswa-google-user-changed', onCustomChange);
-      window.removeEventListener('storage', onStorageChange);
-    }
-    unsubFirebase();
-  };
+  callback(null);
+  return () => {};
 }
 
 export type SyncableGoogleUser =
-  | User
   | GoogleUserAccountInfo
   | { uid: string; email?: string | null; displayName?: string | null };
 
-// Concurrency Mutex to serialize and merge simultaneous cloud sync requests
-let activeSyncPromise: Promise<{ synced: boolean; quotaExceeded?: boolean; message: string }> | null = null;
-let queuedSyncUser: (SyncableGoogleUser | null) | undefined = undefined;
-let isSyncQueued = false;
-
 export async function syncUserWorkspaceToCloud(
-  explicitUser?: SyncableGoogleUser | null
+  _explicitUser?: SyncableGoogleUser | null
 ): Promise<{ synced: boolean; quotaExceeded?: boolean; message: string }> {
-  if (activeSyncPromise) {
-    isSyncQueued = true;
-    queuedSyncUser = explicitUser;
-    return activeSyncPromise.then(async () => {
-      if (isSyncQueued) {
-        isSyncQueued = false;
-        const userToSync = queuedSyncUser;
-        queuedSyncUser = undefined;
-        return executeSyncUserWorkspaceToCloud(userToSync);
-      }
-      return { synced: true, message: 'Synced workspace to Gmail cloud.' };
-    });
-  }
-
-  activeSyncPromise = executeSyncUserWorkspaceToCloud(explicitUser).finally(() => {
-    activeSyncPromise = null;
-  });
-  return activeSyncPromise;
-}
-
-async function executeSyncUserWorkspaceToCloud(
-  explicitUser?: SyncableGoogleUser | null
-): Promise<{ synced: boolean; quotaExceeded?: boolean; message: string }> {
-  const user = explicitUser || auth.currentUser || getSavedGoogleUser();
-  if (!user || !user.uid) {
-    return { synced: false, message: 'Please add your Gmail account first to sync.' };
-  }
-  const pkg = buildCompleteEswaAppPackage(user);
-  // Save full per-user snapshot locally first (always guaranteed)
-  try {
-    localStorage.setItem(`eswa_user_workspace_local_${user.uid}`, JSON.stringify(pkg));
-  } catch {
-    // Ignore local quota errors
-  }
-
-  if (!isGmailCloudSyncEnabled()) {
-    return {
-      synced: false,
-      message: 'Local Storage Only mode active. Enable Gmail Sync to upload to cloud.',
-    };
-  }
-
-  if (firestoreQuotaExceeded) {
-    return {
-      synced: false,
-      quotaExceeded: true,
-      message: 'Data saved safely in Local Storage. Cloud quota limit reached — retry later or export .eswa.json.',
-    };
-  }
-
-  const firebaseCurrent = auth.currentUser;
-  if (!firebaseCurrent || !firebaseCurrent.emailVerified) {
-    return {
-      synced: false,
-      message: 'Saved locally for this email. Complete Google Sign-In popup in browser to sync across apps.',
-    };
-  }
-
-  if (firestoreCloudPermissionDenied) {
-    return {
-      synced: false,
-      message: 'Saved in Local Storage. Cloud write permission unavailable for this session.',
-    };
-  }
-
-  try {
-    const targetUid = firebaseCurrent.uid;
-    const payloadJson = buildCloudSafePayloadJson(pkg);
-    const docRef = doc(db, 'user_workspaces', targetUid);
-    await setDoc(
-      docRef,
-      {
-        uid: targetUid,
-        email: (firebaseCurrent.email || user.email || 'user@gmail.com').slice(0, 160),
-        displayName: (firebaseCurrent.displayName || user.displayName || user.email || 'ESWA Geologist').slice(0, 160),
-        updatedAtIso: new Date().toISOString(),
-        payloadJson,
-      },
-      { merge: true }
-    );
-    return { synced: true, message: `Synced all local data to ${firebaseCurrent.email || user.email}.` };
-  } catch (err) {
-    markFirestoreCloudPermissionDenied(err);
-    if (isQuotaOrRateLimitError(err)) {
-      return {
-        synced: false,
-        quotaExceeded: true,
-        message: 'Saved safely in Local Storage. Cloud quota limit reached — please retry later.',
-      };
-    }
-    return { synced: false, message: 'Saved safely in Local Storage (cloud sync paused).' };
-  }
+  return {
+    synced: false,
+    message: '100% Offline Local Storage mode active.',
+  };
 }
 
 export async function restoreUserWorkspaceFromCloudOrLocal(
-  explicitUser?: SyncableGoogleUser | null,
-  options?: { allowCloud?: boolean; autoPushIfEmpty?: boolean }
+  _explicitUser?: SyncableGoogleUser | null,
+  _options?: { allowCloud?: boolean; autoPushIfEmpty?: boolean }
 ): Promise<EswaPackageImportSummary | null> {
-  const user = explicitUser || auth.currentUser || getSavedGoogleUser();
-  if (!user?.uid) return null;
-
-  let restoredSummary: EswaPackageImportSummary | null = null;
-
-  // 1. Check local per-user full cache first (includes full photos)
-  try {
-    const localRaw = localStorage.getItem(`eswa_user_workspace_local_${user.uid}`);
-    if (localRaw) {
-      const localPkg = JSON.parse(localRaw);
-      if (localPkg && localPkg.packageType === 'ESWA_COMPLETE_APP_PACKAGE_V1') {
-        restoredSummary = applyImportedEswaPayload(localPkg, 'merge');
-      }
-    }
-  } catch {
-    // Ignore
-  }
-
-  if (options?.allowCloud === false || !isCloudFirestoreAvailable()) {
-    return restoredSummary;
-  }
-
-  const firebaseCurrent = auth.currentUser;
-  if (!firebaseCurrent || !firebaseCurrent.emailVerified) {
-    return restoredSummary;
-  }
-
-  // 2. Fetch Firestore `/user_workspaces/{uid}` strictly when cloud sync is enabled & verified
-  try {
-    const docRef = doc(db, 'user_workspaces', firebaseCurrent.uid);
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      const data = snap.data();
-      if (data?.payloadJson) {
-        const cloudPkg = JSON.parse(data.payloadJson);
-        restoredSummary = applyImportedEswaPayload(cloudPkg, 'merge');
-        return restoredSummary;
-      }
-    } else if (options?.autoPushIfEmpty) {
-      await syncUserWorkspaceToCloud(firebaseCurrent);
-    }
-  } catch (err) {
-    markFirestoreCloudPermissionDenied(err);
-  }
-  return restoredSummary;
+  return null;
 }
 
 export async function pullUserWorkspaceFromCloud(): Promise<{
@@ -1551,44 +1295,14 @@ export async function pullUserWorkspaceFromCloud(): Promise<{
   summary: EswaPackageImportSummary | null;
   quotaExceeded?: boolean;
 }> {
-  const user = auth.currentUser || getSavedGoogleUser();
-  if (!user || !isGmailCloudSyncEnabled()) {
-    return { pulled: false, updatedLocal: false, summary: null };
-  }
-  const summary = await restoreUserWorkspaceFromCloudOrLocal(user, {
-    allowCloud: true,
-    autoPushIfEmpty: false,
-  });
-  return {
-    pulled: Boolean(summary),
-    updatedLocal: Boolean(summary),
-    summary,
-    quotaExceeded: firestoreQuotaExceeded,
-  };
+  return { pulled: false, updatedLocal: false, summary: null };
 }
 
 export function getSavedGoogleUser(): GoogleUserAccountInfo | null {
-  if (auth.currentUser) {
-    return mapFirebaseUserToAccountInfo(auth.currentUser);
-  }
-  if (typeof window !== 'undefined') {
-    try {
-      const saved = localStorage.getItem('eswa_active_google_user_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved) as GoogleUserAccountInfo;
-        if (parsed && parsed.email && parsed.uid) {
-          return parsed;
-        }
-      }
-    } catch {
-      // Ignore
-    }
-  }
-  // Local-storage-only by default: NEVER auto-synthesize a Gmail session unless user explicitly signs in.
   return null;
 }
 
-export async function signInWithGoogleAccount(options?: {
+export async function signInWithGoogleAccount(_options?: {
   email?: string;
   displayName?: string;
   preferPopup?: boolean;
@@ -1598,111 +1312,15 @@ export async function signInWithGoogleAccount(options?: {
   requiresEmailPrompt?: boolean;
   error?: string;
 }> {
-  try {
-    resetCloudSyncGuards();
-
-    // Case 1: Direct Google Email + Display Name sign-in (local-first fallback for APK/EXE/restricted WebView)
-    if (options?.email && options.email.trim().includes('@')) {
-      const cleanEmail = options.email.trim().toLowerCase();
-      const derivedName =
-        options.displayName?.trim() ||
-        getLocalActivatedSession()?.fullName?.trim() ||
-        cleanEmail
-          .split('@')[0]
-          .replace(/[._-]+/g, ' ')
-          .replace(/\b\w/g, (c) => c.toUpperCase());
-
-      const directAccount: GoogleUserAccountInfo = {
-        uid: computeGoogleUserUidFromEmail(cleanEmail),
-        email: cleanEmail,
-        displayName: derivedName,
-        photoURL: null,
-      };
-      setGmailCloudSyncEnabled(true);
-      saveGoogleUserSessionLocally(directAccount);
-      const restoredSummary = await restoreUserWorkspaceFromCloudOrLocal(directAccount, {
-        allowCloud: Boolean(auth.currentUser?.emailVerified),
-        autoPushIfEmpty: false,
-      });
-      return {
-        user: directAccount,
-        restoredSummary,
-      };
-    }
-
-    // Case 2: If already signed into Firebase Auth and not switching accounts
-    if (auth.currentUser && !options?.preferPopup) {
-      setGmailCloudSyncEnabled(true);
-      const acc = mapFirebaseUserToAccountInfo(auth.currentUser);
-      if (acc) {
-        saveGoogleUserSessionLocally(acc);
-      }
-      const restoredSummary = await restoreUserWorkspaceFromCloudOrLocal(auth.currentUser, {
-        allowCloud: true,
-        autoPushIfEmpty: false,
-      });
-      return { user: acc, restoredSummary };
-    }
-
-    // Case 3: Native Firebase Google Sign-In Popup (required for cross-app verified Gmail cloud sync)
-    let firebaseUser: User | null = null;
-    if (!isEmbeddedWebViewOrRestrictedOrigin()) {
-      try {
-        const provider = new GoogleAuthProvider();
-        provider.setCustomParameters({ prompt: 'select_account' });
-        const cred = await signInWithPopup(auth, provider);
-        firebaseUser = cred.user;
-      } catch (popupErr: any) {
-        const errCode = String(popupErr?.code || popupErr?.message || '');
-        if (errCode.includes('popup-closed-by-user') || errCode.includes('cancelled-popup-request')) {
-          return {
-            user: null,
-            restoredSummary: null,
-            requiresEmailPrompt: true,
-          };
-        }
-        console.info(
-          'Browser or domain restricted OAuth popup:',
-          errCode
-        );
-      }
-    }
-
-    if (firebaseUser) {
-      setGmailCloudSyncEnabled(true);
-      const acc = mapFirebaseUserToAccountInfo(firebaseUser);
-      if (acc) {
-        saveGoogleUserSessionLocally(acc);
-      }
-      const restoredSummary = await restoreUserWorkspaceFromCloudOrLocal(firebaseUser, {
-        allowCloud: true,
-        autoPushIfEmpty: false,
-      });
-      return {
-        user: acc,
-        restoredSummary,
-      };
-    }
-
-    return {
-      user: null,
-      restoredSummary: null,
-      requiresEmailPrompt: true,
-    };
-  } catch (err: any) {
-    return {
-      user: null,
-      restoredSummary: null,
-      requiresEmailPrompt: true,
-      error: err?.message || 'Please enter your Google Email to continue.',
-    };
-  }
+  return {
+    user: null,
+    restoredSummary: null,
+    error: 'Google Account sign-in has been removed in offline mode.',
+  };
 }
 
 export async function signOutGoogleAccount(): Promise<void> {
-  setGmailCloudSyncEnabled(false);
   saveGoogleUserSessionLocally(null);
-  await signOut(auth).catch(() => {});
 }
 
 // ============================================================================
@@ -1857,22 +1475,6 @@ export async function lookupDeviceDirectoryEntry(
   if (!cleanId || cleanId.length < 3) {
     return { found: false, displayName: '', email: '' };
   }
-  if (!isCloudFirestoreAvailable() || !auth.currentUser?.emailVerified) {
-    return { found: false, displayName: '', email: '' };
-  }
-  try {
-    const snap = await getDoc(doc(db, 'device_directory', cleanId));
-    if (snap.exists()) {
-      const d = snap.data() as any;
-      return {
-        found: true,
-        displayName: String(d.displayName || 'ESWA Geologist'),
-        email: String(d.email || ''),
-      };
-    }
-  } catch (err) {
-    markFirestoreCloudPermissionDenied(err);
-  }
   return { found: false, displayName: '', email: '' };
 }
 
@@ -1891,39 +1493,6 @@ export async function registerOrUpdateUserDeviceId(
     localStorage.setItem(`${LOCAL_CUSTOM_ALIAS_STORAGE_KEY}${keySuffix}`, finalAlias);
   } catch {
     // Ignore
-  }
-
-  if (
-    user?.uid &&
-    isCloudFirestoreAvailable() &&
-    auth.currentUser?.emailVerified &&
-    auth.currentUser.uid === user.uid
-  ) {
-    try {
-      const nowIso = new Date().toISOString();
-      const dirRef = doc(db, 'device_directory', deviceId);
-      await setDoc(dirRef, {
-        deviceId,
-        customAlias: finalAlias,
-        uid: user.uid,
-        email: (user.email || '').slice(0, 160),
-        displayName: (user.displayName || user.email || 'ESWA Geologist').slice(0, 120),
-        updatedAtIso: nowIso,
-      });
-      if (finalAlias && finalAlias.length >= 3 && finalAlias !== deviceId) {
-        const aliasRef = doc(db, 'device_directory', finalAlias);
-        await setDoc(aliasRef, {
-          deviceId: finalAlias,
-          customAlias: deviceId,
-          uid: user.uid,
-          email: (user.email || '').slice(0, 160),
-          displayName: (user.displayName || user.email || 'ESWA Geologist').slice(0, 120),
-          updatedAtIso: nowIso,
-        });
-      }
-    } catch (err) {
-      markFirestoreCloudPermissionDenied(err);
-    }
   }
 
   return { deviceId, customAlias: finalAlias };
@@ -2293,7 +1862,7 @@ export async function sendFacePackageToDeviceId(params: {
     throw new Error('Please enter a valid Reviewer / Recipient Device ID (e.g. ESWA-742).');
   }
 
-  const currentUser = params.user || mapFirebaseUserToAccountInfo(auth.currentUser);
+  const currentUser = params.user || null;
   const { deviceId: senderDeviceId } = getLocalUserDeviceId(
     currentUser?.uid,
     currentUser?.email
@@ -2348,21 +1917,12 @@ export async function sendFacePackageToDeviceId(params: {
     ...localList.filter((t) => t.transferId !== transferId),
   ]);
 
-  // Also write to Firestore `/device_transfers/{transferId}` for cross-device real-time delivery
-  if (!firestoreCloudPermissionDenied) {
-    try {
-      await setDoc(doc(db, 'device_transfers', transferId), transferRecord);
-    } catch {
-      markFirestoreCloudPermissionDenied();
-    }
-  }
-
   return {
     ok: true,
     transfer: transferRecord,
     message:
       params.transferType === 'REVIEW_REQUEST'
-        ? `Sent ${transferRecord.chainageLabel} to Reviewer Device ID [${cleanRecipient}] for approval.`
+        ? `Sent ${transferRecord.chainageLabel} to Reviewer Device ID [${cleanRecipient}] for local approval.`
         : `Exported & sent ${transferRecord.chainageLabel} to Device ID [${cleanRecipient}].`,
   };
 }
@@ -2392,25 +1952,6 @@ export async function submitReviewerDecisionOnTransfer(params: {
 
   // Sync decision to local FieldMappingStoreState if the round exists on this device
   syncTransferDecisionIntoLocalRound(updated);
-
-  // Update Firestore `/device_transfers/{transferId}` so the sender receives real-time notification
-  if (!firestoreCloudPermissionDenied) {
-    try {
-      await setDoc(
-        doc(db, 'device_transfers', updated.transferId),
-        {
-          status: updated.status,
-          reviewerRemarks: updated.reviewerRemarks,
-          reviewerName: updated.reviewerName,
-          reviewerSign: updated.reviewerSign,
-          updatedAtIso: updated.updatedAtIso,
-        },
-        { merge: true }
-      );
-    } catch {
-      markFirestoreCloudPermissionDenied();
-    }
-  }
 
   return updated;
 }
@@ -2614,56 +2155,9 @@ export function subscribeToDeviceTransfersAndNotifications(params: {
   window.addEventListener('eswa-device-transfer-updated', onLocalEvent);
   window.addEventListener('storage', onLocalEvent);
 
-  let unsubIncoming: (() => void) | null = null;
-  let unsubOutgoing: (() => void) | null = null;
-
-  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
-    try {
-      const qInc = query(
-        collection(db, 'device_transfers'),
-        where('recipientDeviceId', '==', cleanId)
-      );
-      unsubIncoming = onSnapshot(
-        qInc,
-        (snap) => {
-          cloudIncoming = snap.docs.map((d) => d.data() as EswaDeviceTransferRecord);
-          recomputeAndEmit();
-        },
-        (err) => {
-          markFirestoreCloudPermissionDenied(err);
-        }
-      );
-
-      const qOut = query(
-        collection(db, 'device_transfers'),
-        where('senderDeviceId', '==', cleanId)
-      );
-      unsubOutgoing = onSnapshot(
-        qOut,
-        (snap) => {
-          cloudOutgoing = snap.docs.map((d) => d.data() as EswaDeviceTransferRecord);
-          recomputeAndEmit();
-        },
-        (err) => {
-          markFirestoreCloudPermissionDenied(err);
-        }
-      );
-    } catch (err) {
-      markFirestoreCloudPermissionDenied(err);
-    }
-  }
-
   return () => {
     window.removeEventListener('eswa-device-transfer-updated', onLocalEvent);
     window.removeEventListener('storage', onLocalEvent);
-    window.setTimeout(() => {
-      try {
-        if (unsubIncoming) unsubIncoming();
-        if (unsubOutgoing) unsubOutgoing();
-      } catch {
-        // Ignore unlisten race
-      }
-    }, 250);
   };
 }
 
@@ -2818,23 +2312,6 @@ export async function createSharedCollaborationProject(params: {
   saveSharedProjectToStore(newProject);
   setActiveSharedProject(newProject);
 
-  // Sync to Firestore if online
-  if (!firestoreCloudPermissionDenied) {
-    try {
-      await setDoc(doc(db, 'shared_projects', id), newProject);
-      // Also save lookup by join code
-      await setDoc(doc(db, 'project_join_codes', joinCode), {
-        projectId: id,
-        joinCode,
-        projectName: newProject.projectName,
-        tunnelLocation: newProject.tunnelLocation,
-        createdAt: nowIso,
-      });
-    } catch {
-      markFirestoreCloudPermissionDenied();
-    }
-  }
-
   return newProject;
 }
 
@@ -2852,38 +2329,16 @@ export async function joinProjectByCode(params: {
   const nowIso = new Date().toISOString();
   const role: ProjectOrganizationRole = params.userRole || 'Contractor';
 
-  // 1. Try local cache first
+  // 1. Try local cache
   const existingList = listStoredSharedProjects();
-  let project = existingList.find(
+  const project = existingList.find(
     (p) => p.joinCode.toUpperCase() === cleanCode || p.id.toUpperCase() === cleanCode
   );
-
-  // 2. Try Firestore lookup
-  if (!project && !firestoreCloudPermissionDenied) {
-    try {
-      const codeSnap = await getDoc(doc(db, 'project_join_codes', cleanCode));
-      if (codeSnap.exists()) {
-        const lookup = codeSnap.data() as any;
-        const targetId = lookup.projectId || `PRJ-${cleanCode}`;
-        const projSnap = await getDoc(doc(db, 'shared_projects', targetId));
-        if (projSnap.exists()) {
-          project = projSnap.data() as SharedProjectCollaborationRecord;
-        }
-      } else {
-        const directSnap = await getDoc(doc(db, 'shared_projects', `PRJ-${cleanCode}`));
-        if (directSnap.exists()) {
-          project = directSnap.data() as SharedProjectCollaborationRecord;
-        }
-      }
-    } catch {
-      markFirestoreCloudPermissionDenied();
-    }
-  }
 
   if (!project) {
     return {
       success: false,
-      message: `Project code "${cleanCode}" not found. Verify the code with the project administrator.`,
+      message: `Project code "${cleanCode}" not found in local storage.`,
     };
   }
 
@@ -2916,24 +2371,10 @@ export async function joinProjectByCode(params: {
   saveSharedProjectToStore(project);
   setActiveSharedProject(project);
 
-  if (!firestoreCloudPermissionDenied) {
-    try {
-      await updateDoc(doc(db, 'shared_projects', project.id), {
-        allowedDeviceIds: project.allowedDeviceIds,
-        contractorDevices: project.contractorDevices,
-        pmcDevices: project.pmcDevices,
-        clientDevices: project.clientDevices,
-        lastSyncTimestamp: nowIso,
-      });
-    } catch {
-      markFirestoreCloudPermissionDenied();
-    }
-  }
-
   return {
     success: true,
     project,
-    message: `Connected successfully to "${project.projectName}" as ${role}!`,
+    message: `Connected locally to "${project.projectName}" as ${role}.`,
   };
 }
 
@@ -2947,17 +2388,7 @@ export async function allocateDeviceToProjectRole(params: {
   const cleanDeviceId = normalizeDeviceIdInput(params.targetDeviceId);
   const nowIso = new Date().toISOString();
 
-  let project = listStoredSharedProjects().find((p) => p.id === params.projectId);
-  if (!project && !firestoreCloudPermissionDenied) {
-    try {
-      const snap = await getDoc(doc(db, 'shared_projects', params.projectId));
-      if (snap.exists()) {
-        project = snap.data() as SharedProjectCollaborationRecord;
-      }
-    } catch {
-      markFirestoreCloudPermissionDenied();
-    }
-  }
+  const project = listStoredSharedProjects().find((p) => p.id === params.projectId);
 
   if (!project) {
     throw new Error('Project not found');
@@ -2976,7 +2407,6 @@ export async function allocateDeviceToProjectRole(params: {
   allowed.add(cleanDeviceId);
   project.allowedDeviceIds = Array.from(allowed);
 
-  // Remove from other roles first
   project.contractorDevices = (project.contractorDevices || []).filter(
     (d) => d.deviceId !== cleanDeviceId
   );
@@ -2994,20 +2424,6 @@ export async function allocateDeviceToProjectRole(params: {
   project.lastSyncTimestamp = nowIso;
   saveSharedProjectToStore(project);
 
-  if (!firestoreCloudPermissionDenied) {
-    try {
-      await updateDoc(doc(db, 'shared_projects', project.id), {
-        allowedDeviceIds: project.allowedDeviceIds,
-        contractorDevices: project.contractorDevices,
-        pmcDevices: project.pmcDevices,
-        clientDevices: project.clientDevices,
-        lastSyncTimestamp: nowIso,
-      });
-    } catch {
-      markFirestoreCloudPermissionDenied();
-    }
-  }
-
   return project;
 }
 
@@ -3016,7 +2432,7 @@ export async function removeAllocatedDeviceFromProject(params: {
   targetDeviceId: string;
 }): Promise<SharedProjectCollaborationRecord> {
   const cleanId = normalizeDeviceIdInput(params.targetDeviceId);
-  let project = listStoredSharedProjects().find((p) => p.id === params.projectId);
+  const project = listStoredSharedProjects().find((p) => p.id === params.projectId);
   if (!project) throw new Error('Project not found');
 
   project.contractorDevices = (project.contractorDevices || []).filter((d) => d.deviceId !== cleanId);
@@ -3026,20 +2442,6 @@ export async function removeAllocatedDeviceFromProject(params: {
   project.lastSyncTimestamp = new Date().toISOString();
 
   saveSharedProjectToStore(project);
-
-  if (!firestoreCloudPermissionDenied) {
-    try {
-      await updateDoc(doc(db, 'shared_projects', project.id), {
-        allowedDeviceIds: project.allowedDeviceIds,
-        contractorDevices: project.contractorDevices,
-        pmcDevices: project.pmcDevices,
-        clientDevices: project.clientDevices,
-        lastSyncTimestamp: project.lastSyncTimestamp,
-      });
-    } catch {
-      markFirestoreCloudPermissionDenied();
-    }
-  }
 
   return project;
 }
@@ -3059,39 +2461,9 @@ export function subscribeToSharedProject(
   window.addEventListener('eswa-shared-projects-updated', onCustom);
   window.addEventListener('storage', onCustom);
 
-  let unsub: (() => void) | null = null;
-  if (isCloudFirestoreAvailable() && auth.currentUser?.emailVerified) {
-    try {
-      unsub = onSnapshot(
-        doc(db, 'shared_projects', projectId),
-        (snap) => {
-          if (snap.exists()) {
-            const cloudData = snap.data() as SharedProjectCollaborationRecord;
-            saveSharedProjectToStore(cloudData);
-            onUpdate(cloudData);
-          }
-        },
-        (err) => {
-          markFirestoreCloudPermissionDenied(err);
-        }
-      );
-    } catch (err) {
-      markFirestoreCloudPermissionDenied(err);
-    }
-  }
-
   return () => {
     window.removeEventListener('eswa-shared-projects-updated', onCustom);
     window.removeEventListener('storage', onCustom);
-    if (unsub) {
-      window.setTimeout(() => {
-        try {
-          unsub?.();
-        } catch {
-          // Ignore unlisten race
-        }
-      }, 250);
-    }
   };
 }
 
@@ -3275,14 +2647,6 @@ export function syncGeologistProfileFromRegisteredUser(input: {
   try {
     localStorage.setItem(ESWA_GEOLOGIST_PROFILES_KEY, JSON.stringify(nextList));
     localStorage.setItem(ESWA_ACTIVE_PROFILE_KEY, updatedProfile.id);
-    if (input.email && input.email.includes('@')) {
-      saveGoogleUserSessionLocally({
-        uid: computeGoogleUserUidFromEmail(input.email),
-        email: input.email.trim().toLowerCase(),
-        displayName: cleanName,
-        photoURL: null,
-      });
-    }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('eswa-geologist-profile-changed', { detail: updatedProfile })
@@ -3428,8 +2792,7 @@ export function stampGeologistSignatureIntoRound(
   return updated;
 }
 
-export { onAuthStateChanged, auth };
-export type { User as FirebaseGoogleUser };
+export type FirebaseGoogleUser = GoogleUserAccountInfo;
 
 // ============================================================================
 // AI TRAINING TELEMETRY & MASTER ADMIN DATASET HUB ENGINE
@@ -3575,12 +2938,10 @@ export async function syncMappingForAiTraining(
       const { pcHardwareId } = getOrGeneratePcHardwareId();
       const activeProfile = getActiveGeologistProfile();
       const userEmail =
-        auth.currentUser?.email ||
         activeProfile?.email ||
         localStorage.getItem('eswa_last_login_user_id') ||
         'anonymous@tunnelmapper.app';
       const userId =
-        auth.currentUser?.uid ||
         activeProfile?.id ||
         (pcHardwareId ? `DEV_${pcHardwareId.slice(0, 16)}` : 'GUEST_USER');
 
@@ -3651,39 +3012,7 @@ export async function syncMappingForAiTraining(
  * Flushes pending offline telemetry items to Firestore only when explicitly invoked by verified user/admin.
  */
 export async function flushOfflineAiTelemetryQueue(): Promise<number> {
-  if (
-    typeof window === 'undefined' ||
-    !isCloudFirestoreAvailable() ||
-    !auth.currentUser?.emailVerified
-  ) {
-    return 0;
-  }
-  try {
-    const raw = localStorage.getItem(AI_TELEMETRY_OFFLINE_QUEUE_KEY);
-    if (!raw) return 0;
-    const queue: AiTrainingTelemetryRecord[] = JSON.parse(raw);
-    if (!queue.length) return 0;
-
-    let synced = 0;
-    const remaining: AiTrainingTelemetryRecord[] = [];
-    for (const item of queue) {
-      if (!isCloudFirestoreAvailable()) {
-        remaining.push(item);
-        continue;
-      }
-      try {
-        await setDoc(doc(db, 'ai_training_telemetry', item.id), item);
-        synced++;
-      } catch (err) {
-        markFirestoreCloudPermissionDenied(err);
-        remaining.push(item);
-      }
-    }
-    localStorage.setItem(AI_TELEMETRY_OFFLINE_QUEUE_KEY, JSON.stringify(remaining));
-    return synced;
-  } catch {
-    return 0;
-  }
+  return 0;
 }
 
 /**
@@ -3968,23 +3297,7 @@ export async function fetchAiTrainingTelemetryRecords(
     }
   };
 
-  if (firestoreCloudPermissionDenied) {
-    return readLocalTelemetry();
-  }
-
-  try {
-    const q = query(
-      collection(db, 'ai_training_telemetry'),
-      orderBy('timestamp', 'desc'),
-      limit(300)
-    );
-
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as AiTrainingTelemetryRecord);
-  } catch {
-    markFirestoreCloudPermissionDenied();
-    return readLocalTelemetry();
-  }
+  return readLocalTelemetry();
 }
 
 /**
@@ -4015,17 +3328,7 @@ export async function deleteAiTrainingTelemetryRecord(
     // Ignore
   }
 
-  if (firestoreCloudPermissionDenied) {
-    return true;
-  }
-
-  try {
-    await deleteDoc(doc(db, 'ai_training_telemetry', recordId));
-    return true;
-  } catch {
-    markFirestoreCloudPermissionDenied();
-    return true;
-  }
+  return true;
 }
 
 /**

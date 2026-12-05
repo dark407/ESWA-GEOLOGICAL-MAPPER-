@@ -137,12 +137,6 @@ import {
 } from './engine/softwareLicensingEngine';
 import { useResponsiveLayout } from './hooks/useResponsiveLayout';
 import { FieldMappingModeWorkspace } from './components/FieldMappingModeWorkspace';
-import { DigitalTwinTunnelBetaWorkspace } from './components/DigitalTwinTunnelBetaWorkspace';
-import { DigitalTwinContinuous3DLogWorkspace } from './components/DigitalTwinContinuous3DLogWorkspace';
-import {
-  loadDigitalTwinBetaStore,
-  saveDigitalTwinBetaStore,
-} from './engine/digitalTwin20PhotoEngine';
 import { CoreLoggingWorkspace } from './components/CoreLoggingWorkspace';
 import { DeviceIdAndNotificationHeaderWidget } from './components/DeviceIdReviewAndNotificationCenter';
 import { GlobalSettingsModal } from './components/GlobalSettingsModal';
@@ -158,19 +152,13 @@ import { TunnelMonitoringModal } from './components/TunnelMonitoringModal';
 import { DataStorageTabId } from './components/OverbreakAndProjectMemoryPanel';
 import {
   getActiveGeologistProfile,
+  getLocalUserDeviceId,
   GeologistUserProfile,
-  getSavedGoogleUser,
-  GoogleUserAccountInfo,
   loadFieldMappingResumeState,
   loadPhotogrammetryResumeState,
-  pullUserWorkspaceFromCloud,
   saveFieldMappingResumeState,
   savePhotogrammetryResumeState,
-  signInWithGoogleAccount,
-  signOutGoogleAccount,
-  subscribeToGoogleUserAccount,
   syncPhotogrammetryProjectForAiTraining,
-  syncUserWorkspaceToCloud,
 } from './engine/userCloudAndPackageEngine';
 import {
   buildCompatibleGeometryFromSurfaceParams,
@@ -348,10 +336,6 @@ export default function App({
   const [isBootLoading, setIsBootLoading] = useState<boolean>(true);
   const [hasSavedDraft, setHasSavedDraft] = useState<boolean>(() => Boolean(initialDraft));
   const [isFieldMappingModeOpen, setIsFieldMappingModeOpen] = useState<boolean>(false);
-  const [isDigitalTwinBetaOpen, setIsDigitalTwinBetaOpen] = useState<boolean>(false);
-  const [resumeDigitalTwinBeta, setResumeDigitalTwinBeta] = useState<boolean>(false);
-  const [isDigitalTwinContinuousLogOpen, setIsDigitalTwinContinuousLogOpen] =
-    useState<boolean>(false);
   const [isCoreLoggingOpen, setIsCoreLoggingOpen] = useState<boolean>(false);
   const [resumeFieldAtLastStage, setResumeFieldAtLastStage] = useState<boolean>(false);
   const [activeFieldWorkflowMode, setActiveFieldWorkflowMode] = useState<
@@ -375,28 +359,14 @@ export default function App({
   const [shortcutsModalDefaultTab, setShortcutsModalDefaultTab] = useState<'shortcuts' | 'permissions'>('shortcuts');
   const [backToastMessage, setBackToastMessage] = useState<string | null>(null);
 
-  // Google Email Login & Cloud Workspace Synchronization State
-  const [googleUser, setGoogleUser] = useState<GoogleUserAccountInfo | null>(() =>
-    getSavedGoogleUser()
-  );
-  const [isAuthBusy, setIsAuthBusy] = useState<boolean>(false);
-  const [cloudSyncStatus, setCloudSyncStatus] = useState<string>('');
-  const [isAccountMenuOpen, setIsAccountMenuOpen] = useState<boolean>(false);
-
   useEffect(() => {
     const handleWorkspaceSynced = () => {
       setSavedProjects(loadSavedProjectsFromMemory());
       setSavedGeometries(loadSavedDesignGeometries());
-      setCloudSyncStatus('Synced workspace with Gmail account');
     };
     window.addEventListener('eswa-workspace-synced', handleWorkspaceSynced);
-
-    const unsub = subscribeToGoogleUserAccount((userInfo) => {
-      setGoogleUser(userInfo);
-    });
     return () => {
       window.removeEventListener('eswa-workspace-synced', handleWorkspaceSynced);
-      unsub();
     };
   }, []);
 
@@ -580,13 +550,11 @@ export default function App({
     isFieldMappingModeOpen: boolean;
     activeFieldWorkflowMode: 'field_mapping' | 'photo_mapping';
     activeMappingDomain: MappingDomainType;
-    isDigitalTwinBetaOpen: boolean;
-    isDigitalTwinContinuousLogOpen: boolean;
     isCoreLoggingOpen: boolean;
   }
 
   const getTopWindowKey = (s: TopWindowSnapshot) =>
-    `${s.industryMode}|${s.screen}|${s.isFieldMappingModeOpen}|${s.activeFieldWorkflowMode}|${s.activeMappingDomain}|${s.isDigitalTwinBetaOpen}|${s.isDigitalTwinContinuousLogOpen}|${s.isCoreLoggingOpen}`;
+    `${s.industryMode}|${s.screen}|${s.isFieldMappingModeOpen}|${s.activeFieldWorkflowMode}|${s.activeMappingDomain}|${s.isCoreLoggingOpen}`;
 
   const windowHistoryStackRef = useRef<TopWindowSnapshot[]>([]);
   const prevTopWindowRef = useRef<TopWindowSnapshot>({
@@ -595,8 +563,6 @@ export default function App({
     isFieldMappingModeOpen,
     activeFieldWorkflowMode,
     activeMappingDomain,
-    isDigitalTwinBetaOpen,
-    isDigitalTwinContinuousLogOpen,
     isCoreLoggingOpen,
   });
   const isRestoringTopWindowRef = useRef<boolean>(false);
@@ -608,8 +574,6 @@ export default function App({
       isFieldMappingModeOpen,
       activeFieldWorkflowMode,
       activeMappingDomain,
-      isDigitalTwinBetaOpen,
-      isDigitalTwinContinuousLogOpen,
       isCoreLoggingOpen,
     };
     if (isRestoringTopWindowRef.current) {
@@ -633,8 +597,6 @@ export default function App({
     isFieldMappingModeOpen,
     activeFieldWorkflowMode,
     activeMappingDomain,
-    isDigitalTwinBetaOpen,
-    isDigitalTwinContinuousLogOpen,
     isCoreLoggingOpen,
   ]);
 
@@ -652,11 +614,8 @@ export default function App({
       setActiveFieldWorkflowMode(prev.activeFieldWorkflowMode);
       setActiveMappingDomain(prev.activeMappingDomain);
       setResumeFieldAtLastStage(prev.isFieldMappingModeOpen);
-      setResumeDigitalTwinBeta(prev.isDigitalTwinBetaOpen);
       setIsCoreLoggingOpen(prev.isCoreLoggingOpen);
       setIsFieldMappingModeOpen(prev.isFieldMappingModeOpen);
-      setIsDigitalTwinContinuousLogOpen(prev.isDigitalTwinContinuousLogOpen);
-      setIsDigitalTwinBetaOpen(prev.isDigitalTwinBetaOpen);
       setScreen(prev.screen);
       return;
     }
@@ -665,9 +624,6 @@ export default function App({
     setIsCoreLoggingOpen(false);
     setIsFieldMappingModeOpen(false);
     setResumeFieldAtLastStage(false);
-    setIsDigitalTwinContinuousLogOpen(false);
-    setIsDigitalTwinBetaOpen(false);
-    setResumeDigitalTwinBeta(false);
     if (screen === 'mapping') {
       setScreen('drive_and_photos');
     } else if (
@@ -3072,11 +3028,36 @@ export default function App({
     }
   }, [isA3ContinuousLogOpen]);
 
+
   useEffect(() => {
-    if (isAccountMenuOpen) {
-      return registerStepBackHandler('account_menu', () => setIsAccountMenuOpen(false), 95, 'Close Account Menu');
+    if (isGlobalSettingsOpen) {
+      return registerStepBackHandler('global_settings', () => setIsGlobalSettingsOpen(false), 105, 'Close Global Settings');
     }
-  }, [isAccountMenuOpen]);
+  }, [isGlobalSettingsOpen]);
+
+  useEffect(() => {
+    if (isProjectConfigModalOpen) {
+      return registerStepBackHandler('project_config', () => setIsProjectConfigModalOpen(false), 105, 'Close Project Configuration');
+    }
+  }, [isProjectConfigModalOpen]);
+
+  useEffect(() => {
+    if (isProjectMemoryModalOpen) {
+      return registerStepBackHandler('project_memory', () => setIsProjectMemoryModalOpen(false), 105, 'Close Project Vault');
+    }
+  }, [isProjectMemoryModalOpen]);
+
+  useEffect(() => {
+    if (isTunnelMonitoringOpen) {
+      return registerStepBackHandler('tunnel_monitoring', () => setIsTunnelMonitoringOpen(false), 105, 'Close Tunnel Monitoring');
+    }
+  }, [isTunnelMonitoringOpen]);
+
+  useEffect(() => {
+    if (pendingTargetMode) {
+      return registerStepBackHandler('mode_switch_confirm', () => setPendingTargetMode(null), 115, 'Cancel Mode Switch');
+    }
+  }, [pendingTargetMode]);
 
   useEffect(() => {
     if (isCoreLoggingOpen) {
@@ -3089,18 +3070,6 @@ export default function App({
       return registerStepBackHandler('field_mapping', () => handleReturnToPreviousWindow(), 80, 'Return to Previous Window');
     }
   }, [isFieldMappingModeOpen, handleReturnToPreviousWindow]);
-
-  useEffect(() => {
-    if (isDigitalTwinBetaOpen) {
-      return registerStepBackHandler('digital_twin_beta', () => handleReturnToPreviousWindow(), 82, 'Return to Previous Window');
-    }
-  }, [isDigitalTwinBetaOpen, handleReturnToPreviousWindow]);
-
-  useEffect(() => {
-    if (isDigitalTwinContinuousLogOpen) {
-      return registerStepBackHandler('digital_twin_continuous', () => handleReturnToPreviousWindow(), 83, 'Return to Previous Window');
-    }
-  }, [isDigitalTwinContinuousLogOpen, handleReturnToPreviousWindow]);
 
   useEffect(() => {
     if (
@@ -3117,9 +3086,76 @@ export default function App({
     }
   }, [screen, handleReturnToPreviousWindow]);
 
+  const shortcutContextRef = useRef({
+    isFieldMappingModeOpen,
+    isCoreLoggingOpen,
+    isA3ContinuousLogOpen,
+    isContinuousLogSetupOpen,
+    industryMode,
+    screen,
+    hasModalOpen:
+      isShortcutsModalOpen ||
+      isExportModalOpen ||
+      isGlobalSettingsOpen ||
+      isProjectConfigModalOpen ||
+      isProjectMemoryModalOpen ||
+      isTunnelMonitoringOpen ||
+      isBruntonCompassOpen ||
+      isShiftReminderOpen ||
+      isSupportReferenceOpen ||
+      isBlastCalculatorOpen ||
+      isNatmRockMechanicsModalOpen ||
+      isProbeHoleDrillingOpen ||
+      isGroutingModalOpen ||
+      showPhotoScreenAccuracyModal ||
+      isMiningInspectorOpen ||
+      isTbmInspectorOpen ||
+      Boolean(pendingTargetMode),
+  });
+  shortcutContextRef.current = {
+    isFieldMappingModeOpen,
+    isCoreLoggingOpen,
+    isA3ContinuousLogOpen,
+    isContinuousLogSetupOpen,
+    industryMode,
+    screen,
+    hasModalOpen:
+      isShortcutsModalOpen ||
+      isExportModalOpen ||
+      isGlobalSettingsOpen ||
+      isProjectConfigModalOpen ||
+      isProjectMemoryModalOpen ||
+      isTunnelMonitoringOpen ||
+      isBruntonCompassOpen ||
+      isShiftReminderOpen ||
+      isSupportReferenceOpen ||
+      isBlastCalculatorOpen ||
+      isNatmRockMechanicsModalOpen ||
+      isProbeHoleDrillingOpen ||
+      isGroutingModalOpen ||
+      showPhotoScreenAccuracyModal ||
+      isMiningInspectorOpen ||
+      isTbmInspectorOpen ||
+      Boolean(pendingTargetMode),
+  };
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const cleanupGlobalShortcuts = initializeGlobalKeyboardShortcuts();
+
+    const isNatmTopLevelReady = () => {
+      const c = shortcutContextRef.current;
+      return (
+        !c.isFieldMappingModeOpen &&
+        !c.isCoreLoggingOpen &&
+        !c.isA3ContinuousLogOpen &&
+        !c.isContinuousLogSetupOpen &&
+        !c.hasModalOpen &&
+        c.industryMode === 'NATM' &&
+        c.screen !== 'geometry_cad' &&
+        c.screen !== 'geometry_custom'
+      );
+    };
 
     const unreg1 = registerKeyboardShortcut({
       id: 'show_cheatsheet',
@@ -3139,8 +3175,35 @@ export default function App({
       label: 'Quick Save',
       category: 'SYSTEM',
       description: 'Quick save current tunnel draft',
+      when: () => {
+        const c = shortcutContextRef.current;
+        return !c.isFieldMappingModeOpen && !c.isCoreLoggingOpen && !c.isA3ContinuousLogOpen && c.industryMode === 'NATM';
+      },
       action: () => {
         handleSaveOfflineDraft();
+      },
+    });
+
+    const unregExport = registerKeyboardShortcut({
+      id: 'export_pdf_sheet',
+      keyCombo: 'ctrl+p',
+      label: 'Export / Print PDF',
+      category: 'SYSTEM',
+      description: 'Open Engineering Log Sheet & PDF Export',
+      when: () => {
+        const c = shortcutContextRef.current;
+        return (
+          !c.isFieldMappingModeOpen &&
+          !c.isCoreLoggingOpen &&
+          !c.isA3ContinuousLogOpen &&
+          c.industryMode === 'NATM' &&
+          c.screen === 'mapping'
+        );
+      },
+      action: () => {
+        handleSaveCurrentProjectToMemory();
+        setExportModalInitialMode('FINAL_ENGINEERING_SHEET');
+        setIsExportModalOpen(true);
       },
     });
 
@@ -3150,6 +3213,7 @@ export default function App({
       label: 'Undo',
       category: 'MAPPING',
       description: 'Undo last joint trace or modification',
+      when: () => false, // Handled directly by MappingWorkspace / FieldMapping / Mining / CAD modals
       action: () => {
         handleUndo();
       },
@@ -3161,6 +3225,7 @@ export default function App({
       label: 'Redo',
       category: 'MAPPING',
       description: 'Redo previously undone action',
+      when: () => false, // Handled directly by MappingWorkspace / FieldMapping / Mining / CAD modals
       action: () => {
         handleRedo();
       },
@@ -3172,6 +3237,7 @@ export default function App({
       label: 'Redo (Alternate)',
       category: 'MAPPING',
       description: 'Redo previously undone action',
+      when: () => false, // Handled directly by MappingWorkspace / FieldMapping / Mining / CAD modals
       action: () => {
         handleRedo();
       },
@@ -3183,6 +3249,17 @@ export default function App({
       label: 'Field Mapping',
       category: 'NAVIGATION',
       description: 'Toggle rugged Field Mapping Workspace',
+      when: () => {
+        const c = shortcutContextRef.current;
+        return (
+          !c.isFieldMappingModeOpen &&
+          !c.isCoreLoggingOpen &&
+          !c.isA3ContinuousLogOpen &&
+          !c.hasModalOpen &&
+          c.industryMode === 'NATM' &&
+          c.screen === 'welcome'
+        );
+      },
       action: () => {
         setIsFieldMappingModeOpen((prev) => !prev);
       },
@@ -3194,6 +3271,7 @@ export default function App({
       label: 'Brunton Compass',
       category: 'NAVIGATION',
       description: 'Open full-screen digital Brunton Compass',
+      when: isNatmTopLevelReady,
       action: () => {
         setIsBruntonCompassOpen((prev) => !prev);
       },
@@ -3205,6 +3283,7 @@ export default function App({
       label: 'Rock Mechanics',
       category: 'NAVIGATION',
       description: 'Open NATM Rock Mechanics & Joint 3D inspector',
+      when: isNatmTopLevelReady,
       action: () => {
         setIsNatmRockMechanicsModalOpen((prev) => !prev);
       },
@@ -3216,6 +3295,7 @@ export default function App({
       label: 'NATM Mode',
       category: 'NAVIGATION',
       description: 'Switch to NATM Conventional mode',
+      when: () => isNatmTopLevelReady() && shortcutContextRef.current.screen !== 'mapping',
       action: () => {
         handleSwitchIndustryMode('NATM');
       },
@@ -3227,6 +3307,7 @@ export default function App({
       label: 'TBM Mode',
       category: 'NAVIGATION',
       description: 'Switch to TBM Mechanized mode',
+      when: () => isNatmTopLevelReady() && shortcutContextRef.current.screen !== 'mapping',
       action: () => {
         handleSwitchIndustryMode('TBM');
       },
@@ -3238,6 +3319,7 @@ export default function App({
       label: 'Mining Mode',
       category: 'NAVIGATION',
       description: 'Switch to Underground Mining mode',
+      when: () => isNatmTopLevelReady() && shortcutContextRef.current.screen !== 'mapping',
       action: () => {
         handleSwitchIndustryMode('MINING');
       },
@@ -3247,6 +3329,7 @@ export default function App({
       cleanupGlobalShortcuts();
       unreg1();
       unreg2();
+      unregExport();
       unreg3();
       unreg4();
       unreg5();
@@ -4045,8 +4128,8 @@ export default function App({
             else all.unshift(updated);
             saveAllContinuousStripDatasets(all);
           }}
-          userDeviceId={googleUser?.email || 'ESWA-LOCAL'}
-          userEmail={googleUser?.email || ''}
+          userDeviceId={getLocalUserDeviceId().deviceId || 'ESWA-LOCAL'}
+          userEmail=""
         />
       )}
     </>
@@ -4056,8 +4139,6 @@ export default function App({
     <GlobalSettingsModal
       isOpen={isGlobalSettingsOpen}
       onClose={() => setIsGlobalSettingsOpen(false)}
-      currentUser={googleUser}
-      onUserChanged={setGoogleUser}
       onActiveProfileChanged={(p) => setActiveGeologist(p)}
     />
   );
@@ -4074,8 +4155,8 @@ export default function App({
       <UserFeedbackModal
         isOpen={isUserFeedbackModalOpen}
         onClose={() => setIsUserFeedbackModalOpen(false)}
-        defaultUserName={activeGeologist?.name || googleUser?.displayName || 'Field Geologist'}
-        defaultUserEmail={activeGeologist?.email || googleUser?.email || ''}
+        defaultUserName={activeGeologist?.name || 'Field Geologist'}
+        defaultUserEmail={activeGeologist?.email || ''}
         industryMode={industryMode}
       />
     </>
@@ -4269,6 +4350,19 @@ export default function App({
     </>
   );
 
+  const keyboardShortcutsModalNode = (
+    <KeyboardShortcutsAndPermissionsModal
+      isOpen={isShortcutsModalOpen}
+      onClose={() => setIsShortcutsModalOpen(false)}
+      defaultTab={shortcutsModalDefaultTab}
+      onUndo={handleUndo}
+      onRedo={handleRedo}
+      onSave={handleSaveOfflineDraft}
+      onToggleFieldMode={() => setIsFieldMappingModeOpen((p) => !p)}
+      onToggleCompass={() => setIsBruntonCompassOpen((p) => !p)}
+    />
+  );
+
   // ============================================================================
   // GEOTECHNICAL CORE LOGGING & BOREHOLE STRIP LOG REPORT WORKSPACE
   // ============================================================================
@@ -4293,6 +4387,7 @@ export default function App({
         {projectConfigModalNode}
         {modeSwitchConfirmationModalNode}
         {userFeedbackModalNode}
+        {keyboardShortcutsModalNode}
       </>
     );
   }
@@ -4332,59 +4427,8 @@ export default function App({
         {projectConfigModalNode}
         {modeSwitchConfirmationModalNode}
         {userFeedbackModalNode}
+        {keyboardShortcutsModalNode}
       </>
-    );
-  }
-
-  // ============================================================================
-  // STANDALONE 3D DIGITAL TWIN CONTINUOUS TUNNEL LOG (MULTI-ROUND 3D CORRIDOR)
-  // ============================================================================
-  if (isDigitalTwinContinuousLogOpen) {
-    return (
-      <DigitalTwinContinuous3DLogWorkspace
-        onBackToMainMenu={handleReturnToPreviousWindow}
-        onOpenSingleRoundIn3DTwin={(
-          projectId,
-          locationId,
-          roundId,
-          targetStep = 'reconstruct_3d'
-        ) => {
-          const currentDtStore = loadDigitalTwinBetaStore();
-          saveDigitalTwinBetaStore({
-            ...currentDtStore,
-            activeProjectId: projectId,
-            activeLocationId: locationId,
-            activeRoundId: roundId,
-            lastActiveStep: targetStep,
-          });
-          setIsDigitalTwinContinuousLogOpen(false);
-          setResumeDigitalTwinBeta(true);
-          setIsDigitalTwinBetaOpen(true);
-        }}
-        onOpenSynced2DUndergroundMapping={() => {
-          setIsDigitalTwinContinuousLogOpen(false);
-          setActiveMappingDomain('TUNNEL');
-          setActiveFieldWorkflowMode('field_mapping');
-          setResumeFieldAtLastStage(true);
-          setIsFieldMappingModeOpen(true);
-        }}
-      />
-    );
-  }
-
-  // ============================================================================
-  // STANDALONE 3D DIGITAL TWIN TUNNEL (BETA) — 20-PHOTO REAL-EDGE RECONSTRUCTION
-  // ============================================================================
-  if (isDigitalTwinBetaOpen) {
-    return (
-      <DigitalTwinTunnelBetaWorkspace
-        resumeAtLastStep={resumeDigitalTwinBeta}
-        onOpenContinuous3DTwinLog={() => {
-          setIsDigitalTwinBetaOpen(false);
-          setIsDigitalTwinContinuousLogOpen(true);
-        }}
-        onBackToMainMenu={handleReturnToPreviousWindow}
-      />
     );
   }
 
@@ -4394,66 +4438,52 @@ export default function App({
   // ============================================================================
   if (screen === 'welcome' && industryMode === 'NATM') {
     return (
-      <WelcomeScreen
-        industryMode={industryMode}
-        handleSwitchIndustryMode={handleSwitchIndustryMode}
-        palette={palette}
-        isContinuous3DLoggerOpen={isContinuous3DLoggerOpen}
-        isProjectMemoryModalOpen={isProjectMemoryModalOpen}
-        googleUser={googleUser}
-        isAccountMenuOpen={isAccountMenuOpen}
-        setIsAccountMenuOpen={setIsAccountMenuOpen}
-        isAuthBusy={isAuthBusy}
-        setIsAuthBusy={setIsAuthBusy}
-        cloudSyncStatus={cloudSyncStatus}
-        setCloudSyncStatus={setCloudSyncStatus}
-        setGoogleUser={setGoogleUser}
-        setSavedProjects={setSavedProjects}
-        setSavedGeometries={setSavedGeometries}
-        setIsGlobalSettingsOpen={setIsGlobalSettingsOpen}
-        activeGeologist={activeGeologist}
-        isMasterSoftware={isMasterSoftware}
-        onOpenAdminPortal={onOpenAdminPortal}
-        pendingRequestCount={pendingRequestCount}
-        responsive={responsive}
-        setIsFirstOpening={setIsFirstOpening}
-        handleSwitchMappingDomain={handleSwitchMappingDomain}
-        setActiveFieldWorkflowMode={setActiveFieldWorkflowMode}
-        setResumeFieldAtLastStage={setResumeFieldAtLastStage}
-        setIsFieldMappingModeOpen={setIsFieldMappingModeOpen}
-        setIsCoreLoggingOpen={setIsCoreLoggingOpen}
-        selectedSurfaceSubType={selectedSurfaceSubType}
-        setSelectedSurfaceSubType={setSelectedSurfaceSubType}
-        setIsContinuousLogSetupOpen={setIsContinuousLogSetupOpen}
-        handleOpenProjectMemoryModal={handleOpenProjectMemoryModal}
-        isBootLoading={isBootLoading}
-        setIsBootLoading={setIsBootLoading}
-        onEnterApp={() => {
-          setIsFirstOpening(false);
-          setScreen('start');
-        }}
-        onOpenTunnelMonitoring={() => setIsTunnelMonitoringOpen(true)}
-        onOpenProbeHoleDrilling={() => setIsProbeHoleDrillingOpen(true)}
-        onOpenGrouting={() => setIsGroutingModalOpen(true)}
-        onOpenDigitalTwinTunnelBeta={(resume = false) => {
-          setResumeDigitalTwinBeta(resume);
-          setIsDigitalTwinBetaOpen(true);
-        }}
-        onOpenDigitalTwinContinuousLog={() => {
-          setIsDigitalTwinContinuousLogOpen(true);
-        }}
-        onOpenBlastCalculator={() => setIsBlastCalculatorOpen(true)}
-        projectMemoryModalNode={projectMemoryModalNode}
-        natmRockMechanicsModalNode={natmRockMechanicsModalNode}
-        tunnelMonitoringModalNode={tunnelMonitoringModalNode}
-        probeHoleDrillingModalNode={probeHoleDrillingModalNode}
-        groutingModalNode={groutingModalNode}
-        continuousLoggingModalsNode={continuousLoggingModalsNode}
-        globalSettingsModalNode={globalSettingsModalNode}
-        blastCalculatorModalNode={blastCalculatorModalNode}
-        modeSwitchConfirmationModalNode={modeSwitchConfirmationModalNode}
-        bottomThreeTogglesNode={bottomThreeTogglesNode}
-      />
+      <>
+        <WelcomeScreen
+          industryMode={industryMode}
+          handleSwitchIndustryMode={handleSwitchIndustryMode}
+          palette={palette}
+          isContinuous3DLoggerOpen={isContinuous3DLoggerOpen}
+          isProjectMemoryModalOpen={isProjectMemoryModalOpen}
+          setIsGlobalSettingsOpen={setIsGlobalSettingsOpen}
+          activeGeologist={activeGeologist}
+          isMasterSoftware={isMasterSoftware}
+          onOpenAdminPortal={onOpenAdminPortal}
+          pendingRequestCount={pendingRequestCount}
+          responsive={responsive}
+          setIsFirstOpening={setIsFirstOpening}
+          handleSwitchMappingDomain={handleSwitchMappingDomain}
+          setActiveFieldWorkflowMode={setActiveFieldWorkflowMode}
+          setResumeFieldAtLastStage={setResumeFieldAtLastStage}
+          setIsFieldMappingModeOpen={setIsFieldMappingModeOpen}
+          setIsCoreLoggingOpen={setIsCoreLoggingOpen}
+          selectedSurfaceSubType={selectedSurfaceSubType}
+          setSelectedSurfaceSubType={setSelectedSurfaceSubType}
+          setIsContinuousLogSetupOpen={setIsContinuousLogSetupOpen}
+          handleOpenProjectMemoryModal={handleOpenProjectMemoryModal}
+          isBootLoading={isBootLoading}
+          setIsBootLoading={setIsBootLoading}
+          onEnterApp={() => {
+            setIsFirstOpening(false);
+            setScreen('start');
+          }}
+          onOpenTunnelMonitoring={() => setIsTunnelMonitoringOpen(true)}
+          onOpenProbeHoleDrilling={() => setIsProbeHoleDrillingOpen(true)}
+          onOpenGrouting={() => setIsGroutingModalOpen(true)}
+          onOpenBlastCalculator={() => setIsBlastCalculatorOpen(true)}
+          projectMemoryModalNode={projectMemoryModalNode}
+          natmRockMechanicsModalNode={natmRockMechanicsModalNode}
+          tunnelMonitoringModalNode={tunnelMonitoringModalNode}
+          probeHoleDrillingModalNode={probeHoleDrillingModalNode}
+          groutingModalNode={groutingModalNode}
+          continuousLoggingModalsNode={continuousLoggingModalsNode}
+          globalSettingsModalNode={globalSettingsModalNode}
+          blastCalculatorModalNode={blastCalculatorModalNode}
+          modeSwitchConfirmationModalNode={modeSwitchConfirmationModalNode}
+          bottomThreeTogglesNode={bottomThreeTogglesNode}
+        />
+        {keyboardShortcutsModalNode}
+      </>
     );
   }
 
@@ -4470,8 +4500,6 @@ export default function App({
         <MiningMainWindow
           industryMode={industryMode}
           onChangeIndustryMode={handleSwitchIndustryMode}
-          googleUser={googleUser}
-          onUserChanged={setGoogleUser}
           activeGeologist={activeGeologist}
           isMasterSoftware={isMasterSoftware}
           onOpenAdminPortal={onOpenAdminPortal}
@@ -4485,19 +4513,6 @@ export default function App({
           onOpenCoreLogging={() => {
             setIsCoreLoggingOpen(true);
           }}
-          isAuthBusy={isAuthBusy}
-          onGoogleSignIn={async () => {
-            setIsAuthBusy(true);
-            const res = await signInWithGoogleAccount();
-            setIsAuthBusy(false);
-            if (res.user) {
-              setGoogleUser(res.user);
-            }
-          }}
-          onGoogleSignOut={async () => {
-            await signOutGoogleAccount();
-            setGoogleUser(null);
-          }}
         />
         {continuousLoggingModalsNode}
         {globalSettingsModalNode}
@@ -4506,6 +4521,7 @@ export default function App({
         {modeSwitchConfirmationModalNode}
         {bottomThreeTogglesNode}
         {userFeedbackModalNode}
+        {keyboardShortcutsModalNode}
       </>
     );
   }
@@ -4519,8 +4535,6 @@ export default function App({
         <TbmMainWindow
           industryMode={industryMode}
           onChangeIndustryMode={handleSwitchIndustryMode}
-          googleUser={googleUser}
-          onUserChanged={setGoogleUser}
           activeGeologist={activeGeologist}
           isMasterSoftware={isMasterSoftware}
           onOpenAdminPortal={onOpenAdminPortal}
@@ -4534,21 +4548,6 @@ export default function App({
           onOpenCoreLogging={() => {
             setIsCoreLoggingOpen(true);
           }}
-          isAuthBusy={isAuthBusy}
-          onGoogleSignIn={async () => {
-            setIsAuthBusy(true);
-            const res = await signInWithGoogleAccount();
-            setIsAuthBusy(false);
-            if (res.user) {
-              setGoogleUser(res.user);
-              setSavedProjects(loadSavedProjectsFromMemory());
-              setSavedGeometries(loadSavedDesignGeometries());
-            }
-          }}
-          onGoogleSignOut={async () => {
-            await signOutGoogleAccount();
-            setGoogleUser(null);
-          }}
         />
         {continuousLoggingModalsNode}
         {globalSettingsModalNode}
@@ -4557,6 +4556,7 @@ export default function App({
         {modeSwitchConfirmationModalNode}
         {bottomThreeTogglesNode}
         {userFeedbackModalNode}
+        {keyboardShortcutsModalNode}
       </>
     );
   }
@@ -6983,16 +6983,7 @@ export default function App({
       {modeSwitchConfirmationModalNode}
       {userFeedbackModalNode}
 
-      <KeyboardShortcutsAndPermissionsModal
-        isOpen={isShortcutsModalOpen}
-        onClose={() => setIsShortcutsModalOpen(false)}
-        defaultTab={shortcutsModalDefaultTab}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-        onSave={handleSaveOfflineDraft}
-        onToggleFieldMode={() => setIsFieldMappingModeOpen((p) => !p)}
-        onToggleCompass={() => setIsBruntonCompassOpen((p) => !p)}
-      />
+      {keyboardShortcutsModalNode}
 
       {backToastMessage && (
         <div className="fixed bottom-7 left-1/2 -translate-x-1/2 z-[10000] px-4 py-2 rounded-full bg-slate-900/95 border border-sky-500/40 text-slate-100 text-xs font-medium shadow-2xl backdrop-blur-md flex items-center gap-2 pointer-events-none animate-bounce">

@@ -1,7 +1,7 @@
 // ============================================================================
 // ESWA UNDERGROUND MINING & EXPLORATION — MAIN WINDOW
 // Built to match the high-grade NATM and TBM Welcome Windows:
-// Top bar with Google Login, Reviews & Device ID (Isolated to Mining), Settings
+// Top bar with Auto-Update Toggle, Feedback, Device ID (Isolated to Mining), Settings
 // Main Window with 3 Primary Pillars:
 // 1. Underground Mining Mapping (with Resume)
 // 2. Exploration & Production Core Logging (with Resume)
@@ -16,11 +16,6 @@ import {
   Database,
   ArrowRight,
   Play,
-  LogIn,
-  LogOut,
-  User as UserIcon,
-  Cloud,
-  RefreshCw,
   Settings,
   Shield,
   CheckCircle2,
@@ -34,9 +29,8 @@ import {
 import { EswaAppBackgroundWatermark, EswaTunnelLogo, playEswaWelcomeChime } from '../EswaBrandIdentity';
 import { ThemeToggleButton, useTheme } from '../../context/ThemeContext';
 import { IndustryMode } from '../../types/tunnel';
-import { GoogleUserAccountInfo, GeologistUserProfile } from '../../engine/userCloudAndPackageEngine';
+import { GeologistUserProfile } from '../../engine/userCloudAndPackageEngine';
 import { DeviceIdAndNotificationHeaderWidget } from '../DeviceIdReviewAndNotificationCenter';
-import { GoogleCloudSyncHeaderControl } from '../GoogleCloudSyncHeaderControl';
 import {
   loadMiningProjects,
   loadMiningStopes,
@@ -53,15 +47,10 @@ import { MiningFaceSetupWizard } from './MiningFaceSetupWizard';
 export interface MiningMainWindowProps {
   industryMode: IndustryMode;
   onChangeIndustryMode: (mode: IndustryMode) => void;
-  googleUser?: GoogleUserAccountInfo | null;
-  onUserChanged?: (user: GoogleUserAccountInfo | null) => void;
   activeGeologist?: GeologistUserProfile | null;
   onOpenGlobalSettings: () => void;
   onOpenContinuousTunnelLog?: () => void;
   onOpenCoreLogging?: () => void;
-  isAuthBusy?: boolean;
-  onGoogleSignIn?: () => void;
-  onGoogleSignOut?: () => void;
   isMasterSoftware?: boolean;
   onOpenAdminPortal?: () => void;
   pendingRequestCount?: number;
@@ -72,17 +61,12 @@ export interface MiningMainWindowProps {
 export const MiningMainWindow: React.FC<MiningMainWindowProps> = React.memo(({
   industryMode,
   onChangeIndustryMode,
-  googleUser,
-  onUserChanged,
   activeGeologist,
   onOpenGlobalSettings,
   onOpenFeedback,
   onOpenBlastCalculator,
   onOpenContinuousTunnelLog,
   onOpenCoreLogging,
-  isAuthBusy = false,
-  onGoogleSignIn,
-  onGoogleSignOut,
   isMasterSoftware = false,
   onOpenAdminPortal,
   pendingRequestCount = 0,
@@ -91,7 +75,6 @@ export const MiningMainWindow: React.FC<MiningMainWindowProps> = React.memo(({
   const [isStorageModalOpen, setIsStorageModalOpen] = useState(false);
   const [isFaceWizardOpen, setIsFaceWizardOpen] = useState(false);
   const [launchedStope, setLaunchedStope] = useState<any>(null);
-  const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
   const { palette } = useTheme();
 
   // Load isolated Mining state
@@ -175,7 +158,6 @@ export const MiningMainWindow: React.FC<MiningMainWindowProps> = React.memo(({
       <div className="absolute top-3 right-3 sm:top-5 sm:right-6 flex flex-wrap items-center justify-end gap-2 z-20">
         {!isMasterSoftware && (
           <DeviceIdAndNotificationHeaderWidget
-            currentUser={googleUser}
             industryMode={industryMode}
             onlyAutoUpdate
           />
@@ -202,17 +184,11 @@ export const MiningMainWindow: React.FC<MiningMainWindowProps> = React.memo(({
             <span className="font-semibold">Blast Calc</span>
           </button>
         )}
-        <GoogleCloudSyncHeaderControl
-          googleUser={googleUser}
-          onUserChanged={onUserChanged}
-          onOpenSettingsAccount={onOpenGlobalSettings}
-          variant="dark-amber"
-        />
         <button
           type="button"
           onClick={onOpenGlobalSettings}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900/90 border border-slate-700 hover:border-amber-500 text-slate-200 shadow-sm transition-all cursor-pointer active:scale-95"
-          title="Open Settings (Google Account, Device ID, Theme Colors, Projects & Profiles)"
+          title="Open Settings (Device ID, Offline Preferences, Theme Colors & Geologist Profiles)"
         >
           <Settings className="w-4 h-4 text-amber-400 hover:rotate-90 transition-transform duration-300" />
           <span className="font-semibold">Settings</span>

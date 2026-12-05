@@ -3,45 +3,25 @@ import {
   Activity,
   ArrowRight,
   BookOpen,
-  Box,
   Calculator,
-  Cloud,
   Compass,
   Crosshair,
   Database,
   Droplets,
   FileSpreadsheet,
   Layers,
-  LogIn,
-  LogOut,
   MessageSquare,
   Mountain,
   Play,
-  RefreshCw,
   Settings,
   ShieldCheck,
-  User as UserIcon,
 } from 'lucide-react';
 import { UserFeedbackModal } from '../UserFeedbackModal';
-import {
-  IndustryMode,
-  SavedDesignGeometryRecord,
-  SavedProjectRecord,
-} from '../../types/tunnel';
+import { IndustryMode } from '../../types/tunnel';
 import {
   GeologistUserProfile,
-  GoogleUserAccountInfo,
   loadFieldMappingResumeState,
-  loadPhotogrammetryResumeState,
-  pullUserWorkspaceFromCloud,
-  signInWithGoogleAccount,
-  signOutGoogleAccount,
-  syncUserWorkspaceToCloud,
 } from '../../engine/userCloudAndPackageEngine';
-import {
-  loadSavedDesignGeometries,
-  loadSavedProjectsFromMemory,
-} from '../../engine/projectMemoryEngine';
 import {
   MappingDomainType,
   SurfaceMappingSubType,
@@ -55,8 +35,6 @@ import {
   playEswaWelcomeChime,
 } from '../EswaBrandIdentity';
 import { DeviceIdAndNotificationHeaderWidget } from '../DeviceIdReviewAndNotificationCenter';
-import { ThemeToggleButton } from '../../context/ThemeContext';
-import { GoogleCloudSyncHeaderControl } from '../GoogleCloudSyncHeaderControl';
 
 export interface WelcomeScreenProps {
   industryMode: IndustryMode;
@@ -72,16 +50,6 @@ export interface WelcomeScreenProps {
   };
   isContinuous3DLoggerOpen: boolean;
   isProjectMemoryModalOpen: boolean;
-  googleUser: GoogleUserAccountInfo | null;
-  isAccountMenuOpen: boolean;
-  setIsAccountMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  isAuthBusy: boolean;
-  setIsAuthBusy: (b: boolean) => void;
-  cloudSyncStatus: string;
-  setCloudSyncStatus: (msg: string) => void;
-  setGoogleUser: (user: GoogleUserAccountInfo | null) => void;
-  setSavedProjects: (p: SavedProjectRecord[]) => void;
-  setSavedGeometries: (g: SavedDesignGeometryRecord[]) => void;
   setIsGlobalSettingsOpen: (v: boolean) => void;
   activeGeologist: GeologistUserProfile | null;
   isMasterSoftware?: boolean;
@@ -109,8 +77,6 @@ export interface WelcomeScreenProps {
   onOpenTunnelMonitoring?: () => void;
   onOpenProbeHoleDrilling?: () => void;
   onOpenGrouting?: () => void;
-  onOpenDigitalTwinTunnelBeta?: (resume?: boolean) => void;
-  onOpenDigitalTwinContinuousLog?: () => void;
   onOpenBlastCalculator?: () => void;
   projectMemoryModalNode?: React.ReactNode;
   natmRockMechanicsModalNode?: React.ReactNode;
@@ -130,16 +96,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   palette,
   isContinuous3DLoggerOpen,
   isProjectMemoryModalOpen,
-  googleUser,
-  isAccountMenuOpen,
-  setIsAccountMenuOpen,
-  isAuthBusy,
-  setIsAuthBusy,
-  cloudSyncStatus,
-  setCloudSyncStatus,
-  setGoogleUser,
-  setSavedProjects,
-  setSavedGeometries,
   setIsGlobalSettingsOpen,
   activeGeologist,
   isMasterSoftware,
@@ -161,8 +117,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   onOpenTunnelMonitoring,
   onOpenProbeHoleDrilling,
   onOpenGrouting,
-  onOpenDigitalTwinTunnelBeta,
-  onOpenDigitalTwinContinuousLog,
   onOpenBlastCalculator,
   projectMemoryModalNode,
   natmRockMechanicsModalNode,
@@ -237,8 +191,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         <div className="absolute top-3 right-3 sm:top-5 sm:right-6 flex flex-wrap items-center justify-end gap-2 z-20">
           {!isMasterSoftware && (
             <DeviceIdAndNotificationHeaderWidget
-              currentUser={googleUser}
-              onUserChanged={setGoogleUser}
               industryMode={industryMode}
               onlyAutoUpdate
             />
@@ -277,20 +229,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             </button>
           )}
 
-          <GoogleCloudSyncHeaderControl
-            googleUser={googleUser}
-            onUserChanged={setGoogleUser}
-            onOpenSettingsAccount={() => setIsGlobalSettingsOpen(true)}
-            variant="light"
-            accentBorderColor={palette.primaryHex}
-          />
-
           <button
             type="button"
             onClick={() => setIsGlobalSettingsOpen(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-white/95 border text-slate-800 shadow-sm transition-all cursor-pointer active:scale-95 hover:bg-stone-50"
             style={{ borderColor: palette.primaryHex + '45' }}
-            title="Open Settings (Google Account, Device ID, Theme Colors, Projects & Profiles)"
+            title="Open Settings (Device ID, Offline Preferences, Theme Colors & Geologist Profiles)"
           >
             <Settings
               className="w-4 h-4 hover:rotate-90 transition-transform duration-300"
@@ -401,142 +345,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                       ? `Resume Underground Face Mapping where you stopped (${fieldResumeMeta.stage})`
                       : 'Resume Last Active Underground Face Mapping Session'
                   }
-                >
-                  <Play
-                    className="w-3.5 h-3.5 shrink-0"
-                    style={{
-                      color: palette.isLightBg ? palette.accentHex : palette.primaryHex,
-                      fill: palette.isLightBg ? palette.accentHex : palette.primaryHex,
-                    }}
-                  />
-                  <span>Resume</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* 1B. 3D Digital Twin Tunnel (BETA) — 20-Photo Left-to-Right Real-Edge 3D Tunnel Model */}
-          <div
-            className="w-full bg-white/95 rounded-xl border-2 shadow-[0_8px_20px_-4px_rgba(0,0,0,0.18)] p-2.5 transition-colors"
-            style={{
-              borderColor: palette.primaryHex,
-            }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-2.5 text-left min-w-0">
-                <span
-                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors"
-                  style={{
-                    backgroundColor: palette.primaryHex + '20',
-                    color: palette.accentIconColor,
-                  }}
-                >
-                  <Box className="w-4 h-4 shrink-0" />
-                </span>
-                <span className="flex items-center gap-2 min-w-0">
-                  <span className="text-black font-extrabold text-sm sm:text-base truncate">
-                    3D Digital Twin Tunnel
-                  </span>
-                  <span className="px-2 py-0.5 rounded-md bg-cyan-600 text-white font-mono font-black text-[10px] uppercase tracking-wider shrink-0 shadow-xs">
-                    BETA
-                  </span>
-                </span>
-              </span>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsFirstOpening(false);
-                    onOpenDigitalTwinTunnelBeta?.(false);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg font-bold text-xs flex items-center justify-center gap-1 bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-300 transition-all cursor-pointer active:scale-95"
-                  title="Open 3D Digital Twin Tunnel (BETA) — Project, Location, Custom Shape & 20-Photo Left-to-Right Real-Edge 3D Reconstruction"
-                >
-                  <span>Open</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsFirstOpening(false);
-                    onOpenDigitalTwinTunnelBeta?.(true);
-                  }}
-                  className="px-3 py-1.5 rounded-lg font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-[0_8px_24px_-4px_rgba(0,0,0,0.28)] transition-all cursor-pointer border-2 shrink-0 active:scale-95"
-                  style={{
-                    backgroundColor: palette.isLightBg ? '#0F172A' : '#FFFFFF',
-                    borderColor: palette.accentHex,
-                    color: palette.isLightBg ? '#FFFFFF' : '#000000',
-                  }}
-                  title="Resume 3D Digital Twin Tunnel (BETA) where you stopped"
-                >
-                  <Play
-                    className="w-3.5 h-3.5 shrink-0"
-                    style={{
-                      color: palette.isLightBg ? palette.accentHex : palette.primaryHex,
-                      fill: palette.isLightBg ? palette.accentHex : palette.primaryHex,
-                    }}
-                  />
-                  <span>Resume</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* 1C. 3D Digital Twin Continuous Tunnel Log — Multi-Round Stitched 3D Corridor & One-Way 3D➔2D Auto-Sync */}
-          <div
-            className="w-full bg-white/95 rounded-xl border-2 shadow-[0_8px_20px_-4px_rgba(0,0,0,0.18)] p-2.5 transition-colors"
-            style={{
-              borderColor: palette.primaryHex,
-            }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-2.5 text-left min-w-0">
-                <span
-                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors"
-                  style={{
-                    backgroundColor: palette.primaryHex + '20',
-                    color: palette.accentIconColor,
-                  }}
-                >
-                  <Compass className="w-4 h-4 shrink-0" />
-                </span>
-                <span className="flex items-center gap-2 min-w-0">
-                  <span className="text-black font-extrabold text-sm sm:text-base truncate">
-                    3D Digital Twin Continuous Tunnel Log
-                  </span>
-                  <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white font-mono font-black text-[10px] uppercase tracking-wider shrink-0 shadow-xs">
-                    3D➔2D SYNC
-                  </span>
-                </span>
-              </span>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsFirstOpening(false);
-                    onOpenDigitalTwinContinuousLog?.();
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg font-bold text-xs flex items-center justify-center gap-1 bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-300 transition-all cursor-pointer active:scale-95"
-                  title="Open 3D Digital Twin Continuous Tunnel Log — Multi-Round Stitched 3D Corridor, Cross-Round 3D Continuity & One-Way 3D➔2D Auto-Sync"
-                >
-                  <span>Open</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsFirstOpening(false);
-                    onOpenDigitalTwinContinuousLog?.();
-                  }}
-                  className="px-3 py-1.5 rounded-lg font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-[0_8px_24px_-4px_rgba(0,0,0,0.28)] transition-all cursor-pointer border-2 shrink-0 active:scale-95"
-                  style={{
-                    backgroundColor: palette.isLightBg ? '#0F172A' : '#FFFFFF',
-                    borderColor: palette.accentHex,
-                    color: palette.isLightBg ? '#FFFFFF' : '#000000',
-                  }}
-                  title="Resume 3D Digital Twin Continuous Tunnel Log"
                 >
                   <Play
                     className="w-3.5 h-3.5 shrink-0"
@@ -995,8 +803,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       <UserFeedbackModal
         isOpen={isFeedbackModalOpen}
         onClose={() => setIsFeedbackModalOpen(false)}
-        defaultUserName={activeGeologist?.name || googleUser?.displayName || 'Field Geologist'}
-        defaultUserEmail={activeGeologist?.email || googleUser?.email || ''}
+        defaultUserName={activeGeologist?.name || 'Field Geologist'}
+        defaultUserEmail={activeGeologist?.email || ''}
         industryMode={industryMode}
       />
     </main>

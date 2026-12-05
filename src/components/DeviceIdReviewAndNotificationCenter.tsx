@@ -26,10 +26,10 @@ import {
   EswaAppNotificationItem,
   EswaDeviceTransferRecord,
   EswaFaceMasterCompletionArchive,
-  GoogleUserAccountInfo,
   buildAndStoreFaceMasterArchive,
   downloadStoredFaceMasterArchive,
   extractWordDocFromMasterArchive,
+  getActiveGeologistProfile,
   getLocalUserDeviceId,
   getStoredFaceMasterArchive,
   importTransferPackageToMyWorkspace,
@@ -37,7 +37,6 @@ import {
   registerOrUpdateUserDeviceId,
   requestBrowserNotificationPermission,
   sendFacePackageToDeviceId,
-  signInWithGoogleAccount,
   subscribeToDeviceTransfersAndNotifications,
   submitReviewerDecisionOnTransfer,
 } from '../engine/userCloudAndPackageEngine';
@@ -63,8 +62,6 @@ import {
 } from '../engine/fieldMappingEngine';
 
 export interface DeviceIdHeaderWidgetProps {
-  currentUser?: GoogleUserAccountInfo | null;
-  onUserChanged?: (user: GoogleUserAccountInfo | null) => void;
   onWorkspaceDataImported?: () => void;
   onDataImported?: () => void;
   compact?: boolean;
@@ -73,16 +70,12 @@ export interface DeviceIdHeaderWidgetProps {
 }
 
 export const DeviceIdAndNotificationHeaderWidget: React.FC<DeviceIdHeaderWidgetProps> = ({
-  currentUser,
-  onUserChanged,
   onWorkspaceDataImported,
   compact = false,
   industryMode,
   onlyAutoUpdate = false,
 }) => {
-  const [deviceInfo, setDeviceInfo] = useState(() =>
-    getLocalUserDeviceId(currentUser?.uid, currentUser?.email)
-  );
+  const [deviceInfo, setDeviceInfo] = useState(() => getLocalUserDeviceId());
   const [copiedId, setCopiedId] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<
@@ -120,19 +113,18 @@ export const DeviceIdAndNotificationHeaderWidget: React.FC<DeviceIdHeaderWidgetP
   );
 
   useEffect(() => {
-    const info = getLocalUserDeviceId(currentUser?.uid, currentUser?.email);
+    const info = getLocalUserDeviceId();
     setDeviceInfo((prev) =>
       prev.deviceId === info.deviceId && prev.customAlias === info.customAlias ? prev : info
     );
     setAliasInput((prev) => (prev === (info.customAlias || '') ? prev : info.customAlias || ''));
-    registerOrUpdateUserDeviceId(currentUser, info.customAlias).catch(() => {});
-  }, [currentUser?.uid, currentUser?.email]);
+    registerOrUpdateUserDeviceId(null, info.customAlias).catch(() => {});
+  }, []);
 
   useEffect(() => {
     const unsubscribe = subscribeToDeviceTransfersAndNotifications({
       myDeviceId: deviceInfo.deviceId,
       myCustomAlias: deviceInfo.customAlias,
-      myUid: currentUser?.uid,
       onUpdate: (data) => {
         setIncomingTransfers(data.incomingTransfers);
         setOutgoingTransfers(data.outgoingTransfers);
@@ -146,7 +138,7 @@ export const DeviceIdAndNotificationHeaderWidget: React.FC<DeviceIdHeaderWidgetP
       },
     });
     return unsubscribe;
-  }, [deviceInfo.deviceId, deviceInfo.customAlias, currentUser?.uid]);
+  }, [deviceInfo.deviceId, deviceInfo.customAlias]);
 
   useEffect(() => {
     const unsubUpdate = subscribeClientSoftwareUpdates((rel) => {
@@ -313,7 +305,7 @@ export const DeviceIdAndNotificationHeaderWidget: React.FC<DeviceIdHeaderWidgetP
     setSavingAlias(true);
     setStatusMsg(null);
     try {
-      const entry = await registerOrUpdateUserDeviceId(currentUser, aliasInput);
+      const entry = await registerOrUpdateUserDeviceId(null, aliasInput);
       setDeviceInfo({
         deviceId: entry.deviceId,
         customAlias: entry.customAlias,
@@ -1234,41 +1226,6 @@ export const DeviceIdAndNotificationHeaderWidget: React.FC<DeviceIdHeaderWidgetP
                       </button>
                     </div>
                   </div>
-
-                  {/* Email Account Binding Section */}
-                  <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-bold text-white">
-                        Linked Email Account for Permanent Device ID
-                      </div>
-                      {currentUser ? (
-                        <div className="text-xs text-emerald-300 mt-0.5">
-                          Signed in as <span className="font-semibold">{currentUser.displayName}</span> ({currentUser.email}) — Your Device ID <span className="font-mono font-bold">{deviceInfo.deviceId}</span> is permanently bound to your email across devices.
-                        </div>
-                      ) : (
-                        <div className="text-xs text-slate-400 mt-0.5">
-                          Sign in with Google Email so your 6-character Device ID stays identical on every PC, tablet, or phone you use.
-                        </div>
-                      )}
-                    </div>
-                    {!currentUser && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const res = await signInWithGoogleAccount();
-                            if (res.user && onUserChanged) onUserChanged(res.user);
-                            if (res.error) setStatusMsg(res.error);
-                          } catch (err: any) {
-                            setStatusMsg(err?.message || 'Sign-in cancelled or failed.');
-                          }
-                        }}
-                        className="px-3.5 py-2 rounded-lg bg-white hover:bg-slate-100 text-slate-950 font-bold text-xs shrink-0"
-                      >
-                        Sign In with Google Email
-                      </button>
-                    )}
-                  </div>
                 </div>
               )}
             </div>
@@ -1280,7 +1237,6 @@ export const DeviceIdAndNotificationHeaderWidget: React.FC<DeviceIdHeaderWidgetP
       {inspectingTransfer && (
         <ReviewerInspectionAndDecisionModal
           transfer={inspectingTransfer}
-          currentUser={currentUser}
           onClose={() => setInspectingTransfer(null)}
           onDecisionSubmitted={(updated) => {
             setInspectingTransfer(updated);
@@ -1297,7 +1253,6 @@ export const DeviceIdAndNotificationHeaderWidget: React.FC<DeviceIdHeaderWidgetP
 
 export interface ReviewerInspectionAndDecisionModalProps {
   transfer: EswaDeviceTransferRecord;
-  currentUser: GoogleUserAccountInfo | null;
   onClose: () => void;
   onDecisionSubmitted?: (updated: EswaDeviceTransferRecord) => void;
   onImportedToWorkspace?: () => void;
@@ -1305,7 +1260,6 @@ export interface ReviewerInspectionAndDecisionModalProps {
 
 export const ReviewerInspectionAndDecisionModal: React.FC<ReviewerInspectionAndDecisionModalProps> = ({
   transfer,
-  currentUser,
   onClose,
   onDecisionSubmitted,
   onImportedToWorkspace,
@@ -1318,11 +1272,12 @@ export const ReviewerInspectionAndDecisionModal: React.FC<ReviewerInspectionAndD
     }
   }, [transfer.packageJson]);
 
+  const activeProfileName = getActiveGeologistProfile()?.name;
   const [reviewerName, setReviewerName] = useState(
-    transfer.reviewerName || currentUser?.displayName || 'Senior Engineering Geologist'
+    transfer.reviewerName || activeProfileName || 'Senior Engineering Geologist'
   );
   const [reviewerSign, setReviewerSign] = useState(
-    transfer.reviewerSign || currentUser?.displayName || 'Verified & Approved'
+    transfer.reviewerSign || activeProfileName || 'Verified & Approved'
   );
   const [reviewerRemarks, setReviewerRemarks] = useState(
     transfer.reviewerRemarks || ''

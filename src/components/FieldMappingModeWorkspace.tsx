@@ -61,10 +61,10 @@ import {
 import {
   buildCanonicalProjectedCutTracesForRound,
   computeLinkedCrossPanelContinuationCandidates,
+  isDipDirectionInwardForPanel,
   isStrikeMeasuredOnPanel,
   LinkedPanelContinuationCandidate,
   PanelBoxesMap,
-  TracePivotEndpoint,
   TunnelSpatialGeometry,
 } from '../engine/joint3DInspectorEngine';
 import {
@@ -292,6 +292,7 @@ import {
   CrossPortionBoundaryOption,
 } from './FieldCanvasFloatingControls';
 import { FieldFemDemAnalysisStage } from './FieldFemDemAnalysisStage';
+import { registerEscapeHandler } from '../engine/stepBackNavigationEngine';
 
 interface FieldMappingModeWorkspaceProps {
   onBackToWelcome?: () => void;
@@ -307,12 +308,6 @@ interface FieldMappingModeWorkspaceProps {
   onChangeMappingDomain?: (domain: MappingDomainType) => void;
   industryMode?: IndustryMode;
   onChangeIndustryMode?: (mode: IndustryMode) => void;
-  embeddedInDigitalTwin3DTo2D?: {
-    syncVersion: number;
-    targetViewMode: '2d_canvas' | '3d_flat_tunnel' | 'strip_log';
-    onBackTo3DTwin: () => void;
-    onResyncFrom3DTwin: () => void;
-  };
 }
 
 export type FieldWorkflowStage =
@@ -383,7 +378,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
   onChangeMappingDomain,
   industryMode: propIndustryMode,
   onChangeIndustryMode,
-  embeddedInDigitalTwin3DTo2D,
 }) => {
   const [currentIndustryMode, setCurrentIndustryMode] = useState<IndustryMode>(() => {
     if (propIndustryMode) return propIndustryMode;
@@ -1686,31 +1680,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     }
   }, [mappingDomain, is3DMappingMode]);
 
-  // Synchronize store and view mode when embedded inside 3D Digital Twin Tunnel Step 5 (3D-to-2D Window)
-  useEffect(() => {
-    if (!embeddedInDigitalTwin3DTo2D) return;
-    const syncedStore = loadFieldMappingStore('TUNNEL', 'tunnel');
-    setStore(syncedStore);
-    latestStoreRef.current = syncedStore;
-  }, [embeddedInDigitalTwin3DTo2D?.syncVersion]);
-
-  useEffect(() => {
-    if (!embeddedInDigitalTwin3DTo2D) return;
-    if (embeddedInDigitalTwin3DTo2D.targetViewMode === '2d_canvas') {
-      setStage('field_canvas');
-      setIs3DMappingMode(false);
-    } else if (embeddedInDigitalTwin3DTo2D.targetViewMode === '3d_flat_tunnel') {
-      setStage('field_canvas');
-      setIs3DMappingMode(true);
-    } else if (embeddedInDigitalTwin3DTo2D.targetViewMode === 'strip_log') {
-      setStage('strip_align');
-      setIs3DMappingMode(false);
-    }
-  }, [
-    embeddedInDigitalTwin3DTo2D?.targetViewMode,
-    embeddedInDigitalTwin3DTo2D?.syncVersion,
-  ]);
-
   // Automatically persist where the user is working (debounced so it never blocks drawing, plus immediate flush on unmount)
   const persistResumeRef = useRef<() => void>(() => {});
   persistResumeRef.current = () => {
@@ -1823,7 +1792,19 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         if (inspectedDipSurfaceId !== existingDip.id) setInspectedDipSurfaceId(existingDip.id);
         setLiveDipDirection(existingDip.dipDirection);
         setLiveDipAmount(existingDip.dipAmount);
-        if (existingDip.crownDipSign) setLiveCrownSign(existingDip.crownDipSign);
+        if (activeTunnelSpatialGeometry) {
+          setLiveCrownSign(
+            isDipDirectionInwardForPanel(
+              existingDip.dipDirection,
+              existingDip.panel || activePanel,
+              activeTunnelSpatialGeometry
+            ) === 'outwards'
+              ? '-90'
+              : '+90'
+          );
+        } else if (existingDip.crownDipSign) {
+          setLiveCrownSign(existingDip.crownDipSign);
+        }
       }
     } else if (activeTool === '3_joint_trace') {
       setInspectTargetType('joint');
@@ -1836,7 +1817,19 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         if (inspectedJointId !== existingTrace.id) setInspectedJointId(existingTrace.id);
         setLiveDipDirection(existingTrace.dipDirection);
         setLiveDipAmount(existingTrace.dipAmount);
-        if (existingTrace.crownDipSign) setLiveCrownSign(existingTrace.crownDipSign);
+        if (activeTunnelSpatialGeometry) {
+          setLiveCrownSign(
+            isDipDirectionInwardForPanel(
+              existingTrace.dipDirection,
+              existingTrace.panel || activePanel,
+              activeTunnelSpatialGeometry
+            ) === 'outwards'
+              ? '-90'
+              : '+90'
+          );
+        } else if (existingTrace.crownDipSign) {
+          setLiveCrownSign(existingTrace.crownDipSign);
+        }
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2517,22 +2510,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
   const [liveDipDirection, setLiveDipDirection] = useState<number>(135);
   const [liveDipAmount, setLiveDipAmount] = useState<number>(62);
   const [liveCrownSign, setLiveCrownSign] = useState<'+90' | '-90'>('+90');
-  const [splitTracePivotEndpoint, setSplitTracePivotEndpoint] =
-    useState<TracePivotEndpoint | null>(null);
-  const [splitOrientationEditAxis, setSplitOrientationEditAxis] = useState<
-    'dip_amount' | 'dip_direction' | null
-  >(null);
-
-  const activeSplitInspectJointId =
-    selectedTraceId ||
-    inspectedJointId ||
-    activeRound?.jointTraces.find((t) => !t.isProjectedCut)?.id ||
-    null;
-
-  useEffect(() => {
-    setSplitTracePivotEndpoint(null);
-    setSplitOrientationEditAxis(null);
-  }, [activeSplitInspectJointId]);
 
   // Optional Real-Time Mobile/Tablet Sensor Compass (Android APK) state
   // Strictly restricted to Android APK in Underground Face Mapping (Field Mode) & Surface Mapping only
@@ -3170,6 +3147,343 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       waterMarks: next.waterMarks,
     }));
   };
+
+  // Ref-backed comprehensive Keyboard Shortcuts & Esc-for-Undo handler for Field & Surface Mapping
+  const fieldKeyboardStateRef = useRef({
+    stage,
+    activeTool,
+    hasFourDrawSubTools,
+    activePanel,
+    mappingDomain,
+    is3DMappingMode,
+    isVerticalShaftMode,
+    activeLocation,
+    activeRound,
+    isDrawing,
+    pending2DTrace,
+    undoCount: undoStack.length,
+    redoCount: redoStack.length,
+    isMobileFullScreenCanvas,
+    isCanvasPanMode,
+    hasInWorkspaceModal:
+      isGlobalSettingsOpen ||
+      isProjectConfigModalOpen ||
+      isLayerShuffleModalOpen ||
+      is3DJointInspectorOpen ||
+      isRealtimeCompassModalOpen ||
+      isMiningInspectorOpen ||
+      isTbmInspectorOpen ||
+      isFieldMonitoringModalOpen ||
+      isAdvanceGeologicalAnalysisOpen ||
+      isRockMappyStudioOpen ||
+      showNewFaceModal ||
+      showNewLocationForm ||
+      showNewProjectForm ||
+      Boolean(pendingPhotogrammetryJoint) ||
+      Boolean(pendingLinkedContinuationPrompt) ||
+      showOtherRockSearch ||
+      showOtherVeinSearch ||
+      Boolean(radialMenuPos) ||
+      Boolean(activePlacingBandId),
+    closeTopModalOrCancelDraft: () => false as boolean,
+    handleUndo,
+    handleRedo,
+    commitPending2DTraceToRound,
+    setActiveDrawSubToolForCurrentFeature,
+    saveOffline: () => {
+      saveFieldMappingStoreImmediate(
+        latestStoreRef.current,
+        mappingDomainRef.current,
+        undergroundSubModeRef.current
+      );
+      setStatusMessage('Project saved offline (Ctrl+S)');
+    },
+  });
+
+  fieldKeyboardStateRef.current = {
+    stage,
+    activeTool,
+    hasFourDrawSubTools,
+    activePanel,
+    mappingDomain,
+    is3DMappingMode,
+    isVerticalShaftMode,
+    activeLocation,
+    activeRound,
+    isDrawing,
+    pending2DTrace,
+    undoCount: undoStack.length,
+    redoCount: redoStack.length,
+    isMobileFullScreenCanvas,
+    isCanvasPanMode,
+    hasInWorkspaceModal:
+      isGlobalSettingsOpen ||
+      isProjectConfigModalOpen ||
+      isLayerShuffleModalOpen ||
+      is3DJointInspectorOpen ||
+      isRealtimeCompassModalOpen ||
+      isMiningInspectorOpen ||
+      isTbmInspectorOpen ||
+      isFieldMonitoringModalOpen ||
+      isAdvanceGeologicalAnalysisOpen ||
+      isRockMappyStudioOpen ||
+      showNewFaceModal ||
+      showNewLocationForm ||
+      showNewProjectForm ||
+      Boolean(pendingPhotogrammetryJoint) ||
+      Boolean(pendingLinkedContinuationPrompt) ||
+      showOtherRockSearch ||
+      showOtherVeinSearch ||
+      Boolean(radialMenuPos) ||
+      Boolean(activePlacingBandId),
+    closeTopModalOrCancelDraft: () => {
+      if (isGlobalSettingsOpen) { setIsGlobalSettingsOpen(false); return true; }
+      if (isProjectConfigModalOpen) { setIsProjectConfigModalOpen(false); return true; }
+      if (isLayerShuffleModalOpen) { setIsLayerShuffleModalOpen(false); return true; }
+      if (is3DJointInspectorOpen) { setIs3DJointInspectorOpen(false); return true; }
+      if (isRealtimeCompassModalOpen) { setIsRealtimeCompassModalOpen(false); return true; }
+      if (isMiningInspectorOpen) { setIsMiningInspectorOpen(false); return true; }
+      if (isTbmInspectorOpen) { setIsTbmInspectorOpen(false); return true; }
+      if (isFieldMonitoringModalOpen) { setIsFieldMonitoringModalOpen(false); return true; }
+      if (isAdvanceGeologicalAnalysisOpen) { setIsAdvanceGeologicalAnalysisOpen(false); return true; }
+      if (isRockMappyStudioOpen) { setIsRockMappyStudioOpen(false); return true; }
+      if (showNewFaceModal) { setShowNewFaceModal(false); return true; }
+      if (showNewLocationForm) { setShowNewLocationForm(false); return true; }
+      if (showNewProjectForm) { setShowNewProjectForm(false); return true; }
+      if (pendingPhotogrammetryJoint) { setPendingPhotogrammetryJoint(null); return true; }
+      if (pendingLinkedContinuationPrompt) { setPendingLinkedContinuationPrompt(null); return true; }
+      if (showOtherRockSearch) { setShowOtherRockSearch(false); return true; }
+      if (showOtherVeinSearch) { setShowOtherVeinSearch(false); return true; }
+      if (radialMenuPos) { setRadialMenuPos(null); return true; }
+      if (activePlacingBandId) { setActivePlacingBandId(null); return true; }
+      return false;
+    },
+    handleUndo,
+    handleRedo,
+    commitPending2DTraceToRound,
+    setActiveDrawSubToolForCurrentFeature,
+    saveOffline: () => {
+      saveFieldMappingStoreImmediate(
+        latestStoreRef.current,
+        mappingDomainRef.current,
+        undergroundSubModeRef.current
+      );
+      setStatusMessage('Project saved offline (Ctrl+S)');
+    },
+  };
+
+  useEffect(() => {
+    const spacePanTempRef = { active: false };
+
+    const unregisterEsc = registerEscapeHandler(
+      'field_mapping_workspace_esc',
+      () => {
+        const s = fieldKeyboardStateRef.current;
+        if (s.closeTopModalOrCancelDraft()) {
+          return true;
+        }
+        if (s.isDrawing || s.pending2DTrace) {
+          setIsDrawing(false);
+          setCurrentPoints([]);
+          setPending2DTrace(null);
+          setOutlineSnapPreviewPt(null);
+          setStatusMessage('Cancelled active trace');
+          return true;
+        }
+        if (s.isMobileFullScreenCanvas) {
+          setIsMobileFullScreenCanvas(false);
+          return true;
+        }
+        if (s.stage === 'field_canvas' || s.stage === 'joint_grouping') {
+          if (s.undoCount > 0) {
+            s.handleUndo();
+            setStatusMessage('Undid last action (Esc)');
+          } else {
+            setStatusMessage('Nothing left to undo');
+          }
+          return true;
+        }
+        return false;
+      },
+      90
+    );
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        Boolean(target) &&
+        (target!.tagName === 'INPUT' ||
+          target!.tagName === 'TEXTAREA' ||
+          target!.tagName === 'SELECT' ||
+          target!.isContentEditable ||
+          target!.getAttribute('contenteditable') === 'true');
+
+      const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      const s = fieldKeyboardStateRef.current;
+
+      if (isCtrlOrMeta && key === 's') {
+        e.preventDefault();
+        s.saveOffline();
+        return;
+      }
+
+      if (isTyping) return;
+
+      if (isCtrlOrMeta && key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          if (s.redoCount > 0) {
+            s.handleRedo();
+            setStatusMessage('Redid action (Ctrl+Shift+Z)');
+          }
+        } else if (s.undoCount > 0) {
+          s.handleUndo();
+          setStatusMessage('Undid last action (Ctrl+Z)');
+        }
+        return;
+      }
+
+      if (isCtrlOrMeta && key === 'y') {
+        e.preventDefault();
+        if (s.redoCount > 0) {
+          s.handleRedo();
+          setStatusMessage('Redid action (Ctrl+Y)');
+        }
+        return;
+      }
+
+      if (isCtrlOrMeta || e.altKey || s.hasInWorkspaceModal) return;
+
+      const isCanvasStage = s.stage === 'field_canvas' || s.stage === 'joint_grouping';
+      if (!isCanvasStage) return;
+
+      // Spacebar hold for temporary Pan
+      if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        if (!s.isCanvasPanMode) {
+          spacePanTempRef.active = true;
+          setIsCanvasPanMode(true);
+        }
+        return;
+      }
+
+      // Zoom In / Out / Reset
+      if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        setCanvasZoom((z) => Math.min(5.0, Number((z * 1.15).toFixed(2))));
+        return;
+      }
+      if (e.key === '-') {
+        e.preventDefault();
+        setCanvasZoom((z) => {
+          const next = Math.max(0.6, Number((z / 1.15).toFixed(2)));
+          if (next <= 1) setCanvasPan({ x: 0, y: 0 });
+          return next;
+        });
+        return;
+      }
+      if (e.key === '0') {
+        e.preventDefault();
+        setCanvasZoom(1);
+        setCanvasPan({ x: 0, y: 0 });
+        setIsCanvasPanMode(false);
+        return;
+      }
+
+      if (key === 'h') {
+        e.preventDefault();
+        setIsCanvasPanMode((p) => !p);
+        return;
+      }
+
+      if (key === 'f') {
+        e.preventDefault();
+        setIsMobileFullScreenCanvas((p) => !p);
+        return;
+      }
+
+      if (key === 'm' && s.mappingDomain === 'TUNNEL' && s.stage === 'field_canvas') {
+        e.preventDefault();
+        setIs3DMappingMode((p) => !p);
+        return;
+      }
+
+      // Cycle active panels with [ and ]
+      if ((e.key === '[' || e.key === ']') && s.mappingDomain === 'TUNNEL' && s.activeLocation && s.activeRound) {
+        e.preventDefault();
+        const fGeom = computePanelCanvasGeometry('face', s.activeLocation, s.activeRound);
+        const panels: FieldPanelId[] = s.isVerticalShaftMode
+          ? getActiveVerticalShaftPanels(s.activeRound)
+          : ([
+              'face',
+              ...(fGeom.hasLeftWall ? ['left_wall' as const] : []),
+              ...(fGeom.hasCrown ? ['crown' as const] : []),
+              ...(fGeom.hasRightWall ? ['right_wall' as const] : []),
+            ] as FieldPanelId[]);
+        if (panels.length > 1) {
+          const curIdx = Math.max(0, panels.indexOf(s.activePanel));
+          const delta = e.key === ']' ? 1 : -1;
+          const nextPanel = panels[(curIdx + delta + panels.length) % panels.length];
+          setActivePanel(nextPanel);
+        }
+        return;
+      }
+
+      if (s.stage !== 'field_canvas') return;
+
+      // Primary Drawing Tools (1-6, E, L)
+      if (e.key === '1') { e.preventDefault(); setActiveTool('1_lithology'); return; }
+      if (e.key === '2') { e.preventDefault(); setActiveTool('2_vein_foliation'); return; }
+      if (e.key === '3') { e.preventDefault(); setActiveTool('3_joint_trace'); return; }
+      if (e.key === '4') { e.preventDefault(); setActiveTool('4_dip_surface'); return; }
+      if (e.key === '5') { e.preventDefault(); setActiveTool('5_geo_feature'); return; }
+      if (e.key === '6') { e.preventDefault(); setActiveTool('6_water_mark'); return; }
+      if (key === 'e') { e.preventDefault(); setActiveTool('eraser'); return; }
+      if (key === 'l') { e.preventDefault(); setActiveTool('litho_eraser'); return; }
+
+      // Draw sub-tools (B = Brush, D = Pencil, S = Spline, P = Polyline)
+      if (s.hasFourDrawSubTools) {
+        if (key === 'b') { e.preventDefault(); s.setActiveDrawSubToolForCurrentFeature('brush'); return; }
+        if (key === 'd') { e.preventDefault(); s.setActiveDrawSubToolForCurrentFeature('pencil'); return; }
+        if (key === 's') { e.preventDefault(); s.setActiveDrawSubToolForCurrentFeature('spline'); return; }
+        if (key === 'p') { e.preventDefault(); s.setActiveDrawSubToolForCurrentFeature('polyline'); return; }
+      }
+
+      // Pending multi-vertex trace navigation
+      if (e.key === 'Enter' && s.pending2DTrace && s.pending2DTrace.points.length >= 2) {
+        e.preventDefault();
+        s.commitPending2DTraceToRound(s.pending2DTrace);
+        return;
+      }
+      if (e.key === 'Backspace' && s.pending2DTrace) {
+        e.preventDefault();
+        if (s.pending2DTrace.points.length <= 1) {
+          setPending2DTrace(null);
+        } else {
+          setPending2DTrace((prev) =>
+            prev ? { ...prev, points: prev.points.slice(0, -1) } : null
+          );
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && spacePanTempRef.active) {
+        spacePanTempRef.active = false;
+        setIsCanvasPanMode(false);
+        setPanDragOrigin(null);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      unregisterEsc();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [setStatusMessage]);
 
   /**
    * EXACT SVG MATRIX COORDINATE LOCATOR:
@@ -4251,6 +4565,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         dipDirection: effectiveDipDir,
         dipAmount: effectiveDipAmt,
         strike: effectiveStrike,
+        crownDipSign: effectiveCrownSign,
         setId: 'unassigned',
         lineMode: effectiveToolLineMode,
         orientationMeasured: hasManualOri,
@@ -5484,6 +5799,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         dipDirection: liveDipDirection,
         dipAmount: liveDipAmount,
         strike: (liveDipDirection - 90 + 360) % 360,
+        crownDipSign: liveCrownSign,
         setId: 'unassigned',
         orientationMeasured: false,
       };
@@ -5577,19 +5893,24 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
 
   // Live Compass & Inclinometer reflection onto selected Joint Trace, Vein/Foliation Band, Structural Feature, or Dip Plane Surface
   const handleCompassDipDirectionChange = (newDipDir: number) => {
-    setLiveDipDirection(newDipDir);
-    if (activeTool !== '4_dip_surface') {
-      setSplitOrientationEditAxis('dip_direction');
-    }
-    const newStrike = (newDipDir - 90 + 360) % 360;
+    const normDir = ((Math.round(newDipDir) % 360) + 360) % 360;
+    const syncedSign: '+90' | '-90' = activeTunnelSpatialGeometry
+      ? isDipDirectionInwardForPanel(normDir, activePanel, activeTunnelSpatialGeometry) === 'outwards'
+        ? '-90'
+        : '+90'
+      : liveCrownSign;
+    setLiveDipDirection(normDir);
+    setLiveCrownSign(syncedSign);
+    const newStrike = (normDir - 90 + 360) % 360;
 
     // Immediately sync to active pending trace so confirming commits this exact value
     setPending2DTrace((prev) =>
       prev
         ? {
             ...prev,
-            dipDirection: newDipDir,
+            dipDirection: normDir,
             strike: newStrike,
+            crownDipSign: syncedSign,
             editedByCompass: true,
           }
         : null
@@ -5603,8 +5924,17 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           tr.id === selectedTraceId
             ? {
                 ...tr,
-                dipDirection: newDipDir,
+                dipDirection: normDir,
                 strike: newStrike,
+                crownDipSign: activeTunnelSpatialGeometry
+                  ? isDipDirectionInwardForPanel(
+                      normDir,
+                      tr.panel || activePanel,
+                      activeTunnelSpatialGeometry
+                    ) === 'outwards'
+                    ? '-90'
+                    : '+90'
+                  : syncedSign,
                 editedByCompass: true,
                 orientationMeasured: true,
               }
@@ -5616,7 +5946,21 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         ...r,
         dipPlaneSurfaces: r.dipPlaneSurfaces.map((ds) =>
           ds.id === selectedDipSurfaceId
-            ? { ...ds, dipDirection: newDipDir, strike: newStrike, orientationMeasured: true }
+            ? {
+                ...ds,
+                dipDirection: normDir,
+                strike: newStrike,
+                crownDipSign: activeTunnelSpatialGeometry
+                  ? isDipDirectionInwardForPanel(
+                      normDir,
+                      ds.panel || activePanel,
+                      activeTunnelSpatialGeometry
+                    ) === 'outwards'
+                    ? '-90'
+                    : '+90'
+                  : syncedSign,
+                orientationMeasured: true,
+              }
             : ds
         ),
       }));
@@ -5625,7 +5969,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         ...r,
         lithologyStrokes: r.lithologyStrokes.map((st) =>
           st.id === selectedVeinBandId
-            ? { ...st, foliationDipDirection: newDipDir, orientationMeasured: true }
+            ? { ...st, foliationDipDirection: normDir, orientationMeasured: true }
             : st
         ),
       }));
@@ -5634,7 +5978,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         ...r,
         structuralFeatures: (r.structuralFeatures || []).map((ft) =>
           ft.id === selectedFeatureId
-            ? { ...ft, dipDirection: newDipDir, orientationMeasured: true }
+            ? { ...ft, dipDirection: normDir, orientationMeasured: true }
             : ft
         ),
       }));
@@ -5642,17 +5986,15 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
   };
 
   const handleCompassDipAmountChange = (newDipAmt: number) => {
-    setLiveDipAmount(newDipAmt);
-    if (activeTool !== '4_dip_surface') {
-      setSplitOrientationEditAxis('dip_amount');
-    }
+    const clampedDip = Math.max(0, Math.min(90, Math.round(newDipAmt)));
+    setLiveDipAmount(clampedDip);
 
-    // Immediately sync to active pending trace so confirming commits this exact value
+    // Immediately sync to active pending trace without modifying Dip Direction
     setPending2DTrace((prev) =>
       prev
         ? {
             ...prev,
-            dipAmount: newDipAmt,
+            dipAmount: clampedDip,
             editedByCompass: true,
           }
         : null
@@ -5664,7 +6006,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         ...r,
         jointTraces: r.jointTraces.map((tr) =>
           tr.id === selectedTraceId
-            ? { ...tr, dipAmount: newDipAmt, editedByCompass: true, orientationMeasured: true }
+            ? { ...tr, dipAmount: clampedDip, editedByCompass: true, orientationMeasured: true }
             : tr
         ),
       }));
@@ -5673,7 +6015,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         ...r,
         dipPlaneSurfaces: r.dipPlaneSurfaces.map((ds) =>
           ds.id === selectedDipSurfaceId
-            ? { ...ds, dipAmount: newDipAmt, orientationMeasured: true }
+            ? { ...ds, dipAmount: clampedDip, orientationMeasured: true }
             : ds
         ),
       }));
@@ -5682,7 +6024,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         ...r,
         lithologyStrokes: r.lithologyStrokes.map((st) =>
           st.id === selectedVeinBandId
-            ? { ...st, foliationDipAmount: newDipAmt, orientationMeasured: true }
+            ? { ...st, foliationDipAmount: clampedDip, orientationMeasured: true }
             : st
         ),
       }));
@@ -5691,7 +6033,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         ...r,
         structuralFeatures: (r.structuralFeatures || []).map((ft) =>
           ft.id === selectedFeatureId
-            ? { ...ft, dipAmount: newDipAmt, orientationMeasured: true }
+            ? { ...ft, dipAmount: clampedDip, orientationMeasured: true }
             : ft
         ),
       }));
@@ -5699,11 +6041,22 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
   };
 
   const handleCrownSignChange = (sign: '+90' | '-90') => {
+    const targetSense = sign === '-90' ? 'outwards' : 'inwards';
+    const currentSense = activeTunnelSpatialGeometry
+      ? isDipDirectionInwardForPanel(liveDipDirection, activePanel, activeTunnelSpatialGeometry)
+      : liveCrownSign === '-90'
+      ? 'outwards'
+      : 'inwards';
+    const flippedLiveDir =
+      targetSense !== currentSense ? (liveDipDirection + 180) % 360 : liveDipDirection;
     setLiveCrownSign(sign);
+    setLiveDipDirection(flippedLiveDir);
     setPending2DTrace((prev) =>
       prev
         ? {
             ...prev,
+            dipDirection: flippedLiveDir,
+            strike: (flippedLiveDir - 90 + 360) % 360,
             crownDipSign: sign,
           }
         : null
@@ -5714,15 +6067,23 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         ...r,
         dipPlaneSurfaces: r.dipPlaneSurfaces.map((ds) => {
           if (ds.id !== selectedDipSurfaceId) return ds;
-          const baseStrike = ds.strike ?? ((ds.dipDirection - 90 + 360) % 360);
+          const dsSense = activeTunnelSpatialGeometry
+            ? isDipDirectionInwardForPanel(
+                ds.dipDirection,
+                ds.panel || activePanel,
+                activeTunnelSpatialGeometry
+              )
+            : (ds.crownDipSign ?? '+90') === '-90'
+            ? 'outwards'
+            : 'inwards';
           const nextDipDir =
-            sign === '+90' ? (baseStrike + 90) % 360 : (baseStrike - 90 + 360) % 360;
+            targetSense !== dsSense ? (ds.dipDirection + 180) % 360 : ds.dipDirection;
           setLiveDipDirection(nextDipDir);
           return {
             ...ds,
             crownDipSign: sign,
             dipDirection: nextDipDir,
-            strike: baseStrike,
+            strike: (nextDipDir - 90 + 360) % 360,
             orientationMeasured: true,
           };
         }),
@@ -5734,11 +6095,25 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       ...r,
       jointTraces: r.jointTraces.map((tr) => {
         if (tr.id !== selectedTraceId) return tr;
-        const baseStrike = tr.strike ?? ((tr.dipDirection - 90 + 360) % 360);
+        const trSense = activeTunnelSpatialGeometry
+          ? isDipDirectionInwardForPanel(
+              tr.dipDirection,
+              tr.panel || activePanel,
+              activeTunnelSpatialGeometry
+            )
+          : (tr.crownDipSign ?? '+90') === '-90'
+          ? 'outwards'
+          : 'inwards';
         const nextDipDir =
-          sign === '+90' ? (baseStrike + 90) % 360 : (baseStrike - 90 + 360) % 360;
+          targetSense !== trSense ? (tr.dipDirection + 180) % 360 : tr.dipDirection;
         setLiveDipDirection(nextDipDir);
-        return { ...tr, crownDipSign: sign, dipDirection: nextDipDir, orientationMeasured: true };
+        return {
+          ...tr,
+          crownDipSign: sign,
+          dipDirection: nextDipDir,
+          strike: (nextDipDir - 90 + 360) % 360,
+          orientationMeasured: true,
+        };
       }),
     }));
   };
@@ -5748,9 +6123,14 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     amt: number,
     sign: '+90' | '-90'
   ) => {
+    const syncedSign: '+90' | '-90' = activeTunnelSpatialGeometry
+      ? isDipDirectionInwardForPanel(dir, activePanel, activeTunnelSpatialGeometry) === 'outwards'
+        ? '-90'
+        : '+90'
+      : sign;
     setLiveDipDirection(dir);
     setLiveDipAmount(amt);
-    setLiveCrownSign(sign);
+    setLiveCrownSign(syncedSign);
     const nextStrike = (dir - 90 + 360) % 360;
     setPending2DTrace((prev) =>
       prev
@@ -5759,7 +6139,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
             dipDirection: dir,
             dipAmount: amt,
             strike: nextStrike,
-            crownDipSign: sign,
+            crownDipSign: syncedSign,
             editedByCompass: true,
           }
         : null
@@ -5777,7 +6157,15 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                 dipDirection: dir,
                 dipAmount: amt,
                 strike: nextStrike,
-                crownDipSign: sign,
+                crownDipSign: activeTunnelSpatialGeometry
+                  ? isDipDirectionInwardForPanel(
+                      dir,
+                      ds.panel || activePanel,
+                      activeTunnelSpatialGeometry
+                    ) === 'outwards'
+                    ? '-90'
+                    : '+90'
+                  : syncedSign,
                 orientationMeasured: true,
               }
             : ds
@@ -5795,7 +6183,15 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                 dipDirection: dir,
                 dipAmount: amt,
                 strike: nextStrike,
-                crownDipSign: sign,
+                crownDipSign: activeTunnelSpatialGeometry
+                  ? isDipDirectionInwardForPanel(
+                      dir,
+                      tr.panel || activePanel,
+                      activeTunnelSpatialGeometry
+                    ) === 'outwards'
+                    ? '-90'
+                    : '+90'
+                  : syncedSign,
                 editedByCompass: true,
                 orientationMeasured: true,
               }
@@ -6684,18 +7080,15 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
 
   return (
     <div
-      className={`relative ${
-        embeddedInDigitalTwin3DTo2D ? 'h-full flex-1' : 'h-dvh'
-      } w-full max-w-full min-h-0 overflow-hidden flex flex-col select-none ${
+      className={`relative h-dvh w-full max-w-full min-h-0 overflow-hidden flex flex-col select-none ${
         isReportStage ? 'bg-white text-slate-900' : 'bg-transparent text-slate-100'
       }`}
     >
       {/* Subtle Background ESWA Official Logo Watermark & Geological Orange Map (No Logo Watermark on Canvas Areas or Reports) */}
       <EswaAppBackgroundWatermark
-        visible={!isReportStage && !embeddedInDigitalTwin3DTo2D}
+        visible={!isReportStage}
         showLogoWatermark={
           !isReportStage &&
-          !embeddedInDigitalTwin3DTo2D &&
           stage !== 'field_canvas' &&
           stage !== 'joint_grouping' &&
           stage !== 'photo_fit' &&
@@ -6710,9 +7103,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         className="relative z-20 eswa-landscape-compact-header min-h-9 sm:min-h-10 h-10 sm:h-11 px-1.5 sm:px-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 overflow-x-auto no-scrollbar mouse-scrollable touch-pan-x safe-area-inset-box"
       >
         <div className="flex items-center gap-1.5 shrink-0" style={{ minWidth: 'max-content' }}>
-          {!embeddedInDigitalTwin3DTo2D && (
-            <EswaTunnelLogo size="xs" variant="emblem" />
-          )}
+          <EswaTunnelLogo size="xs" variant="emblem" />
           <button
             type="button"
             onClick={() => {
@@ -6748,9 +7139,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                 setStage(prevStage);
                 return;
               }
-              if (embeddedInDigitalTwin3DTo2D) {
-                embeddedInDigitalTwin3DTo2D.onBackTo3DTwin();
-              } else if (onBackToWelcome) {
+              if (onBackToWelcome) {
                 onBackToWelcome();
               } else if (onExitToWelcome) {
                 onExitToWelcome();
@@ -6761,44 +7150,9 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           >
             <ArrowLeft className="w-3.5 h-3.5 text-orange-500 shrink-0" />
             <span>
-              {hasStageHistory
-                ? 'Back'
-                : embeddedInDigitalTwin3DTo2D
-                ? '3D Twin'
-                : 'Menu'}
+              {hasStageHistory ? 'Back' : 'Menu'}
             </span>
           </button>
-
-          {embeddedInDigitalTwin3DTo2D && (
-            <>
-              <button
-                type="button"
-                onClick={() => embeddedInDigitalTwin3DTo2D.onResyncFrom3DTwin()}
-                className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10.5px] flex items-center gap-1 border border-emerald-400/50 cursor-pointer shrink-0 whitespace-nowrap"
-                title="Re-unfold and sync latest 3D Joints, Dip Surfaces, and Shape from the 3D Digital Twin Tunnel into this 2D Canvas"
-              >
-                <Sparkles className="w-3 h-3 shrink-0" />
-                <span>Re-Sync 3D→2D</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setStage('field_canvas');
-                  setIs3DMappingMode((prev) => !prev);
-                }}
-                className={`px-2 py-1 rounded-lg font-bold text-[10.5px] flex items-center gap-1 border cursor-pointer shrink-0 whitespace-nowrap ${
-                  stage === 'field_canvas' && is3DMappingMode
-                    ? 'bg-sky-600 text-white border-sky-400 font-black'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                }`}
-                title="Toggle between 2D Wall/Crown/Face Canvas and Smooth 3D Flat Tunnel Shape & Size View"
-              >
-                <Box className="w-3 h-3 shrink-0" />
-                <span>{stage === 'field_canvas' && is3DMappingMode ? '3D Flat Tunnel (Active)' : '3D Flat Tunnel'}</span>
-              </button>
-            </>
-          )}
 
 
 
@@ -10682,11 +11036,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                 externalDipDirection={liveDipDirection}
                 externalDipAmount={liveDipAmount}
                 externalCrownDipSign={liveCrownSign}
-                externalTracePivotEndpoint={splitTracePivotEndpoint}
-                externalOrientationEditAxis={splitOrientationEditAxis}
                 onLiveOrientationChange={handleSplitLiveOrientationChange}
-                onTracePivotEndpointChange={setSplitTracePivotEndpoint}
-                onOrientationEditAxisChange={setSplitOrientationEditAxis}
                 onSelectInspectTarget={(tType, id) => {
                   setInspectTargetType(tType);
                   if (tType === 'dip_surface') {
@@ -11471,8 +11821,23 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                               onClick={() => {
                                 setSelectedDipSurfaceId(ds.id);
                                 setSelectedTraceId(null);
+                                setInspectedDipSurfaceId(ds.id);
+                                setInspectTargetType('dip_surface');
                                 setLiveDipDirection(ds.dipDirection);
                                 setLiveDipAmount(ds.dipAmount);
+                                if (activeTunnelSpatialGeometry) {
+                                  setLiveCrownSign(
+                                    isDipDirectionInwardForPanel(
+                                      ds.dipDirection,
+                                      ds.panel || activePanel,
+                                      activeTunnelSpatialGeometry
+                                    ) === 'outwards'
+                                      ? '-90'
+                                      : '+90'
+                                  );
+                                } else if (ds.crownDipSign) {
+                                  setLiveCrownSign(ds.crownDipSign);
+                                }
                               }}
                               className={`p-1.5 rounded-lg border text-[10.5px] flex items-center justify-between gap-1 cursor-pointer ${
                                 isSel
@@ -11481,15 +11846,28 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                               }`}
                             >
                               <span className="font-bold">Dip Surface #{idx + 1}</span>
-                              <span
-                                className={`font-mono font-bold ${
-                                  ds.orientationMeasured !== false ? 'text-cyan-300' : 'text-slate-400'
-                                }`}
-                              >
-                                {ds.orientationMeasured !== false
-                                  ? `${String(ds.dipDirection).padStart(3, '0')}°/${ds.dipAmount}°`
-                                  : '--° / --°'}
-                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`font-mono font-bold ${
+                                    ds.orientationMeasured !== false ? 'text-cyan-300' : 'text-slate-400'
+                                  }`}
+                                >
+                                  {ds.orientationMeasured !== false
+                                    ? `${String(ds.dipDirection).padStart(3, '0')}°/${ds.dipAmount}°`
+                                    : '--° / --°'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpen3DForDipSurface(ds.id);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500 text-cyan-300 hover:text-slate-950 border border-cyan-500/40 text-[9px] font-bold cursor-pointer transition-all"
+                                  title="Inspect dip surface in 3D"
+                                >
+                                  3D
+                                </button>
+                              </div>
                             </div>
                           );
                         })}
@@ -12045,7 +12423,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                   onClick={handleUndo}
                   disabled={undoStack.length === 0}
                   className="p-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer shrink-0"
-                  title="Undo"
+                  title="Undo (Esc / Ctrl+Z)"
                 >
                   <Undo2 className="w-3.5 h-3.5" />
                 </button>
@@ -12054,7 +12432,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                   onClick={handleRedo}
                   disabled={redoStack.length === 0}
                   className="p-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer shrink-0"
-                  title="Redo"
+                  title="Redo (Ctrl+Y)"
                 >
                   <Redo2 className="w-3.5 h-3.5" />
                 </button>
@@ -12151,7 +12529,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                         data-role="button"
                         data-action="undo"
                         className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[10.5px] font-bold text-slate-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0"
-                        title="Undo"
+                        title="Undo (Esc / Ctrl+Z)"
                       >
                         <Undo2 className="w-3 h-3 shrink-0" />
                         <span>Undo</span>
@@ -12166,7 +12544,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                         data-role="button"
                         data-action="redo"
                         className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[10.5px] font-bold text-slate-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0"
-                        title="Redo"
+                        title="Redo (Ctrl+Y)"
                       >
                         <Redo2 className="w-3 h-3 shrink-0" />
                         <span>Redo</span>
@@ -14032,11 +14410,10 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                               mappedPts,
                               Math.max(4, Math.round(ds.brushRadius * scaleFactor))
                             );
-                            const polyPts = (
-                              ds.outlinePolygon?.length
-                                ? ds.outlinePolygon.map(ptToBox)
-                                : outlinePolygon
-                            )
+                            const mappedPolyPts = ds.outlinePolygon?.length
+                              ? ds.outlinePolygon.map(ptToBox)
+                              : outlinePolygon;
+                            const polyPts = mappedPolyPts
                               .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
                               .join(' ');
                             const grp =
@@ -14045,6 +14422,20 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                             const isSel = selectedDipSurfaceId === ds.id;
                             const tagPrefix =
                               ds.setId && ds.setId !== 'unassigned' ? `${ds.setId} ` : '';
+                            const dipTickPts =
+                              mappedPts.length >= 2 ? mappedPts : mappedPolyPts;
+                            const {
+                              ux: dipTickUx,
+                              uy: dipTickUy,
+                            } = computeTraceScreenDipTickVector(
+                              dipTickPts,
+                              panelId,
+                              ds.dipDirection,
+                              activeRound.tunnelDriveDirection
+                            );
+                            const dipTickLen = isTCanvas ? 12 : 18;
+                            const dipTickX = centroid.x + dipTickUx * dipTickLen;
+                            const dipTickY = centroid.y + dipTickUy * dipTickLen;
                             return (
                               <g
                                 key={ds.id}
@@ -14064,7 +14455,19 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                                   setInspectTargetType('dip_surface');
                                   setLiveDipDirection(ds.dipDirection);
                                   setLiveDipAmount(ds.dipAmount);
-                                  if (ds.crownDipSign) setLiveCrownSign(ds.crownDipSign);
+                                  if (activeTunnelSpatialGeometry) {
+                                    setLiveCrownSign(
+                                      isDipDirectionInwardForPanel(
+                                        ds.dipDirection,
+                                        ds.panel || panelId,
+                                        activeTunnelSpatialGeometry
+                                      ) === 'outwards'
+                                        ? '-90'
+                                        : '+90'
+                                    );
+                                  } else if (ds.crownDipSign) {
+                                    setLiveCrownSign(ds.crownDipSign);
+                                  }
                                   if (isInspectionModeActive) {
                                     handleOpen3DForDipSurface(ds.id);
                                     return;
@@ -14094,6 +14497,24 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                                   strokeWidth={isSel ? '4' : '2.6'}
                                   strokeDasharray="8,4"
                                 />
+                                {ds.orientationMeasured !== false && (
+                                  <g>
+                                    <line
+                                      x1={centroid.x}
+                                      y1={centroid.y}
+                                      x2={dipTickX}
+                                      y2={dipTickY}
+                                      stroke={grp.stroke}
+                                      strokeWidth={isTCanvas ? '2.1' : '2.8'}
+                                    />
+                                    <circle
+                                      cx={dipTickX}
+                                      cy={dipTickY}
+                                      r={isTCanvas ? '2.2' : '2.8'}
+                                      fill={grp.stroke}
+                                    />
+                                  </g>
+                                )}
                                 <text
                                   x={centroid.x}
                                   y={centroid.y}
@@ -15645,32 +16066,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
             </div>
 
             {/* Compact Live Compass & Inclinometer Station Docked at Bottom of Right Split Window */}
-            {isDualTracerInspectorSplit && (() => {
-              const splitTargetTrace =
-                activeRound.jointTraces.find(
-                  (t) => !t.isProjectedCut && t.id === (selectedTraceId || inspectedJointId)
-                ) || activeRound.jointTraces.find((t) => !t.isProjectedCut) || null;
-              const isJointPivotActive =
-                activeTool !== '4_dip_surface' &&
-                inspectTargetType !== 'dip_surface' &&
-                Boolean(splitTargetTrace);
-              const splitStrikePanel =
-                activeTunnelSpatialGeometry && splitTargetTrace
-                  ? isStrikeMeasuredOnPanel(
-                      splitTargetTrace.panel || activePanel,
-                      activeTunnelSpatialGeometry
-                    )
-                  : activeTunnelSpatialGeometry
-                  ? isStrikeMeasuredOnPanel(activePanel, activeTunnelSpatialGeometry)
-                  : false;
-              const isSplitPromptActive =
-                isJointPivotActive &&
-                splitTracePivotEndpoint === null &&
-                (splitStrikePanel
-                  ? splitOrientationEditAxis === 'dip_direction'
-                  : splitOrientationEditAxis === 'dip_amount');
-
-              return (
+            {isDualTracerInspectorSplit && (
               <div className="mt-1 shrink-0">
                 <FieldLiveCompassInclinometer
                   compact
@@ -15679,31 +16075,19 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                   dipDirection={liveDipDirection}
                   dipAmount={liveDipAmount}
                   strike={(liveDipDirection - 90 + 360) % 360}
-                  crownDipSign={liveCrownSign}
+                  crownDipSign={
+                    activeTunnelSpatialGeometry
+                      ? isDipDirectionInwardForPanel(
+                          liveDipDirection,
+                          activePanel,
+                          activeTunnelSpatialGeometry
+                        ) === 'outwards'
+                        ? '-90'
+                        : '+90'
+                      : liveCrownSign
+                  }
                   selectedSetId="J1"
                   showSetSelector={false}
-                  isStrikeMeasuredPanel={splitStrikePanel}
-                  tracePivotEndpoint={splitTracePivotEndpoint}
-                  orientationEditAxis={splitOrientationEditAxis}
-                  isPivotPromptActive={isSplitPromptActive}
-                  onSelectTracePivotEndpoint={
-                    isJointPivotActive
-                      ? (ep) => {
-                          setSplitTracePivotEndpoint(ep);
-                          setSplitOrientationEditAxis(
-                            splitStrikePanel ? 'dip_direction' : 'dip_amount'
-                          );
-                        }
-                      : undefined
-                  }
-                  onCompletePivotStep={
-                    isJointPivotActive
-                      ? () =>
-                          setSplitOrientationEditAxis(
-                            splitStrikePanel ? 'dip_amount' : 'dip_direction'
-                          )
-                      : undefined
-                  }
                   selectedItemLabel={
                     activeTool === '4_dip_surface'
                       ? activeRound.dipPlaneSurfaces.find((d) => d.id === selectedDipSurfaceId)
@@ -15732,8 +16116,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                   }
                 />
               </div>
-              );
-            })()}
+            )}
           </div>
 
           {/* RIGHT DRAG / PUSH RESIZE HANDLE (Hidden on Portrait Mobile, Full-Screen Canvas Mode, or 50/50 Dual Split Mode) */}

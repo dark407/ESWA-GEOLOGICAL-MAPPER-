@@ -35,7 +35,7 @@ import {
 } from '../../engine/continuous3DStripEngine';
 import {
   GeologistUserProfile,
-  GoogleUserAccountInfo,
+  getLocalUserDeviceId,
   loadFieldMappingResumeState,
   saveFieldMappingResumeState,
 } from '../../engine/userCloudAndPackageEngine';
@@ -109,8 +109,6 @@ export interface AppModalsHostProps {
   // Global Settings Modal
   isGlobalSettingsOpen: boolean;
   setIsGlobalSettingsOpen: (v: boolean) => void;
-  googleUser: GoogleUserAccountInfo | null;
-  setGoogleUser: (u: GoogleUserAccountInfo | null) => void;
   setActiveGeologist: (g: GeologistUserProfile | null) => void;
 
   // Mode Switch Confirmation Modal
@@ -175,8 +173,6 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
   setInitialCadOpenForContinuous,
   isGlobalSettingsOpen,
   setIsGlobalSettingsOpen,
-  googleUser,
-  setGoogleUser,
   setActiveGeologist,
   pendingTargetMode,
   setPendingTargetMode,
@@ -297,8 +293,8 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
             else all.unshift(updated);
             saveAllContinuousStripDatasets(all);
           }}
-          userDeviceId={googleUser?.email || 'ESWA-LOCAL'}
-          userEmail={googleUser?.email || ''}
+          userDeviceId={getLocalUserDeviceId().deviceId || 'ESWA-LOCAL'}
+          userEmail=""
         />
       )}
 
@@ -306,8 +302,6 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
       <GlobalSettingsModal
         isOpen={isGlobalSettingsOpen}
         onClose={() => setIsGlobalSettingsOpen(false)}
-        currentUser={googleUser}
-        onUserChanged={setGoogleUser}
         onActiveProfileChanged={(p) => setActiveGeologist(p)}
       />
 
