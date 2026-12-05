@@ -1776,6 +1776,15 @@ interface FieldLiveCompassInclinometerProps {
   isRealtimeCompassEnabled?: boolean;
   onToggleRealtimeCompass?: (nextEnabled: boolean) => void;
   onOpenRealtimeCompass?: () => void;
+  compact?: boolean;
+  onUndo?: () => void;
+  undoDisabled?: boolean;
+  isStrikeMeasuredPanel?: boolean;
+  tracePivotEndpoint?: 'start' | 'end' | null;
+  orientationEditAxis?: 'dip_amount' | 'dip_direction' | null;
+  isPivotPromptActive?: boolean;
+  onSelectTracePivotEndpoint?: (endpoint: 'start' | 'end') => void;
+  onCompletePivotStep?: () => void;
 }
 
 /**
@@ -1792,6 +1801,8 @@ export const FieldLiveCompassInclinometer: React.FC<
   activePanel,
   dipDirection,
   dipAmount,
+  strike,
+  crownDipSign = '+90',
   selectedSetId,
   activeToolMode,
   modeLabel,
@@ -1800,10 +1811,20 @@ export const FieldLiveCompassInclinometer: React.FC<
   showSetSelector = false,
   onChangeDipDirection,
   onChangeDipAmount,
+  onChangeCrownDipSign,
   onChangeSetId,
   isRealtimeCompassEnabled = true,
   onToggleRealtimeCompass,
   onOpenRealtimeCompass,
+  compact = false,
+  onUndo,
+  undoDisabled = false,
+  isStrikeMeasuredPanel = false,
+  tracePivotEndpoint = null,
+  orientationEditAxis = null,
+  isPivotPromptActive = false,
+  onSelectTracePivotEndpoint,
+  onCompletePivotStep,
 }) => {
   const compassSvgRef = useRef<SVGSVGElement | null>(null);
   const inclinometerSvgRef = useRef<SVGSVGElement | null>(null);
@@ -1873,6 +1894,413 @@ export const FieldLiveCompassInclinometer: React.FC<
   const incTipY = incPivotY + incRadius * Math.sin(incRad);
 
   const relDirLabel = getTunnelRelativeDirectionLabel(safeDipDir);
+
+  if (compact) {
+    const matrix = calculateSurfaceApparentTraceAngles(safeDipDir, safeDipAmt, normDrive);
+    const panelInfo =
+      activePanel === 'face'
+        ? matrix.face
+        : activePanel === 'left_wall'
+        ? matrix.leftWall
+        : activePanel === 'right_wall'
+        ? matrix.rightWall
+        : matrix.crown;
+    const computedStrike = Number.isFinite(strike)
+      ? ((Math.round(strike) % 360) + 360) % 360
+      : (Math.round(safeDipDir) - 90 + 360) % 360;
+
+    return (
+      <div className="bg-slate-950 text-slate-100 rounded-xl p-2 border border-slate-800 select-none shrink-0 flex flex-col gap-2">
+        {/* Top Single-Line Instrument Summary & Quick Actions */}
+        <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800/90 min-w-0">
+          <div className="flex items-center gap-1.5 text-[11px] font-mono min-w-0 truncate">
+            <Compass className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="text-slate-100 font-bold truncate">
+              {selectedItemLabel || modeLabel || 'Ready to Trace'}
+            </span>
+            <span className="text-slate-600 shrink-0">·</span>
+            <span className="text-slate-300 tabular-nums whitespace-nowrap shrink-0">
+              Strike {String(computedStrike).padStart(3, '0')}°
+            </span>
+            <span className="text-slate-600 shrink-0">·</span>
+            <span className="text-amber-300 font-bold tabular-nums whitespace-nowrap shrink-0">
+              Trace {panelInfo.apparentDipDeg}° ({panelInfo.isTrueDip ? 'True' : 'App.'})
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onChangeCrownDipSign && (
+              <button
+                type="button"
+                onClick={() => onChangeCrownDipSign(crownDipSign === '+90' ? '-90' : '+90')}
+                className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  crownDipSign === '+90'
+                    ? 'bg-sky-500/20 text-sky-300 border-sky-500/50 hover:bg-sky-500/30'
+                    : 'bg-amber-500/20 text-amber-300 border-amber-500/50 hover:bg-amber-500/30'
+                }`}
+                title="Flip Dip Direction 180° (Inwards vs Outwards)"
+              >
+                {crownDipSign === '+90' ? 'Inwards (+90°)' : 'Outwards (−90°)'}
+              </button>
+            )}
+            {onUndo && (
+              <button
+                type="button"
+                onClick={onUndo}
+                disabled={undoDisabled}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[10.5px] font-bold disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                title="Undo Last Trace or Projection"
+              >
+                Undo
+              </button>
+            )}
+            {onOpenRealtimeCompass && isRealtimeCompassEnabled && (
+              <button
+                type="button"
+                onClick={onOpenRealtimeCompass}
+                className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[10.5px] font-black flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                title="Open Real-Time Mobile Sensor Compass"
+              >
+                <Compass className="w-3.5 h-3.5" />
+                <span>Sensor</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Optional Two-Step Endpoint Pivot Prompt & Step 2 Hinge Switch (when editing Joint Trace in Split Mode) */}
+        {onSelectTracePivotEndpoint && (
+          <div
+            className={`flex items-center justify-between gap-2 px-2 py-1 rounded-lg border text-[10.5px] font-mono ${
+              isPivotPromptActive
+                ? 'bg-amber-950/60 border-amber-500/70'
+                : 'bg-slate-900/75 border-slate-800'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 min-w-0 truncate">
+              <span
+                className={`font-bold truncate ${
+                  isPivotPromptActive ? 'text-amber-300' : 'text-slate-300'
+                }`}
+              >
+                {isPivotPromptActive
+                  ? isStrikeMeasuredPanel
+                    ? 'Select Strike Base Point:'
+                    : 'Select Dip Base Point:'
+                  : isStrikeMeasuredPanel
+                  ? '1. Strike Base:'
+                  : '1. Dip Base:'}
+              </span>
+              <button
+                type="button"
+                onClick={() => onSelectTracePivotEndpoint('start')}
+                className={`px-2 py-0.5 rounded font-bold border cursor-pointer shrink-0 transition-colors ${
+                  tracePivotEndpoint === 'start'
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-300 font-black'
+                    : isPivotPromptActive
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-400 hover:bg-amber-500/30'
+                    : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
+                }`}
+                title="Keep Starting Point (P1) pinned while tilting"
+              >
+                P1 Start
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectTracePivotEndpoint('end')}
+                className={`px-2 py-0.5 rounded font-bold border cursor-pointer shrink-0 transition-colors ${
+                  tracePivotEndpoint === 'end'
+                    ? 'bg-cyan-500 text-slate-950 border-cyan-300 font-black'
+                    : isPivotPromptActive
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-400 hover:bg-amber-500/30'
+                    : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
+                }`}
+                title="Keep Ending Point (P2) pinned while tilting"
+              >
+                P2 End
+              </button>
+            </div>
+            {onCompletePivotStep && (
+              <button
+                type="button"
+                onClick={onCompletePivotStep}
+                className={`px-2 py-0.5 rounded font-bold border cursor-pointer shrink-0 whitespace-nowrap transition-colors ${
+                  (isStrikeMeasuredPanel
+                    ? orientationEditAxis === 'dip_amount'
+                    : orientationEditAxis === 'dip_direction')
+                    ? 'bg-sky-500 text-slate-950 border-sky-300 font-black'
+                    : 'bg-slate-950 text-sky-300 border-sky-500/40 hover:bg-sky-500/20'
+                }`}
+                title="Finish Step 1 and switch to Step 2 Hinge-Based Rotation"
+              >
+                {isStrikeMeasuredPanel ? '2. Hinge Dip Amt' : '2. Hinge Dip Dir'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* 2-Column Expanded Compass & Inclinometer Station */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {/* Left Instrument: Compass Azimuth (Dip Direction) */}
+          <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2 flex flex-col gap-1.5 min-w-0">
+            <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono">
+              <span className="text-slate-400 font-bold uppercase tracking-wider">
+                Dip Direction
+              </span>
+              <span className="text-amber-300 font-black text-xs tabular-nums whitespace-nowrap">
+                {String(Math.round(safeDipDir)).padStart(3, '0')}° · {relDirLabel}
+              </span>
+            </div>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <svg
+                ref={compassSvgRef}
+                viewBox="0 0 150 150"
+                className="w-24 h-24 sm:w-28 sm:h-28 touch-none cursor-grab active:cursor-grabbing shrink-0"
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setDraggingCompass(true);
+                  updateCompassFromPointer(e.clientX, e.clientY);
+                }}
+                onPointerMove={(e) => {
+                  if (!draggingCompass) return;
+                  updateCompassFromPointer(e.clientX, e.clientY);
+                }}
+                onPointerUp={() => setDraggingCompass(false)}
+              >
+                <circle cx="75" cy="75" r="68" fill="#0f172a" stroke="#475569" strokeWidth="2.2" />
+                <circle cx="75" cy="75" r="48" fill="none" stroke="#1e293b" strokeWidth="1" strokeDasharray="3 3" />
+                {[0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map((deg) => {
+                  const r = ((deg - 90) * Math.PI) / 180;
+                  const innerR = deg % 90 === 0 ? 57 : 61;
+                  return (
+                    <line
+                      key={deg}
+                      x1={75 + innerR * Math.cos(r)}
+                      y1={75 + innerR * Math.sin(r)}
+                      x2={75 + 66 * Math.cos(r)}
+                      y2={75 + 66 * Math.sin(r)}
+                      stroke={deg % 90 === 0 ? '#64748b' : '#334155'}
+                      strokeWidth={deg % 90 === 0 ? '1.6' : '1'}
+                    />
+                  );
+                })}
+                <line x1="75" y1="16" x2="75" y2="134" stroke="#1e293b" strokeWidth="1.1" />
+                <line x1="16" y1="75" x2="134" y2="75" stroke="#1e293b" strokeWidth="1.1" />
+                <polygon points="75,5 70,13 80,13" fill="#22d3ee" />
+                <text x="75" y="24" textAnchor="middle" fill="#22d3ee" fontSize="9.5" fontWeight="900" fontFamily="monospace">
+                  F {String(Math.round(q1Drive)).padStart(3, '0')}°
+                </text>
+                <text x="128" y="78" textAnchor="end" fill="#38bdf8" fontSize="8.5" fontWeight="bold" fontFamily="monospace">
+                  R {Math.round(q2Drive)}°
+                </text>
+                <text x="22" y="78" textAnchor="start" fill="#cbd5e1" fontSize="8.5" fontWeight="bold" fontFamily="monospace">
+                  L {Math.round(q4Drive)}°
+                </text>
+                <text x="75" y="136" textAnchor="middle" fill="#94a3b8" fontSize="8.5" fontWeight="bold" fontFamily="monospace">
+                  B {Math.round(q3Drive)}°
+                </text>
+                <polygon points={`${tailX},${tailY} ${sideLx},${sideLy} ${sideRx},${sideRy}`} fill="#94a3b8" stroke="#0f172a" strokeWidth="1" />
+                <polygon points={`${tipX},${tipY} ${sideLx},${sideLy} ${sideRx},${sideRy}`} fill="#f59e0b" stroke="#fef3c7" strokeWidth="1.2" />
+                <circle cx={tipX} cy={tipY} r="5" fill="#ef4444" stroke="#ffffff" strokeWidth="1.4" />
+                <circle cx="75" cy="75" r="5.5" fill="#f8fafc" stroke="#0f172a" strokeWidth="1.8" />
+              </svg>
+              <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={0}
+                    max={360}
+                    value={dipDirection}
+                    onChange={(e) =>
+                      onChangeDipDirection(((parseInt(e.target.value, 10) || 0) % 360 + 360) % 360)
+                    }
+                    className="w-full text-center font-mono text-sm font-black text-amber-300 bg-slate-950 border border-slate-700 rounded-lg py-1.5 tabular-nums focus:outline-none focus:border-amber-400"
+                    title="Dip Direction (0°–360°)"
+                  />
+                  <span className="text-xs font-mono text-slate-400 font-bold">°</span>
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onChangeDipDirection((safeDipDir - 5 + 360) % 360)}
+                    className="py-1.5 bg-slate-800 hover:bg-slate-700 rounded-md text-[10.5px] font-mono font-bold text-slate-200 cursor-pointer tabular-nums"
+                    title="Decrease Dip Direction by 5°"
+                  >
+                    −5°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeDipDirection((safeDipDir - 1 + 360) % 360)}
+                    className="py-1.5 bg-slate-800 hover:bg-slate-700 rounded-md text-[10.5px] font-mono font-bold text-slate-200 cursor-pointer tabular-nums"
+                    title="Decrease Dip Direction by 1°"
+                  >
+                    −1°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeDipDirection((safeDipDir + 1) % 360)}
+                    className="py-1.5 bg-slate-800 hover:bg-slate-700 rounded-md text-[10.5px] font-mono font-bold text-slate-200 cursor-pointer tabular-nums"
+                    title="Increase Dip Direction by 1°"
+                  >
+                    +1°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeDipDirection((safeDipDir + 5) % 360)}
+                    className="py-1.5 bg-slate-800 hover:bg-slate-700 rounded-md text-[10.5px] font-mono font-bold text-slate-200 cursor-pointer tabular-nums"
+                    title="Increase Dip Direction by 5°"
+                  >
+                    +5°
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Instrument: Quadrant Inclinometer (Dip Amount) */}
+          <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2 flex flex-col gap-1.5 min-w-0">
+            <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono">
+              <span className="text-slate-400 font-bold uppercase tracking-wider">
+                Dip Amount
+              </span>
+              <span className="text-emerald-400 font-black text-xs tabular-nums whitespace-nowrap">
+                {Math.round(safeDipAmt)}° dip
+              </span>
+            </div>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <svg
+                ref={inclinometerSvgRef}
+                viewBox="0 0 120 115"
+                className="w-24 h-24 sm:w-28 sm:h-28 touch-none cursor-grab active:cursor-grabbing shrink-0"
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setDraggingInclinometer(true);
+                  updateInclinometerFromPointer(e.clientX, e.clientY);
+                }}
+                onPointerMove={(e) => {
+                  if (!draggingInclinometer) return;
+                  updateInclinometerFromPointer(e.clientX, e.clientY);
+                }}
+                onPointerUp={() => setDraggingInclinometer(false)}
+              >
+                <path
+                  d={`M ${incPivotX} ${incPivotY} L ${incPivotX + incRadius} ${incPivotY} A ${incRadius} ${incRadius} 0 0 1 ${incPivotX} ${
+                    incPivotY + incRadius
+                  } Z`}
+                  fill="#0f172a"
+                  stroke="#475569"
+                  strokeWidth="2"
+                />
+                {[0, 15, 30, 45, 60, 75, 90].map((deg) => {
+                  const r = (deg * Math.PI) / 180;
+                  const major = deg % 30 === 0;
+                  const x1 = incPivotX + (incRadius - (major ? 9 : 5)) * Math.cos(r);
+                  const y1 = incPivotY + (incRadius - (major ? 9 : 5)) * Math.sin(r);
+                  const x2 = incPivotX + incRadius * Math.cos(r);
+                  const y2 = incPivotY + incRadius * Math.sin(r);
+                  const tx = incPivotX + (incRadius + 11) * Math.cos(r);
+                  const ty = incPivotY + (incRadius + 11) * Math.sin(r);
+                  return (
+                    <g key={deg}>
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke={major ? '#94a3b8' : '#475569'}
+                        strokeWidth={major ? '1.6' : '1'}
+                      />
+                      {major && (
+                        <text
+                          x={tx}
+                          y={ty + 3}
+                          textAnchor="middle"
+                          fill="#94a3b8"
+                          fontSize="8.5"
+                          fontFamily="monospace"
+                          fontWeight="bold"
+                        >
+                          {deg}°
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+                <line
+                  x1={incPivotX}
+                  y1={incPivotY}
+                  x2={incTipX}
+                  y2={incTipY}
+                  stroke="#10b981"
+                  strokeWidth="3.5"
+                  strokeLinecap="round"
+                />
+                <circle cx={incTipX} cy={incTipY} r="5.5" fill="#10b981" stroke="#0f172a" strokeWidth="1.5" />
+                <circle cx={incPivotX} cy={incPivotY} r="4.5" fill="#e2e8f0" stroke="#0f172a" strokeWidth="1.5" />
+              </svg>
+              <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={0}
+                    max={90}
+                    value={dipAmount}
+                    onChange={(e) =>
+                      onChangeDipAmount(Math.max(0, Math.min(90, parseInt(e.target.value, 10) || 0)))
+                    }
+                    className="w-16 text-center font-mono text-sm font-black text-emerald-300 bg-slate-950 border border-slate-700 rounded-lg py-1 tabular-nums focus:outline-none focus:border-emerald-400"
+                    title="Dip Amount (0°–90°)"
+                  />
+                  <input
+                    type="range"
+                    min={0}
+                    max={90}
+                    value={safeDipAmt}
+                    onChange={(e) => onChangeDipAmount(parseInt(e.target.value, 10) || 0)}
+                    className="flex-1 min-w-0 accent-emerald-400 cursor-pointer"
+                    title="Slide to adjust Dip Amount (0°–90°)"
+                  />
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onChangeDipAmount(Math.max(0, dipAmount - 5))}
+                    className="py-1.5 bg-slate-800 hover:bg-slate-700 rounded-md text-[10.5px] font-mono font-bold text-slate-200 cursor-pointer tabular-nums"
+                    title="Decrease Dip Amount by 5°"
+                  >
+                    −5°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeDipAmount(Math.max(0, dipAmount - 1))}
+                    className="py-1.5 bg-slate-800 hover:bg-slate-700 rounded-md text-[10.5px] font-mono font-bold text-slate-200 cursor-pointer tabular-nums"
+                    title="Decrease Dip Amount by 1°"
+                  >
+                    −1°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeDipAmount(Math.min(90, dipAmount + 1))}
+                    className="py-1.5 bg-slate-800 hover:bg-slate-700 rounded-md text-[10.5px] font-mono font-bold text-slate-200 cursor-pointer tabular-nums"
+                    title="Increase Dip Amount by 1°"
+                  >
+                    +1°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeDipAmount(Math.min(90, dipAmount + 5))}
+                    className="py-1.5 bg-slate-800 hover:bg-slate-700 rounded-md text-[10.5px] font-mono font-bold text-slate-200 cursor-pointer tabular-nums"
+                    title="Increase Dip Amount by 5°"
+                  >
+                    +5°
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-2 bg-slate-900 text-slate-100 rounded-xl p-2.5 border border-slate-700 select-none">
@@ -2271,7 +2699,7 @@ export const FieldLiveCompassInclinometer: React.FC<
             : matrix.crown;
 
         return (
-          <div className="mt-1 pt-1.5 border-t border-slate-800/80 text-[10px] font-mono flex items-center justify-between">
+          <div className="mt-1 pt-1.5 border-t border-slate-800/80 text-[10px] font-mono flex items-center justify-between gap-1.5 flex-wrap">
             <span className="text-slate-400">
               {activePanel === 'face'
                 ? 'Face Apparent Trace:'
@@ -2280,7 +2708,7 @@ export const FieldLiveCompassInclinometer: React.FC<
                 : 'Sidewall Trace:'}
             </span>
             <div className="flex items-center gap-1.5">
-              <strong className="text-amber-300 font-bold">
+              <strong className="text-amber-300 font-bold tabular-nums">
                 {`${panelInfo.apparentDipDeg}°`}
               </strong>
               <span
@@ -2299,6 +2727,16 @@ export const FieldLiveCompassInclinometer: React.FC<
                   ? 'Horizontal (0°)'
                   : 'Apparent Dip'}
               </span>
+              {onChangeCrownDipSign && (
+                <button
+                  type="button"
+                  onClick={() => onChangeCrownDipSign(crownDipSign === '+90' ? '-90' : '+90')}
+                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[9px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                  title="Toggle Inwards (+90°) / Outwards (−90°)"
+                >
+                  {crownDipSign === '+90' ? 'Inwards' : 'Outwards'}
+                </button>
+              )}
             </div>
           </div>
         );

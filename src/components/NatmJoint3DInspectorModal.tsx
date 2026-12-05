@@ -58,6 +58,7 @@ import {
   FieldJointTrace,
   FieldDipPlaneSurface,
   FieldPanelId,
+  FieldPoint2D,
   FieldJointGroupingId,
   FIELD_JOINT_GROUP_COLORS,
   buildDipSurfaceOutlineAndCentroid,
@@ -98,11 +99,29 @@ import {
   isStrikeMeasuredOnPanel,
   computeEndpointPivotedTracePoints,
   isDipDirectionInwardForPanel,
+  PlaneEquation,
+  computeRoofArchArcLengthTable,
 } from '../engine/joint3DInspectorEngine';
 import { AdvancedGeologicalAnalysisModal } from './AdvancedGeologicalAnalysisModal';
 import { DigitalTwinPhotogrammetryModal } from './DigitalTwinPhotogrammetryModal';
 import { createTunnelGeometry } from '../engine/geometryEngine';
 import { Joint, JointSet, SurfaceType } from '../types/tunnel';
+
+export interface NatmReflectProjectedCutsPayload {
+  sourceId: string;
+  sourceType: 'joint' | 'dip_surface';
+  sourcePanel: FieldPanelId;
+  dipDirection: number;
+  dipAmount: number;
+  strike: number;
+  crownDipSign: '+90' | '-90';
+  setId: FieldJointGroupingId;
+  planeDisplayMode: 'TRACED_LENGTH' | 'CLIPPED' | 'EXTENDED';
+  enabledCutPanels: Partial<Record<FieldPanelId, boolean>>;
+  plane: PlaneEquation;
+  anchorPoint: Vec3D;
+  traceLengthM: number;
+}
 
 export interface NatmJoint3DInspectorModalProps {
   isOpen: boolean;
@@ -116,6 +135,18 @@ export interface NatmJoint3DInspectorModalProps {
   existingPhotos?: Partial<Record<FieldPanelId, string>>;
   onSaveJoint: (updatedJoint: FieldJointTrace) => void;
   onSaveDipSurface?: (updatedSurface: FieldDipPlaneSurface) => void;
+  embeddedSplitMode?: boolean;
+  activeToolMode?: '3_joint_trace' | '4_dip_surface';
+  externalDipDirection?: number;
+  externalDipAmount?: number;
+  externalCrownDipSign?: '+90' | '-90';
+  externalTracePivotEndpoint?: TracePivotEndpoint | null;
+  externalOrientationEditAxis?: 'dip_amount' | 'dip_direction' | null;
+  onLiveOrientationChange?: (dipDir: number, dipAmt: number, sign: '+90' | '-90') => void;
+  onTracePivotEndpointChange?: (endpoint: TracePivotEndpoint | null) => void;
+  onOrientationEditAxisChange?: (axis: 'dip_amount' | 'dip_direction' | null) => void;
+  onSelectInspectTarget?: (targetType: 'joint' | 'dip_surface', id: string) => void;
+  onReflectProjectedCuts?: (payload: NatmReflectProjectedCutsPayload) => void;
 }
 
 function convertDipSurfaceToVirtualJoint(dp: FieldDipPlaneSurface): FieldJointTrace {
@@ -380,35 +411,78 @@ const NumericStepperInput: React.FC<NumericStepperInputProps> = ({
 };
 
 const EMPTY_DIP_SURFACES: FieldDipPlaneSurface[] = [];
+const WAITING_PLACEHOLDER_JOINT: FieldJointTrace = {
+  id: 'WAITING_TRACE',
+  label: 'Waiting',
+  panel: 'face',
+  points: [
+    { x: 340, y: 420 },
+    { x: 660, y: 420 },
+  ],
+  dipDirection: 135,
+  dipAmount: 60,
+  strike: 45,
+  crownDipSign: '+90',
+  setId: 'unassigned',
+};
 
 export const NatmJoint3DInspectorModal: React.FC<NatmJoint3DInspectorModalProps> = (props) => {
-  const firstRoundJoint = props.allRoundJoints?.[0] || null;
+  const mappedDirectJoints = useMemo(
+    () => (props.allRoundJoints || []).filter((j) => !j.isProjectedCut),
+    [props.allRoundJoints]
+  );
+  const firstRoundJoint = mappedDirectJoints[0] || null;
   const firstRoundDipSurface = props.allRoundDipSurfaces?.[0] || null;
   const effectiveJoint = useMemo(() => {
-    if (props.activeJoint) return props.activeJoint;
+    if (props.activeJoint && !props.activeJoint.isProjectedCut) return props.activeJoint;
     if (props.activeDipSurface) return convertDipSurfaceToVirtualJoint(props.activeDipSurface);
     if (firstRoundJoint) return firstRoundJoint;
     if (firstRoundDipSurface) return convertDipSurfaceToVirtualJoint(firstRoundDipSurface);
     return null;
   }, [props.activeJoint, props.activeDipSurface, firstRoundJoint, firstRoundDipSurface]);
-  if (!props.isOpen || !effectiveJoint) return null;
-  return <NatmJoint3DInspectorModalContent {...props} activeJoint={effectiveJoint} />;
+  if (!props.isOpen) return null;
+  if (!effectiveJoint && !props.embeddedSplitMode) return null;
+  const isEmptyPlaceholder = !effectiveJoint;
+  return (
+    <NatmJoint3DInspectorModalContent
+      {...props}
+      activeJoint={effectiveJoint || WAITING_PLACEHOLDER_JOINT}
+      isEmptyPlaceholder={isEmptyPlaceholder}
+    />
+  );
 };
 
 const NatmJoint3DInspectorModalContent: React.FC<
-  NatmJoint3DInspectorModalProps & { activeJoint: FieldJointTrace }
+  NatmJoint3DInspectorModalProps & { activeJoint: FieldJointTrace; isEmptyPlaceholder?: boolean }
 > = ({
   isOpen,
   onClose,
   activeJoint,
-  allRoundJoints,
+  allRoundJoints: rawAllRoundJoints,
   activeDipSurface = null,
   allRoundDipSurfaces = EMPTY_DIP_SURFACES,
   initialInspectTargetType,
   tunnelGeometry: rawTunnelGeometry,
   onSaveJoint,
   onSaveDipSurface,
+  embeddedSplitMode = false,
+  activeToolMode,
+  externalDipDirection,
+  externalDipAmount,
+  externalCrownDipSign,
+  externalTracePivotEndpoint,
+  externalOrientationEditAxis,
+  onLiveOrientationChange,
+  onTracePivotEndpointChange,
+  onOrientationEditAxisChange,
+  onSelectInspectTarget,
+  onReflectProjectedCuts,
+  isEmptyPlaceholder = false,
 }) => {
+  const allRoundJoints = useMemo(
+    () => (rawAllRoundJoints || []).filter((j) => !j.isProjectedCut),
+    [rawAllRoundJoints]
+  );
   const tunnelGeometry = useMemo<TunnelSpatialGeometry>(
     () => rawTunnelGeometry,
     [
@@ -587,14 +661,48 @@ const NatmJoint3DInspectorModalContent: React.FC<
   const [dipHalfCircleSense, setDipHalfCircleSense] =
     useState<DipHalfCircleSense>(initialSenseForTarget);
 
-  // Endpoint-based Dip / Strike Pivot State (remains null by default so 3D edits never move the 2D trace line)
-  const [tracePivotEndpoint, setTracePivotEndpoint] = useState<TracePivotEndpoint | null>(null);
+  // Endpoint-based Dip / Strike Pivot State & Two-Step Edit Axis Tracking
+  const [tracePivotEndpoint, setTracePivotEndpoint] = useState<TracePivotEndpoint | null>(
+    externalTracePivotEndpoint ?? null
+  );
+  const [orientationEditAxis, setOrientationEditAxis] = useState<
+    'dip_amount' | 'dip_direction' | null
+  >(externalOrientationEditAxis ?? null);
+  const [isEndpointPromptActive, setIsEndpointPromptActive] = useState<boolean>(false);
   const [isDipAmountEdited, setIsDipAmountEdited] = useState<boolean>(false);
   const [isStrikeDirEdited, setIsStrikeDirEdited] = useState<boolean>(false);
-  const [isPrimaryStepCompleted, setIsPrimaryStepCompleted] = useState<boolean>(false);
   const [initialDipDirectionForPivot, setInitialDipDirectionForPivot] = useState<number>(
     resolvedInitialDipDir
   );
+  const [pivotBaseTracePoints, setPivotBaseTracePoints] = useState<FieldPoint2D[]>(
+    currentJoint.points || []
+  );
+  const lastSelfSavedPointsSigRef = useRef<string>('');
+
+  const selectTracePivotEndpoint = (ep: TracePivotEndpoint | null) => {
+    setTracePivotEndpoint(ep);
+    setIsEndpointPromptActive(false);
+    onTracePivotEndpointChange?.(ep);
+    if (ep) {
+      if (!isStrikeMeasuredPanel) {
+        setOrientationEditAxis('dip_amount');
+        setIsDipAmountEdited(true);
+        onOrientationEditAxisChange?.('dip_amount');
+      } else {
+        setOrientationEditAxis('dip_direction');
+        setIsStrikeDirEdited(true);
+        onOrientationEditAxisChange?.('dip_direction');
+      }
+    }
+  };
+
+  const selectOrientationEditAxis = (axis: 'dip_amount' | 'dip_direction' | null) => {
+    setOrientationEditAxis(axis);
+    if (axis === 'dip_direction') {
+      setIsEndpointPromptActive(false);
+    }
+    onOrientationEditAxisChange?.(axis);
+  };
 
   const handleDipHalfCircleSenseChange = (nextSense: DipHalfCircleSense) => {
     const nextSide: 'heading' | 'collar' = nextSense === 'inwards' ? 'heading' : 'collar';
@@ -609,6 +717,10 @@ const NatmJoint3DInspectorModalContent: React.FC<
     if (inspectTargetType !== 'dip_surface') {
       setIsDipAmountEdited(true);
       setIsHingeRotationActive(true);
+      if (!isStrikeMeasuredPanel) {
+        selectOrientationEditAxis('dip_amount');
+        if (!tracePivotEndpoint) setIsEndpointPromptActive(true);
+      }
     } else {
       setIsDipAmountEdited(true);
     }
@@ -631,9 +743,12 @@ const NatmJoint3DInspectorModalContent: React.FC<
       setHingeDipDeg(clamped);
       return;
     }
-    // Update 3D plane orientation immediately without notification popups or moving the 2D trace
     setIsDipAmountEdited(true);
     setIsHingeRotationActive(true);
+    selectOrientationEditAxis('dip_amount');
+    if (!isStrikeMeasuredPanel && tracePivotEndpoint === null) {
+      setIsEndpointPromptActive(true);
+    }
     setDipAmount(clamped);
     setHingeDipDeg(clamped);
   };
@@ -664,32 +779,37 @@ const NatmJoint3DInspectorModalContent: React.FC<
       currentJoint.panel || 'face',
       tunnelGeometry
     );
-    setDipHalfCircleSense(syncedSense);
     setHingeDipSide(syncedSense === 'inwards' ? 'heading' : 'collar');
 
     if (inspectTargetType === 'dip_surface') {
+      setDipHalfCircleSense(syncedSense);
       setIsHingeRotationActive(false);
       setIsStrikeDirEdited(true);
       setDipDirection(normDir);
       return;
     }
-    // Immediate notification-free 3D plane update without moving the 2D trace line
+
+    selectOrientationEditAxis('dip_direction');
+    setIsStrikeDirEdited(true);
+    setIsHingeRotationActive(true);
     if (isStrikeMeasuredPanel) {
-      setIsStrikeDirEdited(true);
+      setDipHalfCircleSense(syncedSense);
       setIsStrikeLineHingeLocked(false);
-      setIsHingeRotationActive(true);
-      setDipDirection(normDir);
-    } else {
-      setIsStrikeDirEdited(true);
-      setIsHingeRotationActive(true);
-      setDipDirection(normDir);
+      if (tracePivotEndpoint === null) {
+        setIsEndpointPromptActive(true);
+      }
     }
+    setDipDirection(normDir);
   };
 
-  // Active 2D trace points pivoted around Starting Point (P1) or Ending Point (P2)
+  // Active 2D trace points pivoted around Starting Point (P1) or Ending Point (P2) from immutable base points
   const activeTracePoints = useMemo(() => {
+    const basePts =
+      pivotBaseTracePoints && pivotBaseTracePoints.length >= 2
+        ? pivotBaseTracePoints
+        : currentJoint.points;
     return computeEndpointPivotedTracePoints({
-      points: currentJoint.points,
+      points: basePts,
       panel: currentJoint.panel || 'face',
       geom: tunnelGeometry,
       pivotEndpoint: tracePivotEndpoint,
@@ -701,6 +821,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
       dipHalfCircleSense,
     });
   }, [
+    pivotBaseTracePoints,
     currentJoint.points,
     currentJoint.panel,
     tunnelGeometry,
@@ -803,10 +924,13 @@ const NatmJoint3DInspectorModalContent: React.FC<
     setDipHalfCircleSense(initSense);
     setIsHingeRotationActive(inspectTargetType !== 'dip_surface');
     setIsStrikeLineHingeLocked(false);
-    setTracePivotEndpoint(null);
+    setTracePivotEndpoint(externalTracePivotEndpoint ?? null);
+    setOrientationEditAxis(externalOrientationEditAxis ?? null);
+    setIsEndpointPromptActive(false);
     setIsDipAmountEdited(false);
     setIsStrikeDirEdited(false);
-    setIsPrimaryStepCompleted(false);
+    setPivotBaseTracePoints(currentJoint.points || []);
+    lastSelfSavedPointsSigRef.current = '';
     setJointSetId(currentJoint.setId || 'unassigned');
     setMeasurementSource(
       currentJoint.inspection3D?.measurementSource || (currentJoint.editedByCompass ? 'MANUAL_COMPASS' : 'GEOMETRIC_FIT')
@@ -829,6 +953,48 @@ const NatmJoint3DInspectorModalContent: React.FC<
     setLinkedTraceIds(currentJoint.inspection3D?.linkedTraceIds || []);
   }, [currentJointId, currentDipSurfaceId, inspectTargetType, isSurfaceMapping]);
 
+  // Keep pivot base points synced when a trace's raw points change externally (not from our own ALIGN_TRACE echo)
+  useEffect(() => {
+    const pts = currentJoint.points || [];
+    const sig = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(';');
+    if (sig && sig !== lastSelfSavedPointsSigRef.current && !tracePivotEndpoint) {
+      setPivotBaseTracePoints(pts);
+    }
+  }, [currentJoint.points, tracePivotEndpoint]);
+
+  // Sync external endpoint pivot & orientation edit axis from Workspace Compass Dock
+  useEffect(() => {
+    if (externalTracePivotEndpoint !== undefined && externalTracePivotEndpoint !== tracePivotEndpoint) {
+      setTracePivotEndpoint(externalTracePivotEndpoint);
+      if (externalTracePivotEndpoint) {
+        setIsEndpointPromptActive(false);
+        if (!isStrikeMeasuredPanel) setIsDipAmountEdited(true);
+        else setIsStrikeDirEdited(true);
+      }
+    }
+  }, [externalTracePivotEndpoint]);
+
+  useEffect(() => {
+    if (externalOrientationEditAxis !== undefined && externalOrientationEditAxis !== orientationEditAxis) {
+      setOrientationEditAxis(externalOrientationEditAxis);
+      if (externalOrientationEditAxis === 'dip_amount') {
+        setIsDipAmountEdited(true);
+        if (!isStrikeMeasuredPanel && tracePivotEndpoint === null && inspectTargetType === 'joint') {
+          setIsEndpointPromptActive(true);
+        } else {
+          setIsEndpointPromptActive(false);
+        }
+      } else if (externalOrientationEditAxis === 'dip_direction') {
+        setIsStrikeDirEdited(true);
+        if (isStrikeMeasuredPanel && tracePivotEndpoint === null && inspectTargetType === 'joint') {
+          setIsEndpointPromptActive(true);
+        } else {
+          setIsEndpointPromptActive(false);
+        }
+      }
+    }
+  }, [externalOrientationEditAxis]);
+
   // Check if current joint has unsaved edits
   const hasUnsavedChanges = useMemo(() => {
     const baselineDip = currentJoint.dipAmount ?? 65;
@@ -847,8 +1013,165 @@ const NatmJoint3DInspectorModalContent: React.FC<
   // Toggle for interior plane sheet (default true to immediately display the colored cutting plane)
   const [showInteriorPlane, setShowInteriorPlane] = useState<boolean>(true);
 
-  // Plane Display Mode: 'TRACED_LENGTH' (exact 2D traced joint length plane) | 'EXTENDED' (current full extended plane) | 'CLIPPED' (clipped to tunnel box)
-  const [planeDisplayMode, setPlaneDisplayMode] = useState<'TRACED_LENGTH' | 'EXTENDED' | 'CLIPPED'>('TRACED_LENGTH');
+  // Plane Display Mode: 'TRACED_LENGTH' | 'EXTENDED' | 'CLIPPED'
+  const [planeDisplayMode, setPlaneDisplayMode] = useState<'TRACED_LENGTH' | 'EXTENDED' | 'CLIPPED'>(() =>
+    embeddedSplitMode
+      ? (initialInspectTargetType || (activeDipSurface ? 'dip_surface' : 'joint')) === 'dip_surface'
+        ? 'TRACED_LENGTH'
+        : 'CLIPPED'
+      : 'TRACED_LENGTH'
+  );
+  const prevEmbeddedTargetTypeRef = useRef(inspectTargetType);
+  useEffect(() => {
+    if (!embeddedSplitMode) return;
+    if (prevEmbeddedTargetTypeRef.current !== inspectTargetType) {
+      prevEmbeddedTargetTypeRef.current = inspectTargetType;
+      setPlaneDisplayMode(inspectTargetType === 'dip_surface' ? 'TRACED_LENGTH' : 'CLIPPED');
+    }
+  }, [embeddedSplitMode, inspectTargetType]);
+
+  // Per-portion cut projection toggles (Face, Left Wall, Crown, Right Wall, Shaft 4.WN)
+  const defaultEnabledCutPanels = useMemo<Partial<Record<FieldPanelId, boolean>>>(
+    () => ({
+      face: true,
+      left_wall: tunnelGeometry.hasLeftWall !== false,
+      crown: tunnelGeometry.hasCrown !== false,
+      right_wall: tunnelGeometry.hasRightWall !== false,
+      shaft_sn: Boolean(tunnelGeometry.isVerticalShaft),
+    }),
+    [
+      tunnelGeometry.hasLeftWall,
+      tunnelGeometry.hasCrown,
+      tunnelGeometry.hasRightWall,
+      tunnelGeometry.isVerticalShaft,
+    ]
+  );
+
+  const [enabledCutPanels, setEnabledCutPanels] = useState<Partial<Record<FieldPanelId, boolean>>>(() => ({
+    ...defaultEnabledCutPanels,
+    ...(inspectTargetType === 'dip_surface'
+      ? currentDipSurface?.enabledCutPanels
+      : currentJoint.enabledCutPanels),
+  }));
+
+  useEffect(() => {
+    setEnabledCutPanels({
+      ...defaultEnabledCutPanels,
+      ...(inspectTargetType === 'dip_surface'
+        ? currentDipSurface?.enabledCutPanels
+        : currentJoint.enabledCutPanels),
+    });
+  }, [
+    currentJointId,
+    currentDipSurfaceId,
+    inspectTargetType,
+    defaultEnabledCutPanels,
+    currentDipSurface?.enabledCutPanels,
+    currentJoint.enabledCutPanels,
+  ]);
+
+  // Bidirectional live sync with Workspace Compass / Right Panel (race-free)
+  const lastExternalOrientationRef = useRef<string>('');
+  const pendingExternalEchoSkipRef = useRef<string | null>(null);
+  const prevExternalValuesRef = useRef<{ dir?: number; amt?: number }>({});
+  const externalOrientationRef = useRef({
+    dir: externalDipDirection,
+    amt: externalDipAmount,
+    sign: externalCrownDipSign,
+    cb: onLiveOrientationChange,
+  });
+  externalOrientationRef.current = {
+    dir: externalDipDirection,
+    amt: externalDipAmount,
+    sign: externalCrownDipSign,
+    cb: onLiveOrientationChange,
+  };
+
+  useEffect(() => {
+    if (!embeddedSplitMode || isEmptyPlaceholder) return;
+    const normExtDir =
+      typeof externalDipDirection === 'number' && !isNaN(externalDipDirection)
+        ? ((Math.round(externalDipDirection) % 360) + 360) % 360
+        : undefined;
+    const clampedExtAmt =
+      typeof externalDipAmount === 'number' && !isNaN(externalDipAmount)
+        ? Math.max(0, Math.min(90, Math.round(externalDipAmount)))
+        : undefined;
+    const extSign =
+      externalCrownDipSign === '+90' || externalCrownDipSign === '-90'
+        ? externalCrownDipSign
+        : undefined;
+
+    const key = `${normExtDir ?? ''}|${clampedExtAmt ?? ''}|${extSign ?? ''}`;
+    if (key === lastExternalOrientationRef.current) return;
+    const prevVals = prevExternalValuesRef.current;
+    const dirChangedExternally =
+      normExtDir !== undefined && prevVals.dir !== undefined && normExtDir !== prevVals.dir;
+    const amtChangedExternally =
+      clampedExtAmt !== undefined && prevVals.amt !== undefined && clampedExtAmt !== prevVals.amt;
+    prevExternalValuesRef.current = { dir: normExtDir, amt: clampedExtAmt };
+
+    lastExternalOrientationRef.current = key;
+    pendingExternalEchoSkipRef.current = key;
+
+    if (normExtDir !== undefined) {
+      setDipDirection((prev) => (prev === normExtDir ? prev : normExtDir));
+    }
+    if (clampedExtAmt !== undefined) {
+      setDipAmount((prev) => (prev === clampedExtAmt ? prev : clampedExtAmt));
+      setHingeDipDeg((prev) => (prev === clampedExtAmt ? prev : clampedExtAmt));
+    }
+    if (extSign !== undefined) {
+      const nextSense: DipHalfCircleSense = extSign === '-90' ? 'outwards' : 'inwards';
+      setDipHalfCircleSense((prev) => (prev === nextSense ? prev : nextSense));
+      const nextSide: 'heading' | 'collar' = extSign === '-90' ? 'collar' : 'heading';
+      setHingeDipSide((prev) => (prev === nextSide ? prev : nextSide));
+    }
+    if (amtChangedExternally && !dirChangedExternally && inspectTargetType === 'joint') {
+      setIsDipAmountEdited(true);
+      setOrientationEditAxis('dip_amount');
+      if (!isStrikeMeasuredPanel && tracePivotEndpoint === null) {
+        setIsEndpointPromptActive(true);
+      }
+    } else if (dirChangedExternally && !amtChangedExternally && inspectTargetType === 'joint') {
+      setIsStrikeDirEdited(true);
+      setOrientationEditAxis('dip_direction');
+      if (isStrikeMeasuredPanel && tracePivotEndpoint === null) {
+        setIsEndpointPromptActive(true);
+      } else {
+        setIsEndpointPromptActive(false);
+      }
+    }
+  }, [embeddedSplitMode, isEmptyPlaceholder, externalDipDirection, externalDipAmount, externalCrownDipSign]);
+
+  useEffect(() => {
+    if (!embeddedSplitMode || isEmptyPlaceholder) return;
+    const { dir: rawExtDir, amt: rawExtAmt, sign: extSign, cb } = externalOrientationRef.current;
+    if (!cb) return;
+    const currentSign: '+90' | '-90' = hingeDipSide === 'collar' ? '-90' : '+90';
+    const normDir = ((Math.round(dipDirection) % 360) + 360) % 360;
+    const normAmt = Math.max(0, Math.min(90, Math.round(dipAmount)));
+    const internalKey = `${normDir}|${normAmt}|${currentSign}`;
+
+    if (pendingExternalEchoSkipRef.current === internalKey) {
+      pendingExternalEchoSkipRef.current = null;
+      return;
+    }
+
+    const extDir =
+      typeof rawExtDir === 'number' && !isNaN(rawExtDir)
+        ? ((Math.round(rawExtDir) % 360) + 360) % 360
+        : -1;
+    const extAmt =
+      typeof rawExtAmt === 'number' && !isNaN(rawExtAmt)
+        ? Math.max(0, Math.min(90, Math.round(rawExtAmt)))
+        : -1;
+    if (normDir !== extDir || normAmt !== extAmt || currentSign !== extSign) {
+      lastExternalOrientationRef.current = internalKey;
+      cb(normDir, normAmt, currentSign);
+    }
+  }, [embeddedSplitMode, isEmptyPlaceholder, dipDirection, dipAmount, hingeDipSide]);
+
   const [tracedPlaneDepthMode, setTracedPlaneDepthMode] = useState<'MATCH_TRACE' | 'ONE_SIDED' | 'HALF_TRACE'>('MATCH_TRACE');
   const defaultCalculatedExt = useMemo(() => {
     const w = tunnelGeometry.widthM || 8.5;
@@ -1075,8 +1398,42 @@ const NatmJoint3DInspectorModalContent: React.FC<
     );
   }, [currentJoint.points, currentJoint.panel, allRoundJoints, tunnelGeometry]);
 
+  // Step 1 Dip Tilt on Dip-Measured Panels (Face, Left Wall, Right Wall, Shaft Quadrant Walls):
+  // When user is adjusting Dip Amount (orientationEditAxis === 'dip_amount'), tilt the 3D plane purely
+  // by exact Dip Amount (0° horizontal <-> 90° vertical) at constant Dip Direction around P1/P2/Midpoint,
+  // avoiding sideways direction drift. Step 2 (orientationEditAxis === 'dip_direction') hinges on the tilted trace!
+  const isStep1DipTiltActive =
+    inspectTargetType === 'joint' &&
+    !isStrikeMeasuredPanel &&
+    orientationEditAxis === 'dip_amount';
+
+  const pivotAnchor3D = useMemo<Vec3D>(() => {
+    if (
+      inspectTargetType === 'joint' &&
+      tracePivotEndpoint &&
+      activeTracePoints &&
+      activeTracePoints.length >= 2
+    ) {
+      const targetPt =
+        tracePivotEndpoint === 'start'
+          ? activeTracePoints[0]
+          : activeTracePoints[activeTracePoints.length - 1];
+      return pointToTunnel3DMetric(targetPt, currentJoint.panel || 'face', tunnelGeometry);
+    }
+    return anchorPoint;
+  }, [inspectTargetType, tracePivotEndpoint, activeTracePoints, currentJoint.panel, tunnelGeometry, anchorPoint]);
+
   // 3. Mathematical Plane Equation
   const plane = useMemo(() => {
+    if (isStep1DipTiltActive) {
+      return constructJointPlane(
+        dipDirection ?? 135,
+        dipAmount ?? 60,
+        pivotAnchor3D,
+        tunnelGeometry?.driveAzimuthDeg ?? 0,
+        Boolean(tunnelGeometry?.isVerticalShaft)
+      );
+    }
     if (hingePlaneResult) {
       return hingePlaneResult;
     }
@@ -1084,9 +1441,19 @@ const NatmJoint3DInspectorModalContent: React.FC<
       dipDirection ?? 135,
       dipAmount ?? 60,
       anchorPoint,
-      tunnelGeometry?.driveAzimuthDeg ?? 0
+      tunnelGeometry?.driveAzimuthDeg ?? 0,
+      Boolean(tunnelGeometry?.isVerticalShaft)
     );
-  }, [hingePlaneResult, dipDirection, dipAmount, anchorPoint, tunnelGeometry?.driveAzimuthDeg]);
+  }, [
+    isStep1DipTiltActive,
+    hingePlaneResult,
+    dipDirection,
+    dipAmount,
+    pivotAnchor3D,
+    anchorPoint,
+    tunnelGeometry?.driveAzimuthDeg,
+    tunnelGeometry?.isVerticalShaft,
+  ]);
 
   // 4. Clipped Plane Polygon to Tunnel Bounding Box
   const clippedVertices = useMemo(() => {
@@ -1639,7 +2006,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
     return () => {
       disposed = true;
-      requestRenderRef.current = null;
+      requestRenderRef.current = () => {};
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       detachContextListeners();
       if (animFrameIdRef.current) cancelAnimationFrame(animFrameIdRef.current);
@@ -2308,6 +2675,11 @@ const NatmJoint3DInspectorModalContent: React.FC<
       group.remove(child);
     }
 
+    if (isEmptyPlaceholder) {
+      requestRenderRef.current();
+      return;
+    }
+
     // Three.js anchor & orientation vectors:
     // For horizontal tunnels, tunnel advance X in [0, pullL] maps to Three.js Z = pullL - X
     // so the Excavation Face (X = pullL) is at the BACK (Z = 0) and the Crown & Left/Right Walls
@@ -2317,10 +2689,20 @@ const NatmJoint3DInspectorModalContent: React.FC<
     const toThreeZ = (xTunnel: number) => (isVertShaft3D ? xTunnel : pullL3D - xTunnel);
     const toThreeVecZ = (vxTunnel: number) => (isVertShaft3D ? vxTunnel : -vxTunnel);
 
-    const effectiveAnchor =
+    let effectiveAnchor =
       planeDisplayMode === 'TRACED_LENGTH' && hingePlaneResult
         ? hingePlaneResult.traceMidPoint
         : anchorPoint;
+    if (isStep1DipTiltActive && planeDisplayMode === 'TRACED_LENGTH' && hingePlaneResult) {
+      // Keep the patch centered over the trace while lying strictly on the P1/P2-pivoted plane
+      const mid = hingePlaneResult.traceMidPoint;
+      const distOffPlane = plane.a * mid.x + plane.b * mid.y + plane.c * mid.z + plane.d;
+      effectiveAnchor = {
+        x: mid.x - distOffPlane * plane.a,
+        y: mid.y - distOffPlane * plane.b,
+        z: mid.z - distOffPlane * plane.c,
+      };
+    }
     const ax = effectiveAnchor.y;
     const ay = effectiveAnchor.z;
     const az = toThreeZ(effectiveAnchor.x);
@@ -3199,84 +3581,155 @@ const NatmJoint3DInspectorModalContent: React.FC<
       group.add(planeDipSprite);
     }
 
-    // 6. Clean Multi-Surface Intersection Traces in 3D (Shown for EXTENDED and CLIPPED full-tunnel modes)
-    if (planeDisplayMode !== 'TRACED_LENGTH' && !tunnelGeometry.isVerticalShaft) {
-      const w = tunnelGeometry.widthM || 8.5;
-      const hw = tunnelGeometry.wallHeightM || 4.2;
-      const h = tunnelGeometry.heightM || 7.5;
-      const cx = w / 2;
-      const archRise = h - hw;
+    // 6. Clean Multi-Surface Intersection Traces in 3D (Masked by enabledCutPanels)
+    if (planeDisplayMode !== 'TRACED_LENGTH') {
+      if (!tunnelGeometry.isVerticalShaft) {
+        const w = tunnelGeometry.widthM || 8.5;
+        const hw = tunnelGeometry.wallHeightM || 4.2;
+        const h = tunnelGeometry.heightM || 7.5;
+        const cx = w / 2;
+        const archRise = h - hw;
 
-      // Face Intersection Trace (at z = 0, Back) in Electric Blue
-      if (surfaceIntersections.face) {
-        const f1 = surfaceIntersections.face.p1;
-        const f2 = surfaceIntersections.face.p2;
-        const faceTraceGeo = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(f1.x, f1.y, 0),
-          new THREE.Vector3(f2.x, f2.y, 0),
-        ]);
-        const faceTraceMat = new THREE.LineBasicMaterial({ color: 0x0284c7, linewidth: 3.5 });
-        group.add(new THREE.Line(faceTraceGeo, faceTraceMat));
-      }
-
-      // Left Wall Intersection Trace (at x = 0) in Amber
-      if (surfaceIntersections.leftWall) {
-        const l1 = surfaceIntersections.leftWall.p1;
-        const l2 = surfaceIntersections.leftWall.p2;
-        const leftTraceGeo = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(0, l1.y, toThreeZ(l1.x)),
-          new THREE.Vector3(0, l2.y, toThreeZ(l2.x)),
-        ]);
-        const leftTraceMat = new THREE.LineBasicMaterial({ color: 0xd97706, linewidth: 3.5 });
-        group.add(new THREE.Line(leftTraceGeo, leftTraceMat));
-      }
-
-      // Right Wall Intersection Trace (at x = w) in Amber
-      if (surfaceIntersections.rightWall) {
-        const r1 = surfaceIntersections.rightWall.p1;
-        const r2 = surfaceIntersections.rightWall.p2;
-        const rightTraceGeo = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(w, r1.y, toThreeZ(r1.x)),
-          new THREE.Vector3(w, r2.y, toThreeZ(r2.x)),
-        ]);
-        const rightTraceMat = new THREE.LineBasicMaterial({ color: 0xd97706, linewidth: 3.5 });
-        group.add(new THREE.Line(rightTraceGeo, rightTraceMat));
-      }
-
-      // Crown Arch Intersection Trace in Emerald Green (Curved along arched crown roof)
-      if (surfaceIntersections.crown) {
-        const curved3D = surfaceIntersections.crown.curvedPoints3D;
-        if (curved3D && curved3D.length >= 2) {
-          const crownTraceGeo = new THREE.BufferGeometry().setFromPoints(
-            curved3D.map((pt) => new THREE.Vector3(pt.y, pt.z, toThreeZ(pt.x)))
-          );
-          const crownTraceMat = new THREE.LineBasicMaterial({ color: 0x10b981, linewidth: 3.8 });
-          group.add(new THREE.Line(crownTraceGeo, crownTraceMat));
-        } else {
-          const c1 = surfaceIntersections.crown.p1;
-          const c2 = surfaceIntersections.crown.p2;
-          const getCrownY = (xVal: number) => {
-            const dx = (xVal - cx) / (w / 2);
-            const clamped = Math.max(-1, Math.min(1, dx));
-            return hw + archRise * Math.sqrt(Math.max(0, 1 - clamped * clamped));
-          };
-          const crownTraceGeo = new THREE.BufferGeometry().setFromPoints([
-            new THREE.Vector3(c1.y, getCrownY(c1.y), toThreeZ(c1.x)),
-            new THREE.Vector3(c2.y, getCrownY(c2.y), toThreeZ(c2.x)),
-          ]);
-          const crownTraceMat = new THREE.LineBasicMaterial({ color: 0x10b981, linewidth: 3.5 });
-          group.add(new THREE.Line(crownTraceGeo, crownTraceMat));
+        // Face Intersection Trace (at z = 0, Back) in Electric Blue
+        if (enabledCutPanels.face !== false && surfaceIntersections.face) {
+          const face3D = surfaceIntersections.face.curvedPoints3D;
+          const pts3D =
+            face3D && face3D.length >= 2
+              ? face3D.map((pt) => new THREE.Vector3(pt.y, pt.z, toThreeZ(pt.x)))
+              : [
+                  new THREE.Vector3(surfaceIntersections.face.p1.x, surfaceIntersections.face.p1.y, 0),
+                  new THREE.Vector3(surfaceIntersections.face.p2.x, surfaceIntersections.face.p2.y, 0),
+                ];
+          const faceTraceGeo = new THREE.BufferGeometry().setFromPoints(pts3D);
+          const faceTraceMat = new THREE.LineBasicMaterial({ color: 0x0284c7, linewidth: 3.5 });
+          group.add(new THREE.Line(faceTraceGeo, faceTraceMat));
         }
+
+        // Left Wall Intersection Trace (at x = 0) in Amber
+        if (enabledCutPanels.left_wall !== false && surfaceIntersections.leftWall) {
+          const l1 = surfaceIntersections.leftWall.p1;
+          const l2 = surfaceIntersections.leftWall.p2;
+          const leftTraceGeo = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(0, l1.y, toThreeZ(l1.x)),
+            new THREE.Vector3(0, l2.y, toThreeZ(l2.x)),
+          ]);
+          const leftTraceMat = new THREE.LineBasicMaterial({ color: 0xd97706, linewidth: 3.5 });
+          group.add(new THREE.Line(leftTraceGeo, leftTraceMat));
+        }
+
+        // Right Wall Intersection Trace (at x = w) in Amber
+        if (enabledCutPanels.right_wall !== false && surfaceIntersections.rightWall) {
+          const r1 = surfaceIntersections.rightWall.p1;
+          const r2 = surfaceIntersections.rightWall.p2;
+          const rightTraceGeo = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(w, r1.y, toThreeZ(r1.x)),
+            new THREE.Vector3(w, r2.y, toThreeZ(r2.x)),
+          ]);
+          const rightTraceMat = new THREE.LineBasicMaterial({ color: 0xd97706, linewidth: 3.5 });
+          group.add(new THREE.Line(rightTraceGeo, rightTraceMat));
+        }
+
+        // Crown Arch Intersection Trace in Emerald Green (Curved along arched crown roof)
+        if (enabledCutPanels.crown !== false && surfaceIntersections.crown) {
+          const curved3D = surfaceIntersections.crown.curvedPoints3D;
+          if (curved3D && curved3D.length >= 2) {
+            const crownTraceGeo = new THREE.BufferGeometry().setFromPoints(
+              curved3D.map((pt) => new THREE.Vector3(pt.y, pt.z, toThreeZ(pt.x)))
+            );
+            const crownTraceMat = new THREE.LineBasicMaterial({ color: 0x10b981, linewidth: 3.8 });
+            group.add(new THREE.Line(crownTraceGeo, crownTraceMat));
+          } else {
+            const c1 = surfaceIntersections.crown.p1;
+            const c2 = surfaceIntersections.crown.p2;
+            const getCrownY = (xVal: number) => {
+              const dx = (xVal - cx) / (w / 2);
+              const clamped = Math.max(-1, Math.min(1, dx));
+              return hw + archRise * Math.sqrt(Math.max(0, 1 - clamped * clamped));
+            };
+            const crownTraceGeo = new THREE.BufferGeometry().setFromPoints([
+              new THREE.Vector3(c1.y, getCrownY(c1.y), toThreeZ(c1.x)),
+              new THREE.Vector3(c2.y, getCrownY(c2.y), toThreeZ(c2.x)),
+            ]);
+            const crownTraceMat = new THREE.LineBasicMaterial({ color: 0x10b981, linewidth: 3.5 });
+            group.add(new THREE.Line(crownTraceGeo, crownTraceMat));
+          }
+          if (surfaceIntersections.crown.secondaryCurvedSegments) {
+            surfaceIntersections.crown.secondaryCurvedSegments.forEach((sec) => {
+              if (sec.points3D.length >= 2) {
+                const secGeo = new THREE.BufferGeometry().setFromPoints(
+                  sec.points3D.map((pt) => new THREE.Vector3(pt.y, pt.z, toThreeZ(pt.x)))
+                );
+                const secMat = new THREE.LineBasicMaterial({ color: 0x10b981, linewidth: 3.5 });
+                group.add(new THREE.Line(secGeo, secMat));
+              }
+            });
+          }
+        }
+      } else {
+        // Vertical Shaft Cylindrical + Bottom Bowl 3D Intersections
+        if (enabledCutPanels.face !== false && surfaceIntersections.face) {
+          const fPts3D =
+            surfaceIntersections.face.curvedPoints3D &&
+            surfaceIntersections.face.curvedPoints3D.length >= 2
+              ? surfaceIntersections.face.curvedPoints3D.map(
+                  (pt) => new THREE.Vector3(pt.y, Math.max(0.025, pt.z), pt.x)
+                )
+              : [
+                  new THREE.Vector3(
+                    surfaceIntersections.face.p1.x,
+                    0.025,
+                    surfaceIntersections.face.p1.y
+                  ),
+                  new THREE.Vector3(
+                    surfaceIntersections.face.p2.x,
+                    0.025,
+                    surfaceIntersections.face.p2.y
+                  ),
+                ];
+          const faceTraceGeo = new THREE.BufferGeometry().setFromPoints(fPts3D);
+          const faceTraceMat = new THREE.LineBasicMaterial({ color: 0x0284c7, linewidth: 3.5 });
+          group.add(new THREE.Line(faceTraceGeo, faceTraceMat));
+        }
+
+        const shaftWalls: [FieldPanelId, typeof surfaceIntersections.leftWall, number][] = [
+          ['left_wall', surfaceIntersections.leftWall, 0xd97706],
+          ['crown', surfaceIntersections.crown, 0x10b981],
+          ['right_wall', surfaceIntersections.rightWall, 0xd97706],
+          ['shaft_sn', surfaceIntersections.shaftSn, 0x06b6d4],
+        ];
+        shaftWalls.forEach(([panelKey, seg, colHex]) => {
+          if (enabledCutPanels[panelKey] === false || !seg) return;
+          if (seg.curvedPoints3D && seg.curvedPoints3D.length >= 2) {
+            const wallGeo = new THREE.BufferGeometry().setFromPoints(
+              seg.curvedPoints3D.map((pt) => new THREE.Vector3(pt.y, pt.z, pt.x))
+            );
+            const wallMat = new THREE.LineBasicMaterial({ color: colHex, linewidth: 3.5 });
+            group.add(new THREE.Line(wallGeo, wallMat));
+          }
+          if (seg.secondaryCurvedSegments) {
+            seg.secondaryCurvedSegments.forEach((sec) => {
+              if (sec.points3D.length >= 2) {
+                const secGeo = new THREE.BufferGeometry().setFromPoints(
+                  sec.points3D.map((pt) => new THREE.Vector3(pt.y, pt.z, pt.x))
+                );
+                const secMat = new THREE.LineBasicMaterial({ color: colHex, linewidth: 3.5 });
+                group.add(new THREE.Line(secGeo, secMat));
+              }
+            });
+          }
+        });
       }
     }
     requestRenderRef.current();
   }, [
     activeTab,
+    isEmptyPlaceholder,
     clippedVertices,
     plane,
     anchorPoint,
     jointSetId,
     surfaceIntersections,
+    enabledCutPanels,
     tunnelGeometry,
     showInteriorPlane,
     planeDisplayMode,
@@ -3292,12 +3745,16 @@ const NatmJoint3DInspectorModalContent: React.FC<
     hingePlaneResult,
     crownCurvedData,
     hingeDipDeg,
+    dipDirection,
+    dipAmount,
     currentTraceLengthM,
     isStrikeLineHingeLocked,
     showLegendOverlay,
     inspectTargetType,
     currentDipSurface,
     is3DGizmoDragMode,
+    isStep1DipTiltActive,
+    orientationEditAxis,
   ]);
 
   // -------------------------------------------------------------------------
@@ -3345,6 +3802,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
         crownDipSign: hingeDipSide === 'collar' ? '-90' : '+90',
         dipSense: dipHalfCircleSense,
         setId: jointSetId,
+        enabledCutPanels: { ...enabledCutPanels },
         orientationMeasured: true,
         label:
           jointSetId !== 'unassigned' && (!currentDipSurface.label || currentDipSurface.label === 'DP')
@@ -3376,6 +3834,12 @@ const NatmJoint3DInspectorModalContent: React.FC<
             )
         : currentJoint.points;
 
+    if (applyMode === 'ALIGN_TRACE' && nextPoints && nextPoints.length >= 2) {
+      lastSelfSavedPointsSigRef.current = nextPoints
+        .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+        .join(';');
+    }
+
     const updated: FieldJointTrace = {
       ...currentJoint,
       points: nextPoints,
@@ -3386,6 +3850,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
       editedByCompass: true,
       orientationMeasured: true,
       setId: jointSetId,
+      enabledCutPanels: { ...enabledCutPanels },
       inspection3D: {
         ...inspectionData,
         isOrientationComplete: true,
@@ -3397,8 +3862,33 @@ const NatmJoint3DInspectorModalContent: React.FC<
     setTimeout(() => setSaveStatus('IDLE'), 2400);
   };
 
+  const handleOkReflectProjectedCuts = () => {
+    if (isEmptyPlaceholder) return;
+    handleSaveInspection('TEXT_ONLY');
+    const sourceId =
+      inspectTargetType === 'dip_surface' && currentDipSurface
+        ? currentDipSurface.id
+        : currentJoint.id;
+    onReflectProjectedCuts?.({
+      sourceId,
+      sourceType: inspectTargetType,
+      sourcePanel: activePortionPanel,
+      dipDirection: strikeInfo.dipDirectionDeg,
+      dipAmount: strikeInfo.dipDeg,
+      strike: strikeInfo.strikeRhrDeg,
+      crownDipSign: hingeDipSide === 'collar' ? '-90' : '+90',
+      setId: jointSetId,
+      planeDisplayMode,
+      enabledCutPanels: { ...enabledCutPanels },
+      plane,
+      anchorPoint,
+      traceLengthM: currentTraceLengthM,
+    });
+  };
+
   // Automatic Zero-Lag Debounced Reflection to 3D Canvas & Orientation Metadata (2D line stays stationary unless pivot chosen)
   useEffect(() => {
+    if (isEmptyPlaceholder) return;
     if (!isDipAmountEdited && !isStrikeDirEdited && !hasUnsavedChanges) return;
     const timer = window.setTimeout(() => {
       const mode: 'TEXT_ONLY' | 'ALIGN_TRACE' =
@@ -3406,7 +3896,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
       handleSaveInspection(mode);
     }, 160);
     return () => window.clearTimeout(timer);
-  }, [dipDirection, dipAmount, dipHalfCircleSense, hingeDipSide, jointSetId, tracePivotEndpoint, isDipAmountEdited, isStrikeDirEdited]);
+  }, [isEmptyPlaceholder, dipDirection, dipAmount, dipHalfCircleSense, hingeDipSide, jointSetId, tracePivotEndpoint, isDipAmountEdited, isStrikeDirEdited]);
 
   // Export Inspection CSV
   const handleExportCsv = () => {
@@ -3462,6 +3952,678 @@ const NatmJoint3DInspectorModalContent: React.FC<
     link.click();
     document.body.removeChild(link);
   };
+
+  if (embeddedSplitMode) {
+    const isShaft = Boolean(tunnelGeometry.isVerticalShaft);
+    const activePortions: { id: FieldPanelId; short: string }[] = isShaft
+      ? [
+          { id: 'face', short: 'Face' },
+          { id: 'left_wall', short: '1.NE' },
+          { id: 'crown', short: '2.ES' },
+          { id: 'right_wall', short: '3.SW' },
+          { id: 'shaft_sn', short: '4.WN' },
+        ]
+      : [
+          { id: 'face', short: isSurfaceMapping ? domainPanelMap.face.shortLabel : 'Face' },
+          ...(tunnelGeometry.hasLeftWall !== false
+            ? [{ id: 'left_wall' as FieldPanelId, short: isSurfaceMapping ? domainPanelMap.leftWall.shortLabel : 'Left Wall' }]
+            : []),
+          ...(tunnelGeometry.hasCrown !== false
+            ? [{ id: 'crown' as FieldPanelId, short: isSurfaceMapping ? domainPanelMap.crown.shortLabel : 'Crown' }]
+            : []),
+          ...(tunnelGeometry.hasRightWall !== false
+            ? [{ id: 'right_wall' as FieldPanelId, short: isSurfaceMapping ? domainPanelMap.rightWall.shortLabel : 'Right Wall' }]
+            : []),
+        ];
+
+    const selectedTargetValue = isEmptyPlaceholder
+      ? ''
+      : inspectTargetType === 'dip_surface' && currentDipSurface
+      ? `dip_surface:${currentDipSurface.id}`
+      : `joint:${currentJoint.id}`;
+
+    const driveAz = tunnelGeometry.driveAzimuthDeg || 0;
+    const thetaDeg = (cameraTheta * 180) / Math.PI;
+    const driveAngleDeg = ((-thetaDeg) % 360 + 360) % 360;
+
+    return (
+      <div className="w-full h-full min-h-0 flex flex-col bg-slate-950 text-slate-100 border border-slate-800 rounded-xl overflow-hidden select-none">
+        {/* COMPACT TOP HEADER: Target Switcher + Unboxed Metadata + Camera Presets */}
+        <header className="shrink-0 flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-900 border-b border-slate-800 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-2 min-w-0">
+            <select
+              value={selectedTargetValue}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (!raw) return;
+                const [tType, tId] = raw.split(':') as ['joint' | 'dip_surface', string];
+                setInspectTargetType(tType);
+                if (tType === 'dip_surface') {
+                  setCurrentDipSurfaceId(tId);
+                } else {
+                  setCurrentJointId(tId);
+                }
+                onSelectInspectTarget?.(tType, tId);
+              }}
+              className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono font-bold text-slate-100 focus:outline-none focus:border-amber-400 max-w-[190px] truncate cursor-pointer"
+              title="Select Joint Trace or Dip Surface to inspect and project"
+            >
+              {isEmptyPlaceholder && <option value="">Waiting for Trace / Dip</option>}
+              {allRoundJoints.length > 0 && (
+                <optgroup label={`Joint Traces (${allRoundJoints.length})`}>
+                  {allRoundJoints.map((j, idx) => (
+                    <option key={j.id} value={`joint:${j.id}`}>
+                      {`J${idx + 1} · ${getPortionShort(j.panel)} · ${String(j.dipDirection ?? 135).padStart(3, '0')}°/${j.dipAmount ?? 60}°`}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {allRoundDipSurfaces.length > 0 && (
+                <optgroup label={`Dip Surfaces (${allRoundDipSurfaces.length})`}>
+                  {allRoundDipSurfaces.map((d, idx) => (
+                    <option key={d.id} value={`dip_surface:${d.id}`}>
+                      {`DP${idx + 1} · ${getPortionShort(d.panel)} · ${String(d.dipDirection ?? 135).padStart(3, '0')}°/${d.dipAmount ?? 60}°`}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+
+            {!isEmptyPlaceholder && (
+              <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-mono text-slate-300 tabular-nums whitespace-nowrap shrink-0">
+                <span className="text-amber-300 font-bold">
+                  {jointSetId !== 'unassigned' ? jointSetId : 'Unassigned'}
+                </span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="text-slate-100 font-semibold">
+                  {String(dipDirection ?? 135).padStart(3, '0')}° / {dipAmount ?? 60}°
+                </span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="text-slate-400">L={currentTraceLengthM}m</span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {(['ISO', 'FACE', 'PLAN'] as const).map((pr) => (
+              <button
+                key={pr}
+                type="button"
+                onClick={() => setCameraPreset(pr)}
+                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {pr}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={resetCameraTarget}
+              className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer shrink-0"
+              title="Reset 3D Camera"
+            >
+              <RotateCcw className="w-3 h-3" />
+            </button>
+          </div>
+        </header>
+
+        {/* EQUAL 50/50 VERTICAL SPLIT INSIDE LEFT INSPECTOR: TOP 50% UNROLLED 2D VIEW, BOTTOM 50% 3D VIEW */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {/* TOP HALF (50%): EXACT STRIP-LOG UNROLLED 2D PROJECTION VIEW */}
+          <div className="flex-1 basis-1/2 min-h-[165px] bg-slate-950 border-b border-slate-800 px-2 py-1.5 flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between text-[10.5px] font-mono text-slate-400 px-0.5 pb-1 shrink-0 gap-2">
+              <span className="font-bold text-cyan-300 truncate">
+                {isShaft
+                  ? 'Unrolled View · 4 Shaft Walls + Bottom Face'
+                  : isSurfaceMapping
+                  ? 'Unrolled View · Exposed Portions & Face'
+                  : 'Unrolled View · Left Wall · Crown · Right Wall + Face'}
+              </span>
+              <span className="tabular-nums whitespace-nowrap shrink-0 text-slate-300">
+                {isEmptyPlaceholder
+                  ? 'Observed: 0 · Cuts: 0'
+                  : `Observed ${observedLengths.totalObservedM}m · Projected ${surfaceIntersections.totalCalculatedM}m`}
+              </span>
+            </div>
+
+            <div className="flex-1 min-h-0 w-full bg-slate-900/75 rounded-lg border border-slate-800 overflow-hidden flex items-center justify-center relative">
+              <svg viewBox="0 0 860 310" preserveAspectRatio="xMidYMid meet" className="w-full h-full select-none">
+                {(() => {
+                  const prof = buildTunnelCrossSectionProfileMetric(tunnelGeometry);
+                  const archTable = computeRoofArchArcLengthTable(tunnelGeometry);
+                  const wProf = Math.max(0.5, tunnelGeometry.widthM || 8.0);
+                  const hProf = Math.max(0.5, tunnelGeometry.heightM || 6.5);
+                  const pullProf = Math.max(0.5, tunnelGeometry.pullLengthM || 3.0);
+                  const lwH = Math.max(0.5, tunnelGeometry.leftWallHeightM || tunnelGeometry.wallHeightM || 3.8);
+                  const rwH = Math.max(0.5, tunnelGeometry.rightWallHeightM || tunnelGeometry.wallHeightM || 3.8);
+                  const crownSpanM = isShaft
+                    ? (Math.PI * wProf) / 4
+                    : Math.max(0.5, archTable.totalArcM || wProf);
+                  const shaftQuadSpanM = (Math.PI * wProf) / 4;
+
+                  const stripPanels: { id: FieldPanelId; label: string; spanM: number; heightM: number }[] = isShaft
+                    ? [
+                        { id: 'left_wall', label: '1.NE', spanM: shaftQuadSpanM, heightM: pullProf },
+                        { id: 'crown', label: '2.ES', spanM: shaftQuadSpanM, heightM: pullProf },
+                        { id: 'right_wall', label: '3.SW', spanM: shaftQuadSpanM, heightM: pullProf },
+                        { id: 'shaft_sn', label: '4.WN', spanM: shaftQuadSpanM, heightM: pullProf },
+                      ]
+                    : [
+                        ...(tunnelGeometry.hasLeftWall !== false
+                          ? [{ id: 'left_wall' as FieldPanelId, label: isSurfaceMapping ? domainPanelMap.leftWall.shortLabel : 'Left Wall', spanM: lwH, heightM: pullProf }]
+                          : []),
+                        ...(tunnelGeometry.hasCrown !== false
+                          ? [{ id: 'crown' as FieldPanelId, label: isSurfaceMapping ? domainPanelMap.crown.shortLabel : 'Crown', spanM: crownSpanM, heightM: pullProf }]
+                          : []),
+                        ...(tunnelGeometry.hasRightWall !== false
+                          ? [{ id: 'right_wall' as FieldPanelId, label: isSurfaceMapping ? domainPanelMap.rightWall.shortLabel : 'Right Wall', spanM: rwH, heightM: pullProf }]
+                          : []),
+                      ];
+
+                  const hasStrips = stripPanels.length > 0;
+                  const totalStripSpanM = Math.max(1, stripPanels.reduce((s, p) => s + p.spanM, 0));
+                  const stripScale = hasStrips ? Math.min(520 / totalStripSpanM, 232 / pullProf) : 1;
+                  const stripH = Number((pullProf * stripScale).toFixed(1));
+                  const stripY = Number((30 + Math.max(0, (254 - stripH) / 2)).toFixed(1));
+                  const totalRenderedStripW = stripPanels.reduce((s, p) => s + p.spanM * stripScale, 0);
+                  let curX = Number((18 + Math.max(0, (530 - totalRenderedStripW) / 2)).toFixed(1));
+
+                  const stripBoxMap: Partial<Record<FieldPanelId, { x: number; y: number; w: number; h: number; label: string }>> = {};
+                  stripPanels.forEach((p) => {
+                    const pw = Number((p.spanM * stripScale).toFixed(1));
+                    stripBoxMap[p.id] = { x: curX, y: stripY, w: pw, h: stripH, label: p.label };
+                    curX = Number((curX + pw).toFixed(1));
+                  });
+
+                  const faceAvailW = hasStrips ? 256 : 780;
+                  const faceStartX = hasStrips ? 574 : 40;
+                  const faceScale = Math.min(faceAvailW / wProf, 232 / (isShaft ? wProf : hProf));
+                  const faceBoxW = Number((wProf * faceScale).toFixed(1));
+                  const faceBoxH = Number(((isShaft ? wProf : hProf) * faceScale).toFixed(1));
+                  const faceBoxX = Number((faceStartX + Math.max(0, (faceAvailW - faceBoxW) / 2)).toFixed(1));
+                  const faceBoxY = Number((30 + Math.max(0, (254 - faceBoxH) / 2)).toFixed(1));
+
+                  const facePolyPts = prof.points
+                    .map((pt) => {
+                      const sx = faceBoxX + (pt.y / wProf) * faceBoxW;
+                      const sy = faceBoxY + faceBoxH - (pt.z / hProf) * faceBoxH;
+                      return `${sx.toFixed(1)},${sy.toFixed(1)}`;
+                    })
+                    .join(' ');
+
+                  const mapCanvasPtToStripPanel = (
+                    pt: { x: number; y: number },
+                    panel: FieldPanelId,
+                    bx: number,
+                    by: number,
+                    bw: number,
+                    bh: number
+                  ): string => {
+                    const m = pointToTunnel3DMetric(pt, panel, tunnelGeometry);
+                    if (isShaft) {
+                      if (panel === 'face') {
+                        const u = Math.max(0, Math.min(1, m.y / wProf));
+                        const v = Math.max(0, Math.min(1, m.x / wProf));
+                        return `${(bx + u * bw).toFixed(1)},${(by + v * bh).toFixed(1)}`;
+                      }
+                      let deg = ((Math.atan2(m.y - wProf / 2, wProf / 2 - m.x) * 180) / Math.PI + 360) % 360;
+                      const startDeg =
+                        panel === 'left_wall' ? 0 : panel === 'crown' ? 90 : panel === 'right_wall' ? 180 : 270;
+                      if (panel === 'left_wall' && deg > 270) deg -= 360;
+                      const u = Math.max(0, Math.min(1, (deg - startDeg) / 90));
+                      const v = Math.max(0, Math.min(1, m.z / pullProf));
+                      return `${(bx + u * bw).toFixed(1)},${(by + bh - v * bh).toFixed(1)}`;
+                    }
+                    if (panel === 'left_wall') {
+                      const u = Math.max(0, Math.min(1, m.z / lwH));
+                      const v = Math.max(0, Math.min(1, m.x / pullProf));
+                      return `${(bx + u * bw).toFixed(1)},${(by + bh - v * bh).toFixed(1)}`;
+                    }
+                    if (panel === 'right_wall') {
+                      const u = Math.max(0, Math.min(1, 1 - m.z / rwH));
+                      const v = Math.max(0, Math.min(1, m.x / pullProf));
+                      return `${(bx + u * bw).toFixed(1)},${(by + bh - v * bh).toFixed(1)}`;
+                    }
+                    if (panel === 'crown') {
+                      const u = Math.max(0, Math.min(1, archTable.yToArcU(m.y)));
+                      const v = Math.max(0, Math.min(1, m.x / pullProf));
+                      return `${(bx + u * bw).toFixed(1)},${(by + bh - v * bh).toFixed(1)}`;
+                    }
+                    const clampedZ = Math.min(m.z, prof.getRoofZAtY(m.y));
+                    const u = Math.max(0, Math.min(1, m.y / wProf));
+                    const v = Math.max(0, Math.min(1, clampedZ / hProf));
+                    return `${(bx + u * bw).toFixed(1)},${(by + bh - v * bh).toFixed(1)}`;
+                  };
+
+                  const renderCalculatedCut = (panelId: FieldPanelId, bx: number, by: number, bw: number, bh: number) => {
+                    if (isEmptyPlaceholder || enabledCutPanels[panelId] === false) return null;
+                    const seg =
+                      panelId === 'face'
+                        ? surfaceIntersections.face
+                        : panelId === 'left_wall'
+                        ? surfaceIntersections.leftWall
+                        : panelId === 'crown'
+                        ? surfaceIntersections.crown
+                        : panelId === 'right_wall'
+                        ? surfaceIntersections.rightWall
+                        : surfaceIntersections.shaftSn;
+                    if (!seg) return null;
+
+                    const mapMetricPt = (pt: { x: number; y: number; arcU?: number }) => {
+                      if (isShaft) {
+                        if (panelId === 'face') {
+                          const u = Math.max(0, Math.min(1, pt.x / wProf));
+                          const v = Math.max(0, Math.min(1, pt.y / wProf));
+                          return `${(bx + u * bw).toFixed(1)},${(by + v * bh).toFixed(1)}`;
+                        }
+                        const u =
+                          typeof pt.arcU === 'number'
+                            ? Math.max(0, Math.min(1, pt.arcU))
+                            : Math.max(0, Math.min(1, pt.x / Math.max(0.25, shaftQuadSpanM)));
+                        const v = Math.max(0, Math.min(1, pt.y / pullProf));
+                        return `${(bx + u * bw).toFixed(1)},${(by + bh - v * bh).toFixed(1)}`;
+                      }
+                      if (panelId === 'face') {
+                        const u = Math.max(0, Math.min(1, pt.x / wProf));
+                        const v = Math.max(0, Math.min(1, pt.y / hProf));
+                        return `${(bx + u * bw).toFixed(1)},${(by + bh - v * bh).toFixed(1)}`;
+                      }
+                      if (panelId === 'left_wall') {
+                        const u = Math.max(0, Math.min(1, pt.y / lwH));
+                        const v = Math.max(0, Math.min(1, pt.x / pullProf));
+                        return `${(bx + u * bw).toFixed(1)},${(by + bh - v * bh).toFixed(1)}`;
+                      }
+                      if (panelId === 'right_wall') {
+                        const u = Math.max(0, Math.min(1, 1 - pt.y / rwH));
+                        const v = Math.max(0, Math.min(1, pt.x / pullProf));
+                        return `${(bx + u * bw).toFixed(1)},${(by + bh - v * bh).toFixed(1)}`;
+                      }
+                      const u =
+                        typeof pt.arcU === 'number'
+                          ? Math.max(0, Math.min(1, pt.arcU))
+                          : Math.max(0, Math.min(1, archTable.yToArcU(pt.y)));
+                      const v = Math.max(0, Math.min(1, pt.x / pullProf));
+                      return `${(bx + u * bw).toFixed(1)},${(by + bh - v * bh).toFixed(1)}`;
+                    };
+
+                    return (
+                      <g>
+                        {seg.curvedPoints && seg.curvedPoints.length >= 2 ? (
+                          <polyline
+                            points={seg.curvedPoints.map(mapMetricPt).join(' ')}
+                            fill="none"
+                            stroke="#F59E0B"
+                            strokeWidth="2.8"
+                            strokeDasharray="6,3"
+                            strokeLinecap="round"
+                          />
+                        ) : (
+                          <polyline
+                            points={[seg.p1, seg.p2].map(mapMetricPt).join(' ')}
+                            fill="none"
+                            stroke="#F59E0B"
+                            strokeWidth="2.8"
+                            strokeDasharray="6,3"
+                            strokeLinecap="round"
+                          />
+                        )}
+                        {seg.secondaryCurvedSegments?.map((sec, secIdx) =>
+                          sec.points2D.length >= 2 ? (
+                            <polyline
+                              key={`strip-sec-${panelId}-${secIdx}`}
+                              points={sec.points2D.map(mapMetricPt).join(' ')}
+                              fill="none"
+                              stroke="#F59E0B"
+                              strokeWidth="2.8"
+                              strokeDasharray="6,3"
+                              strokeLinecap="round"
+                            />
+                          ) : null
+                        )}
+                      </g>
+                    );
+                  };
+
+                  const renderObservedPanelItems = (
+                    panelId: FieldPanelId,
+                    bx: number,
+                    by: number,
+                    bw: number,
+                    bh: number
+                  ) => (
+                    <>
+                      {allRoundDipSurfaces
+                        .filter((d) => d.panel === panelId)
+                        .map((d) => {
+                          const poly =
+                            d.outlinePolygon && d.outlinePolygon.length >= 3
+                              ? d.outlinePolygon
+                              : buildDipSurfaceOutlineAndCentroid(d.points, d.brushRadius || 28).outlinePolygon;
+                          if (poly.length < 3) return null;
+                          const isSel = inspectTargetType === 'dip_surface' && d.id === currentDipSurface?.id;
+                          return (
+                            <polygon
+                              key={`strip-dp-${d.id}`}
+                              points={poly.map((p) => mapCanvasPtToStripPanel(p, panelId, bx, by, bw, bh)).join(' ')}
+                              fill={isSel ? 'rgba(16, 185, 129, 0.25)' : 'rgba(148, 163, 184, 0.14)'}
+                              stroke={isSel ? '#10B981' : '#64748b'}
+                              strokeWidth={isSel ? '2.2' : '1.3'}
+                              strokeDasharray="4,2"
+                            />
+                          );
+                        })}
+                      {allRoundJoints
+                        .filter((j) => j.panel === panelId)
+                        .map((j) => {
+                          const pts =
+                            inspectTargetType === 'joint' && j.id === currentJoint.id && activeTracePoints.length >= 2
+                              ? activeTracePoints
+                              : j.points;
+                          if (!pts || pts.length < 2) return null;
+                          const isSel = inspectTargetType === 'joint' && j.id === currentJoint.id;
+                          return (
+                            <polyline
+                              key={`strip-obs-${j.id}`}
+                              points={pts.map((p) => mapCanvasPtToStripPanel(p, panelId, bx, by, bw, bh)).join(' ')}
+                              fill="none"
+                              stroke={isSel ? '#38BDF8' : '#64748b'}
+                              strokeWidth={isSel ? '3.2' : '1.7'}
+                              strokeLinecap="round"
+                            />
+                          );
+                        })}
+                    </>
+                  );
+
+                  return (
+                    <>
+                      <defs>
+                        {stripPanels.map((p) => {
+                          const b = stripBoxMap[p.id]!;
+                          return (
+                            <clipPath key={`emb-clip-${p.id}`} id={`emb-strip-clip-${p.id}`}>
+                              <rect x={b.x} y={b.y} width={b.w} height={b.h} />
+                            </clipPath>
+                          );
+                        })}
+                        <clipPath id="emb-strip-clip-face">
+                          {isShaft ? (
+                            <circle
+                              cx={faceBoxX + faceBoxW / 2}
+                              cy={faceBoxY + faceBoxH / 2}
+                              r={Math.min(faceBoxW, faceBoxH) / 2}
+                            />
+                          ) : prof.isClosed ? (
+                            <polygon points={facePolyPts} />
+                          ) : (
+                            <rect x={faceBoxX} y={faceBoxY} width={faceBoxW} height={faceBoxH} />
+                          )}
+                        </clipPath>
+                      </defs>
+
+                      {/* Divider Line between Left Unrolled Strip and Right Excavation Face */}
+                      {hasStrips && (
+                        <line x1="560" y1="16" x2="560" y2="294" stroke="#1e293b" strokeWidth="1.5" strokeDasharray="4,4" />
+                      )}
+
+                      {/* Left Unrolled Strip Panels (Walls & Crown) */}
+                      {stripPanels.map((p) => {
+                        const b = stripBoxMap[p.id]!;
+                        const isCutEnabled = enabledCutPanels[p.id] !== false;
+                        return (
+                          <g key={`emb-panel-${p.id}`}>
+                            <rect
+                              x={b.x}
+                              y={b.y}
+                              width={b.w}
+                              height={b.h}
+                              fill="#0f172a"
+                              stroke={isCutEnabled ? '#475569' : '#1e293b'}
+                              strokeWidth="1.6"
+                            />
+                            <text
+                              x={b.x + b.w / 2}
+                              y={b.y - 8}
+                              fill={isCutEnabled ? '#e2e8f0' : '#64748b'}
+                              fontSize="11.5"
+                              fontWeight="bold"
+                              textAnchor="middle"
+                            >
+                              {b.label}
+                            </text>
+                            <g clipPath={`url(#emb-strip-clip-${p.id})`}>
+                              {renderObservedPanelItems(p.id, b.x, b.y, b.w, b.h)}
+                              {renderCalculatedCut(p.id, b.x, b.y, b.w, b.h)}
+                            </g>
+                          </g>
+                        );
+                      })}
+
+                      {/* Right Profiled Excavation Face / Shaft Bottom */}
+                      <g>
+                        <text
+                          x={faceBoxX + faceBoxW / 2}
+                          y={faceBoxY - 8}
+                          fill={enabledCutPanels.face !== false ? '#38bdf8' : '#64748b'}
+                          fontSize="11.5"
+                          fontWeight="bold"
+                          textAnchor="middle"
+                        >
+                          {isShaft
+                            ? `Bottom Face (Ø${wProf}m)`
+                            : isSurfaceMapping
+                            ? `${domainPanelMap.face.shortLabel} (${wProf}×${hProf}m)`
+                            : `Face (${wProf}×${hProf}m)`}
+                        </text>
+                        {isShaft ? (
+                          <circle
+                            cx={faceBoxX + faceBoxW / 2}
+                            cy={faceBoxY + faceBoxH / 2}
+                            r={Math.min(faceBoxW, faceBoxH) / 2}
+                            fill="#0f172a"
+                            stroke="#0ea5e9"
+                            strokeWidth="2"
+                          />
+                        ) : prof.isClosed ? (
+                          <polygon points={facePolyPts} fill="#0f172a" stroke="#0ea5e9" strokeWidth="2" />
+                        ) : (
+                          <polyline points={facePolyPts} fill="none" stroke="#0ea5e9" strokeWidth="2.4" />
+                        )}
+                        <g clipPath="url(#emb-strip-clip-face)">
+                          {renderObservedPanelItems('face', faceBoxX, faceBoxY, faceBoxW, faceBoxH)}
+                          {renderCalculatedCut('face', faceBoxX, faceBoxY, faceBoxW, faceBoxH)}
+                        </g>
+                      </g>
+                    </>
+                  );
+                })()}
+              </svg>
+            </div>
+          </div>
+
+          {/* BOTTOM HALF (50%): 3D TUNNEL / SHAFT ENVELOPE + CUTTING PLANE VIEWPORT */}
+          <div className="flex-1 basis-1/2 min-h-[165px] relative bg-white overflow-hidden cursor-grab active:cursor-grabbing">
+            <div ref={threeMountRef} className="w-full h-full touch-none" />
+            <div
+              onClick={snapToTunnelDrive}
+              className="absolute top-1.5 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-lg bg-slate-950/90 border border-slate-700 text-slate-100 text-[10px] font-mono font-bold flex items-center gap-1.5 cursor-pointer z-10 whitespace-nowrap"
+              title="Click to align 3D view with heading"
+            >
+              <div style={{ transform: `rotate(${driveAngleDeg}deg)` }}>
+                <Navigation className="w-3 h-3 text-cyan-400" />
+              </div>
+              <span className="tabular-nums">
+                {isShaft
+                  ? `0° N REF · Ø${tunnelGeometry.widthM}m × ${tunnelGeometry.pullLengthM || 3}m`
+                  : isSurfaceMapping
+                  ? `${getPortionShort(activePortionPanel)} · N ${Math.round(driveAz)}° E`
+                  : `DRIVE N ${Math.round(driveAz)}° E · ${tunnelGeometry.widthM}×${tunnelGeometry.heightM}m`}
+              </span>
+            </div>
+
+            {isEmptyPlaceholder && (
+              <div className="absolute bottom-2 left-1/2 -translate-x-1/2 px-3 py-1 rounded-lg bg-slate-950/90 border border-slate-700 text-[11px] font-mono text-slate-200 pointer-events-none whitespace-nowrap">
+                {activeToolMode === '4_dip_surface'
+                  ? 'Paint a Dip Surface on the right canvas to view 3D tilt and project cuts'
+                  : 'Sketch a Joint Trace on the right canvas to inspect 3D plane and project cuts'}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* TWO-STEP ENDPOINT PIVOT & HINGE WORKFLOW STRIP (Joint Traces across Tunnel, Shaft & Surface) */}
+        {inspectTargetType === 'joint' && !isEmptyPlaceholder && (
+          <div
+            className={`shrink-0 flex items-center justify-between gap-2 px-2.5 py-1 border-t overflow-x-auto no-scrollbar ${
+              isEndpointPromptActive
+                ? 'bg-amber-950/60 border-amber-500/70'
+                : 'bg-slate-900/95 border-slate-800'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 text-[10.5px] font-mono whitespace-nowrap shrink-0">
+              <span
+                className={`font-bold ${
+                  isEndpointPromptActive ? 'text-amber-300' : 'text-slate-300'
+                }`}
+              >
+                {isEndpointPromptActive
+                  ? isStrikeMeasuredPanel
+                    ? 'Select Base Point for Strike:'
+                    : 'Select Base Point to Dip:'
+                  : isStrikeMeasuredPanel
+                  ? '1. Strike Base:'
+                  : '1. Dip Base:'}
+              </span>
+              <button
+                type="button"
+                onClick={() => selectTracePivotEndpoint('start')}
+                className={`px-2 py-0.5 rounded font-mono font-bold border cursor-pointer transition-colors ${
+                  tracePivotEndpoint === 'start'
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-300 font-black'
+                    : isEndpointPromptActive
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-400 hover:bg-amber-500/30'
+                    : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
+                }`}
+                title="Anchor Starting Point (P1) and pivot from it"
+              >
+                P1 Start
+              </button>
+              <button
+                type="button"
+                onClick={() => selectTracePivotEndpoint('end')}
+                className={`px-2 py-0.5 rounded font-mono font-bold border cursor-pointer transition-colors ${
+                  tracePivotEndpoint === 'end'
+                    ? 'bg-cyan-500 text-slate-950 border-cyan-300 font-black'
+                    : isEndpointPromptActive
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-400 hover:bg-amber-500/30'
+                    : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
+                }`}
+                title="Anchor Ending Point (P2) and pivot from it"
+              >
+                P2 End
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-[10.5px] font-mono whitespace-nowrap shrink-0">
+              <span className="text-slate-600">·</span>
+              <button
+                type="button"
+                onClick={() =>
+                  selectOrientationEditAxis(isStrikeMeasuredPanel ? 'dip_amount' : 'dip_direction')
+                }
+                className={`px-2 py-0.5 rounded font-mono font-bold border cursor-pointer transition-colors ${
+                  (isStrikeMeasuredPanel
+                    ? orientationEditAxis === 'dip_amount'
+                    : orientationEditAxis === 'dip_direction')
+                    ? 'bg-sky-500 text-slate-950 border-sky-300 font-black'
+                    : 'bg-slate-950 text-sky-300 border-sky-500/40 hover:bg-sky-500/20'
+                }`}
+                title={
+                  isStrikeMeasuredPanel
+                    ? 'Lock Strike trace and tilt Dip Amount hinge-based'
+                    : 'Complete Dip tilt and rotate Dip Direction hinge-based around the trace'
+                }
+              >
+                {isStrikeMeasuredPanel ? '2. Hinge Dip Amt' : '2. Hinge Dip Dir'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* BOTTOM SINGLE-LINE CONTROL DOCK: Plane Mode | Portion Toggles | OK */}
+        <div className="shrink-0 flex items-center justify-between gap-2 px-2 py-1.5 bg-slate-900 border-t border-slate-800 overflow-x-auto no-scrollbar">
+          {/* Segmented Plane Mode */}
+          <div className="flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-800 gap-0.5 shrink-0">
+            {(
+              [
+                ['TRACED_LENGTH', 'Traced'],
+                ['CLIPPED', 'Clipped'],
+                ['EXTENDED', 'Full Plane'],
+              ] as const
+            ).map(([mKey, mLabel]) => (
+              <button
+                key={mKey}
+                type="button"
+                onClick={() => setPlaneDisplayMode(mKey)}
+                className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  planeDisplayMode === mKey
+                    ? 'bg-amber-500 text-slate-950 font-black'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                {mLabel}
+              </button>
+            ))}
+          </div>
+
+          {/* Per-Portion Cut Toggle Switches */}
+          <div className="flex items-center gap-1 shrink-0">
+            {activePortions.map((p) => {
+              const isOn = enabledCutPanels[p.id] !== false;
+              const isSource = activePortionPanel === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() =>
+                    setEnabledCutPanels((prev) => ({
+                      ...prev,
+                      [p.id]: !(prev[p.id] !== false),
+                    }))
+                  }
+                  className={`px-2 py-1 rounded text-[10px] font-mono font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    isOn
+                      ? isSource
+                        ? 'bg-sky-500/20 text-sky-300 border-sky-500/60'
+                        : 'bg-amber-500/20 text-amber-300 border-amber-500/60'
+                      : 'bg-slate-950 text-slate-500 border-slate-800 hover:text-slate-300'
+                  }`}
+                  title={
+                    isOn
+                      ? `${p.short} cut projection enabled (click to turn OFF)`
+                      : `${p.short} cut projection OFF (click to turn ON)`
+                  }
+                >
+                  {p.short}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* OK Projection Action Button */}
+          <button
+            type="button"
+            disabled={isEmptyPlaceholder}
+            onClick={handleOkReflectProjectedCuts}
+            className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 shadow"
+            title="Apply plane intersection cuts strictly for enabled portions onto the right tracer canvas"
+          >
+            <Check className="w-3.5 h-3.5" />
+            <span>{saveStatus === 'SAVED' ? 'Projected' : 'OK'}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-0 bg-slate-900 safe-area-inset-box">
@@ -4398,11 +5560,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
                             <div className="flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setTracePivotEndpoint('start');
-                                  if (!isStrikeMeasuredPanel) setIsDipAmountEdited(true);
-                                  else setIsStrikeDirEdited(true);
-                                }}
+                                onClick={() => selectTracePivotEndpoint('start')}
                                 className={`px-2 py-0.5 rounded font-mono font-bold cursor-pointer border ${
                                   tracePivotEndpoint === 'start'
                                     ? 'bg-emerald-500 text-slate-950 border-emerald-300 font-black'
@@ -4413,11 +5571,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setTracePivotEndpoint('end');
-                                  if (!isStrikeMeasuredPanel) setIsDipAmountEdited(true);
-                                  else setIsStrikeDirEdited(true);
-                                }}
+                                onClick={() => selectTracePivotEndpoint('end')}
                                 className={`px-2 py-0.5 rounded font-mono font-bold cursor-pointer border ${
                                   tracePivotEndpoint === 'end'
                                     ? 'bg-cyan-500 text-slate-950 border-cyan-300 font-black'
@@ -4425,6 +5579,24 @@ const NatmJoint3DInspectorModalContent: React.FC<
                                 }`}
                               >
                                 P2 End
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  selectOrientationEditAxis(
+                                    isStrikeMeasuredPanel ? 'dip_amount' : 'dip_direction'
+                                  )
+                                }
+                                className={`px-2 py-0.5 rounded font-mono font-bold cursor-pointer border ${
+                                  (isStrikeMeasuredPanel
+                                    ? orientationEditAxis === 'dip_amount'
+                                    : orientationEditAxis === 'dip_direction')
+                                    ? 'bg-sky-500 text-slate-950 border-sky-300 font-black'
+                                    : 'bg-slate-900 text-sky-300 border-sky-500/40 hover:bg-sky-500/20'
+                                }`}
+                                title="Complete Step 1 and enter Step 2 Hinge Rotation"
+                              >
+                                Done → Hinge
                               </button>
                             </div>
                           </div>
@@ -6143,17 +7315,57 @@ const NatmJoint3DInspectorModalContent: React.FC<
                                   />
                                 )}
 
-                                {surfaceIntersections.crown && activeTab === 'VIEW_CROWN' && (
-                                  <line
-                                    x1={50 + (surfaceIntersections.crown.p1.y / wProf) * 400}
-                                    y1={310 - (surfaceIntersections.crown.p1.x / pullProf) * 280}
-                                    x2={50 + (surfaceIntersections.crown.p2.y / wProf) * 400}
-                                    y2={310 - (surfaceIntersections.crown.p2.x / pullProf) * 280}
-                                    stroke="#F59E0B"
-                                    strokeWidth="3"
-                                    strokeDasharray="6,4"
-                                  />
-                                )}
+                                {surfaceIntersections.crown && activeTab === 'VIEW_CROWN' && (() => {
+                                  const archTable = computeRoofArchArcLengthTable(tunnelGeometry);
+                                  const mapCr = (pt: { x: number; y: number; arcU?: number }) => {
+                                    const u =
+                                      typeof pt.arcU === 'number'
+                                        ? pt.arcU
+                                        : tunnelGeometry.isVerticalShaft
+                                        ? pt.x / Math.max(0.25, (Math.PI * wProf) / 4)
+                                        : archTable.yToArcU(pt.y);
+                                    const sx = 50 + Math.max(0, Math.min(1, u)) * 400;
+                                    const v = tunnelGeometry.isVerticalShaft ? pt.y / pullProf : pt.x / pullProf;
+                                    const sy = 310 - Math.max(0, Math.min(1, v)) * 280;
+                                    return `${sx.toFixed(1)},${sy.toFixed(1)}`;
+                                  };
+                                  return (
+                                    <g>
+                                      {surfaceIntersections.crown.curvedPoints &&
+                                      surfaceIntersections.crown.curvedPoints.length >= 2 ? (
+                                        <polyline
+                                          points={surfaceIntersections.crown.curvedPoints.map(mapCr).join(' ')}
+                                          fill="none"
+                                          stroke="#F59E0B"
+                                          strokeWidth="3"
+                                          strokeDasharray="6,4"
+                                        />
+                                      ) : (
+                                        <polyline
+                                          points={[surfaceIntersections.crown.p1, surfaceIntersections.crown.p2]
+                                            .map(mapCr)
+                                            .join(' ')}
+                                          fill="none"
+                                          stroke="#F59E0B"
+                                          strokeWidth="3"
+                                          strokeDasharray="6,4"
+                                        />
+                                      )}
+                                      {surfaceIntersections.crown.secondaryCurvedSegments?.map((sec, secIdx) =>
+                                        sec.points2D.length >= 2 ? (
+                                          <polyline
+                                            key={`view-crown-sec-${secIdx}`}
+                                            points={sec.points2D.map(mapCr).join(' ')}
+                                            fill="none"
+                                            stroke="#F59E0B"
+                                            strokeWidth="3"
+                                            strokeDasharray="6,4"
+                                          />
+                                        ) : null
+                                      )}
+                                    </g>
+                                  );
+                                })()}
 
                                 {activeJoint.panel.toUpperCase() === activeTab.replace('VIEW_', '') && activePts.length >= 2 && (
                                   <polyline
@@ -6346,7 +7558,8 @@ const NatmJoint3DInspectorModalContent: React.FC<
                               return `${sx.toFixed(1)},${sy.toFixed(1)}`;
                             }
                             if (panel === 'crown') {
-                              const sx = boxX + Math.max(0, Math.min(1, m.y / wProf)) * boxW;
+                              const archT = computeRoofArchArcLengthTable(tunnelGeometry);
+                              const sx = boxX + Math.max(0, Math.min(1, archT.yToArcU(m.y))) * boxW;
                               const sy = boxY + boxH - Math.max(0, Math.min(1, m.x / pullProf)) * boxH;
                               return `${sx.toFixed(1)},${sy.toFixed(1)}`;
                             }
@@ -6503,29 +7716,73 @@ const NatmJoint3DInspectorModalContent: React.FC<
                                       ))}
 
                                     {/* Calculated Plane Intersection on Crown */}
-                                    {surfaceIntersections.crown && (
-                                      <g>
-                                        <line
-                                          x1={220 + (surfaceIntersections.crown.p1.y / wProf) * 220}
-                                          y1={220 - (surfaceIntersections.crown.p1.x / pullProf) * 180}
-                                          x2={220 + (surfaceIntersections.crown.p2.y / wProf) * 220}
-                                          y2={220 - (surfaceIntersections.crown.p2.x / pullProf) * 180}
-                                          stroke="#F59E0B"
-                                          strokeWidth="2.8"
-                                          strokeDasharray="6,3"
-                                        />
-                                        <text
-                                          x={220 + ((surfaceIntersections.crown.p1.y + surfaceIntersections.crown.p2.y) / (2 * wProf)) * 220}
-                                          y={215 - ((surfaceIntersections.crown.p1.x + surfaceIntersections.crown.p2.x) / (2 * pullProf)) * 180}
-                                          fill="#F59E0B"
-                                          fontSize="8"
-                                          fontWeight="bold"
-                                          textAnchor="middle"
-                                        >
-                                          strike {surfaceIntersections.crown.lengthM}m
-                                        </text>
-                                      </g>
-                                    )}
+                                    {surfaceIntersections.crown && (() => {
+                                      const archTableUn = computeRoofArchArcLengthTable(tunnelGeometry);
+                                      const mapCrUn = (pt: { x: number; y: number; arcU?: number }) => {
+                                        const u =
+                                          typeof pt.arcU === 'number'
+                                            ? pt.arcU
+                                            : tunnelGeometry.isVerticalShaft
+                                            ? pt.x / Math.max(0.25, (Math.PI * wProf) / 4)
+                                            : archTableUn.yToArcU(pt.y);
+                                        const sx = 220 + Math.max(0, Math.min(1, u)) * 220;
+                                        const v = tunnelGeometry.isVerticalShaft ? pt.y / pullProf : pt.x / pullProf;
+                                        const sy = 220 - Math.max(0, Math.min(1, v)) * 180;
+                                        return `${sx.toFixed(1)},${sy.toFixed(1)}`;
+                                      };
+                                      const midCoord = surfaceIntersections.crown.curvedPoints?.length
+                                        ? surfaceIntersections.crown.curvedPoints[
+                                            Math.floor(surfaceIntersections.crown.curvedPoints.length / 2)
+                                          ]
+                                        : surfaceIntersections.crown.p1;
+                                      const [mxStr, myStr] = mapCrUn(midCoord).split(',');
+                                      return (
+                                        <g>
+                                          {surfaceIntersections.crown.curvedPoints &&
+                                          surfaceIntersections.crown.curvedPoints.length >= 2 ? (
+                                            <polyline
+                                              points={surfaceIntersections.crown.curvedPoints.map(mapCrUn).join(' ')}
+                                              fill="none"
+                                              stroke="#F59E0B"
+                                              strokeWidth="2.8"
+                                              strokeDasharray="6,3"
+                                            />
+                                          ) : (
+                                            <polyline
+                                              points={[surfaceIntersections.crown.p1, surfaceIntersections.crown.p2]
+                                                .map(mapCrUn)
+                                                .join(' ')}
+                                              fill="none"
+                                              stroke="#F59E0B"
+                                              strokeWidth="2.8"
+                                              strokeDasharray="6,3"
+                                            />
+                                          )}
+                                          {surfaceIntersections.crown.secondaryCurvedSegments?.map((sec, secIdx) =>
+                                            sec.points2D.length >= 2 ? (
+                                              <polyline
+                                                key={`unrolled-cr-sec-${secIdx}`}
+                                                points={sec.points2D.map(mapCrUn).join(' ')}
+                                                fill="none"
+                                                stroke="#F59E0B"
+                                                strokeWidth="2.8"
+                                                strokeDasharray="6,3"
+                                              />
+                                            ) : null
+                                          )}
+                                          <text
+                                            x={Number(mxStr)}
+                                            y={Number(myStr) - 6}
+                                            fill="#F59E0B"
+                                            fontSize="8"
+                                            fontWeight="bold"
+                                            textAnchor="middle"
+                                          >
+                                            strike {surfaceIntersections.crown.lengthM}m
+                                          </text>
+                                        </g>
+                                      );
+                                    })()}
                                   </g>
                                 </g>
                               )}

@@ -121,6 +121,7 @@ export interface Joint3DInspectionData {
     leftWall?: SurfaceIntersectionSegment;
     rightWall?: SurfaceIntersectionSegment;
     crown?: SurfaceIntersectionSegment;
+    shaftSn?: SurfaceIntersectionSegment;
     totalCalculatedM: number;
   };
   persistenceInterpretation: string;
@@ -450,11 +451,12 @@ export function constructJointPlane(
   dipDirectionDeg: number,
   dipDeg: number,
   anchorPoint: Vec3D,
-  driveAzimuthDeg?: number
+  driveAzimuthDeg?: number,
+  isVerticalShaft: boolean = false
 ): PlaneEquation {
   const dd = normalizeAngle360(dipDirectionDeg ?? 135);
   const drive = driveAzimuthDeg != null && !isNaN(driveAzimuthDeg) ? normalizeAngle360(driveAzimuthDeg) : 0;
-  const relDd = normalizeAngle360(dd - drive);
+  const relDd = isVerticalShaft ? dd : normalizeAngle360(dd - drive);
   const dip = clampDip(dipDeg ?? 60);
 
   const alphaRad = degToRad(relDd);
@@ -465,21 +467,27 @@ export function constructJointPlane(
   const cosDelta = dip >= 89.99 ? 0 : Math.cos(deltaRad);
   const sinDelta = dip >= 89.99 ? 1 : Math.sin(deltaRad);
 
+  // Horizontal unit azimuth vector toward Dip Direction:
+  // - Tunnel/Surface: +X = 0° Forward (along drive), +Y = 90° Right -> (cosAlpha, sinAlpha)
+  // - Vertical Shaft: -X = 0° North, +Y = 90° East -> (-cosAlpha, sinAlpha)
+  const hDirX = isVerticalShaft ? -cosAlpha : cosAlpha;
+  const hDirY = sinAlpha;
+
   // Dip vector (downward):
-  const dx = cosAlpha * cosDelta;
-  const dy = sinAlpha * cosDelta;
+  const dx = hDirX * cosDelta;
+  const dy = hDirY * cosDelta;
   const dz = -sinDelta;
 
   // Strike vector (horizontal along alpha - 90°, Right-Hand Rule):
   const sx = sinAlpha;
-  const sy = -cosAlpha;
+  const sy = isVerticalShaft ? cosAlpha : -cosAlpha;
   const sz = 0;
 
   // Upward plane normal n = (a, b, c):
   // For dip=0 (horizontal plane): n = (0, 0, 1) [pointing upward +Z]
-  // For dip=90 (vertical plane): n = (cos alpha, sin alpha, 0) [pointing strictly toward dipDirection]
-  const a = cosAlpha * sinDelta;
-  const b = sinAlpha * sinDelta;
+  // For dip=90 (vertical plane): n = (hDirX, hDirY, 0) [pointing strictly toward dipDirection]
+  const a = hDirX * sinDelta;
+  const b = hDirY * sinDelta;
   const c = cosDelta;
 
   // Normalize normal vector:
@@ -1084,10 +1092,260 @@ export function calculatePlaneSurfaceIntersections(
   leftWall?: SurfaceIntersectionSegment;
   rightWall?: SurfaceIntersectionSegment;
   crown?: SurfaceIntersectionSegment;
+  shaftSn?: SurfaceIntersectionSegment;
   totalCalculatedM: number;
 } {
   const { a, b, c, d } = plane;
   let totalM = 0;
+
+  // ===========================================================================
+  // VERTICAL SHAFT BRANCH:
+  // Bottom circular face at Z = 0, plus 4 curved cylindrical quadrant walls:
+  //   left_wall (0°–90° NE), crown (90°–180° ES), right_wall (180°–270° SW), shaft_sn (270°–360° WN)
+  // ===========================================================================
+  if (geom.isVerticalShaft) {
+    const D = Math.max(0.5, geom.widthM || 8.0);
+    const R = D / 2;
+    const pullL = Math.max(0.5, geom.pullLengthM || 3.0);
+    const quadrantArcM = Number(((Math.PI * D) / 4).toFixed(2));
+    const isHalf = geom.excavationApproach === 'Half Face';
+    const halfSide = geom.shaftHalfSide || 'left_half';
+
+    // 1. Shaft Bottom Face (Z = 0.02, Circle centered at (x=R, y=R), radius R)
+    let shaftFaceSeg: SurfaceIntersectionSegment | undefined;
+    {
+      const zBot = 0.02;
+      const cBot = c * zBot + d;
+      // Plane in horizontal disk: a*x + b*y + cBot = 0. Shift to circle center u = x - R, v = y - R:
+      // a*u + b*v + K = 0 where K = a*R + b*R + cBot
+      const abSq = a * a + b * b;
+      if (abSq > 1e-8) {
+        const abLen = Math.sqrt(abSq);
+        const K = a * R + b * R + cBot;
+        const distFromCenter = Math.abs(K) / abLen;
+        if (distFromCenter < R - 0.03) {
+          const tHalf = Math.sqrt(Math.max(0, R * R - distFromCenter * distFromCenter));
+          const ux0 = R - (a * K) / abSq;
+          const vy0 = R - (b * K) / abSq;
+          const tx = -b / abLen;
+          const ty = a / abLen;
+          let x1 = ux0 - tx * tHalf;
+          let y1 = vy0 - ty * tHalf;
+          let x2 = ux0 + tx * tHalf;
+          let y2 = vy0 + ty * tHalf;
+          // If Half Face, clip to left_half (y <= R) or right_half (y >= R)
+          if (isHalf) {
+            const clipSegHalf = (pA: { x: number; y: number }, pB: { x: number; y: number }) => {
+              const keepA = halfSide === 'left_half' ? pA.y <= R + 0.01 : pA.y >= R - 0.01;
+              const keepB = halfSide === 'left_half' ? pB.y <= R + 0.01 : pB.y >= R - 0.01;
+              if (!keepA && !keepB) return null;
+              if (keepA && keepB) return [pA, pB] as const;
+              const t = (R - pA.y) / (pB.y - pA.y || 1e-6);
+              const mid = { x: pA.x + t * (pB.x - pA.x), y: R };
+              return keepA ? ([pA, mid] as const) : ([mid, pB] as const);
+            };
+            const clipped = clipSegHalf({ x: x1, y: y1 }, { x: x2, y: y2 });
+            if (clipped) {
+              x1 = clipped[0].x;
+              y1 = clipped[0].y;
+              x2 = clipped[1].x;
+              y2 = clipped[1].y;
+            } else {
+              x1 = x2;
+              y1 = y2;
+            }
+          }
+          const len = Math.hypot(x2 - x1, y2 - y1);
+          if (len > 0.04) {
+            // Canvas face coords map horizontal X -> y_metric [0..D], vertical Y -> x_metric [0..D]
+            shaftFaceSeg = {
+              panel: 'face',
+              p1: { x: Number(y1.toFixed(3)), y: Number(x1.toFixed(3)) },
+              p2: { x: Number(y2.toFixed(3)), y: Number(x2.toFixed(3)) },
+              lengthM: Number(len.toFixed(2)),
+              isObserved: sourcePanel === 'face',
+              isInferredContinuation: sourcePanel !== 'face',
+              curvedPoints3D: [
+                { x: Number(x1.toFixed(3)), y: Number(y1.toFixed(3)), z: zBot },
+                { x: Number(x2.toFixed(3)), y: Number(y2.toFixed(3)), z: zBot },
+              ],
+            };
+            totalM += len;
+          }
+        }
+      }
+    }
+
+    // 2. Cylindrical Quadrant Walls helper (marching squares on (u in [0..1], z in [0..pullL]))
+    const solveQuadrantWall = (
+      panel: FieldPanelId,
+      startDeg: number
+    ): SurfaceIntersectionSegment | undefined => {
+      const nU = 36;
+      const nZ = 24;
+      const evalAt = (u: number, zVal: number): { val: number; x: number; y: number; z: number } => {
+        const deg = startDeg + u * 90;
+        const rad = (deg * Math.PI) / 180;
+        const xVal = R - R * Math.cos(rad);
+        const yVal = R + R * Math.sin(rad);
+        return {
+          val: a * xVal + b * yVal + c * zVal + d,
+          x: xVal,
+          y: yVal,
+          z: zVal,
+        };
+      };
+
+      const grid: number[][] = Array.from({ length: nU + 1 }, () => new Array(nZ + 1).fill(0));
+      for (let i = 0; i <= nU; i++) {
+        const u = i / nU;
+        for (let j = 0; j <= nZ; j++) {
+          let v = evalAt(u, (j / nZ) * pullL).val;
+          if (Math.abs(v) < 1e-9) v = 1e-9;
+          grid[i][j] = v;
+        }
+      }
+
+      type ShaftPt = { u: number; z: number; x: number; y: number };
+      const refine = (u0: number, z0: number, v0: number, u1: number, z1: number): ShaftPt => {
+        let lo = 0;
+        let hi = 1;
+        let fLo = v0;
+        for (let s = 0; s < 5; s++) {
+          const mid = 0.5 * (lo + hi);
+          const res = evalAt(u0 + mid * (u1 - u0), z0 + mid * (z1 - z0));
+          if (fLo * res.val <= 0) hi = mid;
+          else {
+            lo = mid;
+            fLo = res.val;
+          }
+        }
+        const t = 0.5 * (lo + hi);
+        const uf = Math.max(0, Math.min(1, u0 + t * (u1 - u0)));
+        const zf = Math.max(0, Math.min(pullL, z0 + t * (z1 - z0)));
+        const r = evalAt(uf, zf);
+        return { u: uf, z: zf, x: r.x, y: r.y };
+      };
+
+      const segs: [ShaftPt, ShaftPt][] = [];
+      for (let i = 0; i < nU; i++) {
+        const u0 = i / nU;
+        const u1 = (i + 1) / nU;
+        for (let j = 0; j < nZ; j++) {
+          const z0 = (j / nZ) * pullL;
+          const z1 = ((j + 1) / nZ) * pullL;
+          const v00 = grid[i][j];
+          const v10 = grid[i + 1][j];
+          const v11 = grid[i + 1][j + 1];
+          const v01 = grid[i][j + 1];
+          const cross: ShaftPt[] = [];
+          if ((v00 > 0 && v10 < 0) || (v00 < 0 && v10 > 0)) cross.push(refine(u0, z0, v00, u1, z0));
+          if ((v10 > 0 && v11 < 0) || (v10 < 0 && v11 > 0)) cross.push(refine(u1, z0, v10, u1, z1));
+          if ((v11 > 0 && v01 < 0) || (v11 < 0 && v01 > 0)) cross.push(refine(u1, z1, v11, u0, z1));
+          if ((v01 > 0 && v00 < 0) || (v01 < 0 && v00 > 0)) cross.push(refine(u0, z1, v01, u0, z0));
+          if (cross.length === 2) segs.push([cross[0], cross[1]]);
+          else if (cross.length === 4) segs.push([cross[0], cross[1]], [cross[2], cross[3]]);
+        }
+      }
+
+      if (segs.length === 0) return undefined;
+      const used = new Array(segs.length).fill(false);
+      const chains: ShaftPt[][] = [];
+      const dNorm = (pA: ShaftPt, pB: ShaftPt) =>
+        Math.hypot(pA.u - pB.u, (pA.z - pB.z) / Math.max(0.5, pullL));
+      for (let idx = 0; idx < segs.length; idx++) {
+        if (used[idx]) continue;
+        used[idx] = true;
+        const chain: ShaftPt[] = [segs[idx][0], segs[idx][1]];
+        let grew = true;
+        while (grew) {
+          grew = false;
+          let bestIdx = -1;
+          let bestMode: 'tf' | 'ts' | 'hf' | 'hs' | null = null;
+          let bestD = 1e-4;
+          const head = chain[0];
+          const tail = chain[chain.length - 1];
+          for (let k = 0; k < segs.length; k++) {
+            if (used[k]) continue;
+            const [pa, pb] = segs[k];
+            const d1 = dNorm(tail, pa);
+            if (d1 < bestD) { bestD = d1; bestIdx = k; bestMode = 'tf'; }
+            const d2 = dNorm(tail, pb);
+            if (d2 < bestD) { bestD = d2; bestIdx = k; bestMode = 'ts'; }
+            const d3 = dNorm(head, pa);
+            if (d3 < bestD) { bestD = d3; bestIdx = k; bestMode = 'hf'; }
+            const d4 = dNorm(head, pb);
+            if (d4 < bestD) { bestD = d4; bestIdx = k; bestMode = 'hs'; }
+          }
+          if (bestIdx !== -1 && bestMode) {
+            used[bestIdx] = true;
+            const [pa, pb] = segs[bestIdx];
+            if (bestMode === 'tf') chain.push(pb);
+            else if (bestMode === 'ts') chain.push(pa);
+            else if (bestMode === 'hf') chain.unshift(pb);
+            else chain.unshift(pa);
+            grew = true;
+          }
+        }
+        if (chain.length >= 2) chains.push(chain);
+      }
+      if (chains.length === 0) return undefined;
+      const chainLen3D = (ch: ShaftPt[]) => {
+        let s = 0;
+        for (let i = 0; i < ch.length - 1; i++) {
+          s += Math.hypot(ch[i + 1].x - ch[i].x, ch[i + 1].y - ch[i].y, ch[i + 1].z - ch[i].z);
+        }
+        return s;
+      };
+      chains.sort((ca, cb) => chainLen3D(cb) - chainLen3D(ca));
+      const totalCutLen = chains.reduce((acc, ch) => acc + chainLen3D(ch), 0);
+      if (totalCutLen < 0.04) return undefined;
+
+      const toSeg = (ch: ShaftPt[]) => ({
+        points2D: ch.map((pt) => ({
+          x: Number((pt.u * quadrantArcM).toFixed(3)),
+          y: Number(pt.z.toFixed(3)),
+          arcU: Number(pt.u.toFixed(4)),
+        })),
+        points3D: ch.map((pt) => ({
+          x: Number(pt.x.toFixed(3)),
+          y: Number(pt.y.toFixed(3)),
+          z: Number(pt.z.toFixed(3)),
+        })),
+      });
+      const primary = toSeg(chains[0]);
+      const secondary = chains.slice(1).map(toSeg);
+      totalM += totalCutLen;
+      return {
+        panel,
+        p1: primary.points2D[0],
+        p2: primary.points2D[primary.points2D.length - 1],
+        lengthM: Number(totalCutLen.toFixed(2)),
+        isObserved: sourcePanel === panel,
+        isInferredContinuation: sourcePanel !== panel,
+        curvedPoints: primary.points2D,
+        curvedPoints3D: primary.points3D,
+        secondaryCurvedSegments: secondary.length > 0 ? secondary : undefined,
+      };
+    };
+
+    const showEast = !isHalf || halfSide === 'right_half';
+    const showWest = !isHalf || halfSide === 'left_half';
+    const neSeg = showEast ? solveQuadrantWall('left_wall', 0) : undefined;
+    const esSeg = showEast ? solveQuadrantWall('crown', 90) : undefined;
+    const swSeg = showWest ? solveQuadrantWall('right_wall', 180) : undefined;
+    const wnSeg = showWest ? solveQuadrantWall('shaft_sn', 270) : undefined;
+
+    return {
+      face: shaftFaceSeg,
+      leftWall: neSeg,
+      crown: esSeg,
+      rightWall: swSeg,
+      shaftSn: wnSeg,
+      totalCalculatedM: Number(totalM.toFixed(2)),
+    };
+  }
+
   const profileMetric = buildTunnelCrossSectionProfileMetric(geom);
 
   // 1. FACE (X = pullLengthM)
@@ -1109,6 +1367,10 @@ export function calculatePlaneSurfaceIntersections(
       lengthM: Number(len.toFixed(2)),
       isObserved: sourcePanel === 'face',
       isInferredContinuation: sourcePanel !== 'face',
+      curvedPoints3D: [
+        { x: geom.pullLengthM, y: faceClip.p1.x, z: faceClip.p1.y },
+        { x: geom.pullLengthM, y: faceClip.p2.x, z: faceClip.p2.y },
+      ],
     };
     totalM += len;
   }
@@ -1127,6 +1389,10 @@ export function calculatePlaneSurfaceIntersections(
         lengthM: Number(len.toFixed(2)),
         isObserved: sourcePanel === 'left_wall',
         isInferredContinuation: sourcePanel !== 'left_wall',
+        curvedPoints3D: [
+          { x: leftClip.p1.x, y: 0, z: leftClip.p1.y },
+          { x: leftClip.p2.x, y: 0, z: leftClip.p2.y },
+        ],
       };
       totalM += len;
     }
@@ -1147,6 +1413,10 @@ export function calculatePlaneSurfaceIntersections(
         lengthM: Number(len.toFixed(2)),
         isObserved: sourcePanel === 'right_wall',
         isInferredContinuation: sourcePanel !== 'right_wall',
+        curvedPoints3D: [
+          { x: rightClip.p1.x, y: geom.widthM, z: rightClip.p1.y },
+          { x: rightClip.p2.x, y: geom.widthM, z: rightClip.p2.y },
+        ],
       };
       totalM += len;
     }
@@ -1391,7 +1661,7 @@ export function calculatePlaneSurfaceIntersections(
     rightWall: rightSeg,
     crown: crownSeg,
     totalCalculatedM: Number(totalM.toFixed(2)),
-  } as any;
+  };
 }
 
 // ----------------------------------------------------------------------------
@@ -2657,24 +2927,44 @@ export function constructTraceAnchoredPlaneFromOrientation(
 
   const hingeAxis: Vec3D = { x: ux, y: uy, z: uz };
 
+  const dipRad = degToRad(safeDip);
+  const sinDip = safeDip >= 89.99 ? 1 : Math.sin(dipRad);
+  const cosDip = safeDip >= 89.99 ? 0 : Math.cos(dipRad);
+
+  const targetHx = geom.isVerticalShaft ? -cosA : cosA;
+  const targetHy = sinA;
+  const targetNx = sinDip * targetHx;
+  const targetNy = sinDip * targetHy;
+  const targetNz = cosDip;
+
   // CASE 1: Tunnel / Surface Face (!geom.isVerticalShaft && panel === 'face')
   if (!geom.isVerticalShaft && panel === 'face') {
     const sY = uy >= 0 ? 1 : -1;
     const absUy = Math.abs(uy);
     const absUz = Math.abs(uz);
 
-    const dirSign = directionSide === 'collar' ? -1 : 1;
-    const c1 = dirSign * cosA;
-    const sinSign = Math.abs(sinA) > 1e-5 ? (sinA >= 0 ? 1 : -1) : 1;
-    const c2 = sY * sinSign * Math.max(0.42, Math.abs(sinA));
+    // Orthonormal hinge plane basis perpendicular to u = (0, sY*absUy, -absUz):
+    // e1 = (1, 0, 0), e2 = (0, sY*absUz, absUy)
+    const e2y = sY * absUz;
+    const e2z = absUy;
 
+    let c1 = targetNx;
+    let c2 = targetNy * e2y + targetNz * e2z;
+    const tieSign = directionSide === 'collar' ? -1 : 1;
+    if (Math.hypot(c1, c2) < 1e-4) {
+      c1 = Math.abs(cosA) > 1e-5 ? (cosA >= 0 ? 1 : -1) : tieSign;
+      c2 = 0.01;
+    }
+
+    // Normal n = c1 * e1 + c2 * e2
     const rawNx = c1;
-    const rawNy = c2 * sY * absUz;
-    const rawNz = c2 * absUy;
+    const rawNy = c2 * e2y;
+    const rawNz = c2 * e2z;
 
+    // Down-dip in-plane vector v = -c2 * e1 + c1 * e2 (strictly orthogonal to n and hingeAxis)
     let vx = -c2;
-    let vy = c1 * sY * absUz;
-    let vz = c1 * absUy;
+    let vy = c1 * e2y;
+    let vz = c1 * e2z;
 
     if (Math.abs(vz) > 1e-5) {
       if (vz > 0) {
@@ -2682,7 +2972,7 @@ export function constructTraceAnchoredPlaneFromOrientation(
         vy = -vy;
         vz = -vz;
       }
-    } else if (vx * cosA + vy * sinA < 0) {
+    } else if (vx * targetHx + vy * targetHy < 0) {
       vx = -vx;
       vy = -vy;
       vz = -vz;
@@ -2699,7 +2989,8 @@ export function constructTraceAnchoredPlaneFromOrientation(
       nc = -nc;
     } else if (Math.abs(nc) <= 1e-7) {
       nc = 0;
-      if (na * cosA + nb * sinA < -1e-4) {
+      const prefDot = na * targetHx + nb * targetHy;
+      if (prefDot < -1e-4 || (Math.abs(prefDot) <= 1e-4 && na * tieSign < -1e-4)) {
         na = -na;
         nb = -nb;
       }
@@ -2713,6 +3004,7 @@ export function constructTraceAnchoredPlaneFromOrientation(
     };
 
     const d = -(na * midPoint.x + nb * midPoint.y + nc * midPoint.z);
+    const derivedDipDeg = clampDip(radToDeg(Math.acos(Math.min(1, Math.max(0, Math.abs(nc))))));
     const strikeRhrDeg = normalizeAngle360(safeDipDir - 90);
 
     return {
@@ -2730,7 +3022,7 @@ export function constructTraceAnchoredPlaneFromOrientation(
       traceMidPoint: midPoint,
       traceLengthM: Number(traceLen.toFixed(2)),
       hingeDipDeg: safeDip,
-      derivedDipDeg: safeDip,
+      derivedDipDeg,
       derivedDipDirectionDeg: safeDipDir,
       strikeRhrDeg,
       directionSide,
@@ -2743,18 +3035,36 @@ export function constructTraceAnchoredPlaneFromOrientation(
     const absUx = Math.abs(ux);
     const absUz = Math.abs(uz);
 
-    const dirSign = directionSide === 'collar' ? -1 : 1;
-    const c1 = dirSign * sinA;
-    const cosSign = Math.abs(cosA) > 1e-5 ? (cosA >= 0 ? 1 : -1) : 1;
-    const c2 = sX * cosSign * Math.max(0.42, Math.abs(cosA));
+    // Orthonormal hinge plane basis perpendicular to u = (sX*absUx, 0, -absUz):
+    // e1 = (0, 1, 0), e2 = (sX*absUz, 0, absUx)
+    const e2x = sX * absUz;
+    const e2z = absUx;
 
-    const rawNx = c2 * sX * absUz;
+    const tieSign =
+      panel === 'left_wall'
+        ? directionSide === 'collar'
+          ? 1
+          : -1
+        : directionSide === 'collar'
+        ? -1
+        : 1;
+
+    let c1 = targetNy;
+    let c2 = targetNx * e2x + targetNz * e2z;
+    if (Math.hypot(c1, c2) < 1e-4) {
+      c1 = Math.abs(sinA) > 1e-5 ? (sinA >= 0 ? 1 : -1) : tieSign;
+      c2 = 0.01;
+    }
+
+    // Normal n = c1 * e1 + c2 * e2
+    const rawNx = c2 * e2x;
     const rawNy = c1;
-    const rawNz = c2 * absUx;
+    const rawNz = c2 * e2z;
 
-    let vx = c1 * sX * absUz;
+    // Down-dip in-plane vector v = -c2 * e1 + c1 * e2
+    let vx = c1 * e2x;
     let vy = -c2;
-    let vz = c1 * absUx;
+    let vz = c1 * e2z;
 
     if (Math.abs(vz) > 1e-5) {
       if (vz > 0) {
@@ -2762,7 +3072,7 @@ export function constructTraceAnchoredPlaneFromOrientation(
         vy = -vy;
         vz = -vz;
       }
-    } else if (vx * cosA + vy * sinA < 0) {
+    } else if (vx * targetHx + vy * targetHy < 0) {
       vx = -vx;
       vy = -vy;
       vz = -vz;
@@ -2779,7 +3089,8 @@ export function constructTraceAnchoredPlaneFromOrientation(
       nc = -nc;
     } else if (Math.abs(nc) <= 1e-7) {
       nc = 0;
-      if (na * cosA + nb * sinA < -1e-4) {
+      const prefDot = na * targetHx + nb * targetHy;
+      if (prefDot < -1e-4 || (Math.abs(prefDot) <= 1e-4 && nb * tieSign < -1e-4)) {
         na = -na;
         nb = -nb;
       }
@@ -2793,6 +3104,7 @@ export function constructTraceAnchoredPlaneFromOrientation(
     };
 
     const d = -(na * midPoint.x + nb * midPoint.y + nc * midPoint.z);
+    const derivedDipDeg = clampDip(radToDeg(Math.acos(Math.min(1, Math.max(0, Math.abs(nc))))));
     const strikeRhrDeg = normalizeAngle360(safeDipDir - 90);
 
     return {
@@ -2810,7 +3122,7 @@ export function constructTraceAnchoredPlaneFromOrientation(
       traceMidPoint: midPoint,
       traceLengthM: Number(traceLen.toFixed(2)),
       hingeDipDeg: safeDip,
-      derivedDipDeg: safeDip,
+      derivedDipDeg,
       derivedDipDirectionDeg: safeDipDir,
       strikeRhrDeg,
       directionSide,
@@ -2844,17 +3156,14 @@ export function constructTraceAnchoredPlaneFromOrientation(
       e2z = 0;
     }
 
-    // In Vertical Shaft metric coordinates: North (0°) is -X, East (90°) is +Y
-    const targetHx = -cosA;
-    const targetHy = sinA;
-    const proj1 = targetHx * e1x + targetHy * e1y;
-    const proj2 = targetHx * e2x + targetHy * e2y;
-    const phi = Math.atan2(proj2, proj1);
-    const dirSign = directionSide === 'collar' ? -1 : 1;
-    const c1 = dirSign * Math.cos(phi);
-    const sinPhi = Math.sin(phi);
-    const sinPhiSign = Math.abs(sinPhi) > 1e-5 ? (sinPhi >= 0 ? 1 : -1) : 1;
-    const c2 = sinPhiSign * Math.max(0.42, Math.abs(sinPhi));
+    let c1 = targetNx * e1x + targetNy * e1y;
+    let c2 = targetNx * e2x + targetNy * e2y + targetNz * e2z;
+    const tieSign = directionSide === 'collar' ? -1 : 1;
+    if (Math.hypot(c1, c2) < 1e-4) {
+      const proj1 = targetHx * e1x + targetHy * e1y;
+      c1 = Math.abs(proj1) > 1e-5 ? (proj1 >= 0 ? 1 : -1) : tieSign;
+      c2 = 0.01;
+    }
 
     const rawNx = c1 * e1x + c2 * e2x;
     const rawNy = c1 * e1y + c2 * e2y;
@@ -2901,6 +3210,7 @@ export function constructTraceAnchoredPlaneFromOrientation(
     };
 
     const d = -(na * midPoint.x + nb * midPoint.y + nc * midPoint.z);
+    const derivedDipDeg = clampDip(radToDeg(Math.acos(Math.min(1, Math.max(0, Math.abs(nc))))));
     const strikeRhrDeg = normalizeAngle360(safeDipDir - 90);
 
     return {
@@ -2918,7 +3228,7 @@ export function constructTraceAnchoredPlaneFromOrientation(
       traceMidPoint: midPoint,
       traceLengthM: Number(traceLen.toFixed(2)),
       hingeDipDeg: safeDip,
-      derivedDipDeg: safeDip,
+      derivedDipDeg,
       derivedDipDirectionDeg: safeDipDir,
       strikeRhrDeg,
       directionSide,
@@ -2936,14 +3246,11 @@ export function constructTraceAnchoredPlaneFromOrientation(
   let e1x = -hUy;
   let e1y = hUx;
 
-  // Align e1 with the user's selected Dip Direction (and directionSide if flipped):
+  // Align e1 with the user's selected Dip Direction (use directionSide only as perpendicular tiebreaker):
   const targetDipDirX = geom.isVerticalShaft ? -cosA : cosA;
   const targetDipDirY = sinA;
-  if (e1x * targetDipDirX + e1y * targetDipDirY < 0) {
-    e1x = -e1x;
-    e1y = -e1y;
-  }
-  if (directionSide === 'collar') {
+  const dotTarget = e1x * targetDipDirX + e1y * targetDipDirY;
+  if (dotTarget < -1e-5 || (Math.abs(dotTarget) <= 1e-5 && directionSide === 'collar')) {
     e1x = -e1x;
     e1y = -e1y;
   }
@@ -3064,19 +3371,39 @@ export function tunnel3DMetricToCanvasPoint(
   let uNorm = 0.5;
   let vNorm = 0.5;
 
-  if (panel === 'crown' && !isVertShaft) {
+  if (isVertShaft) {
+    const R = D / 2;
+    if (panel === 'face') {
+      uNorm = Math.max(0.004, Math.min(0.996, pt3D.y / Math.max(0.5, D)));
+      vNorm = Math.max(0.004, Math.min(0.996, pt3D.x / Math.max(0.5, D)));
+    } else {
+      const deg = ((Math.atan2(pt3D.y - R, R - pt3D.x) * 180) / Math.PI + 360) % 360;
+      const startDeg =
+        panel === 'left_wall'
+          ? 0
+          : panel === 'crown'
+          ? 90
+          : panel === 'right_wall'
+          ? 180
+          : 270;
+      let relDeg = ((deg - startDeg) % 360 + 360) % 360;
+      if (relDeg > 270) relDeg -= 360;
+      uNorm = Math.max(0.004, Math.min(0.996, relDeg / 90));
+      vNorm = Math.max(0.004, Math.min(0.996, 1 - pt3D.z / Math.max(0.5, pullL)));
+    }
+  } else if (panel === 'crown') {
     const archTable = computeRoofArchArcLengthTable(geom);
-    uNorm = Math.max(0.005, Math.min(0.995, archTable.yToArcU(pt3D.y)));
-    vNorm = Math.max(0.005, Math.min(0.995, 1 - pt3D.x / Math.max(0.5, geom.pullLengthM || 3.0)));
-  } else if (panel === 'face' && !isVertShaft) {
-    uNorm = Math.max(0.02, Math.min(0.98, pt3D.y / Math.max(0.5, geom.widthM || 8.0)));
-    vNorm = Math.max(0.02, Math.min(0.98, 1 - pt3D.z / Math.max(0.5, geom.heightM || 6.5)));
-  } else if (panel === 'left_wall' && !isVertShaft) {
-    uNorm = Math.max(0.02, Math.min(0.98, pt3D.x / Math.max(0.5, geom.pullLengthM || 3.0)));
-    vNorm = Math.max(0.02, Math.min(0.98, 1 - pt3D.z / Math.max(0.5, geom.wallHeightM || 4.0)));
-  } else if (panel === 'right_wall' && !isVertShaft) {
-    uNorm = Math.max(0.02, Math.min(0.98, 1 - pt3D.x / Math.max(0.5, geom.pullLengthM || 3.0)));
-    vNorm = Math.max(0.02, Math.min(0.98, 1 - pt3D.z / Math.max(0.5, geom.wallHeightM || 4.0)));
+    uNorm = Math.max(0.004, Math.min(0.996, archTable.yToArcU(pt3D.y)));
+    vNorm = Math.max(0.004, Math.min(0.996, 1 - pt3D.x / Math.max(0.5, geom.pullLengthM || 3.0)));
+  } else if (panel === 'face') {
+    uNorm = Math.max(0.004, Math.min(0.996, pt3D.y / Math.max(0.5, geom.widthM || 8.0)));
+    vNorm = Math.max(0.004, Math.min(0.996, 1 - pt3D.z / Math.max(0.5, geom.heightM || 6.5)));
+  } else if (panel === 'left_wall') {
+    uNorm = Math.max(0.004, Math.min(0.996, pt3D.x / Math.max(0.5, geom.pullLengthM || 3.0)));
+    vNorm = Math.max(0.004, Math.min(0.996, 1 - pt3D.z / Math.max(0.5, geom.wallHeightM || 4.0)));
+  } else if (panel === 'right_wall') {
+    uNorm = Math.max(0.004, Math.min(0.996, 1 - pt3D.x / Math.max(0.5, geom.pullLengthM || 3.0)));
+    vNorm = Math.max(0.004, Math.min(0.996, 1 - pt3D.z / Math.max(0.5, geom.wallHeightM || 4.0)));
   }
 
   return {
@@ -3242,7 +3569,8 @@ export function recomputeAlignedCanvasTracePoints(
     dipDirectionDeg,
     dipDeg,
     anchor3D,
-    geom.driveAzimuthDeg || 0
+    geom.driveAzimuthDeg || 0,
+    Boolean(geom.isVerticalShaft)
   );
 
   // Determine the target 2D canvas direction vector (dxCanvas, dyCanvas) on this panel
@@ -3397,7 +3725,28 @@ export function tunnel3DMetricToPanelBoxPoint(
 
   let u = 0.5;
   let v = 0.5;
-  if (panel === 'crown') {
+  if (geom.isVerticalShaft) {
+    const D = Math.max(0.5, geom.widthM || 8.0);
+    const R = D / 2;
+    if (panel === 'face') {
+      u = Math.max(0.002, Math.min(0.998, pt3D.y / D));
+      v = Math.max(0.002, Math.min(0.998, pt3D.x / D));
+    } else {
+      const deg = ((Math.atan2(pt3D.y - R, R - pt3D.x) * 180) / Math.PI + 360) % 360;
+      const startDeg =
+        panel === 'left_wall'
+          ? 0
+          : panel === 'crown'
+          ? 90
+          : panel === 'right_wall'
+          ? 180
+          : 270;
+      let relDeg = ((deg - startDeg) % 360 + 360) % 360;
+      if (relDeg > 270) relDeg -= 360;
+      u = Math.max(0.002, Math.min(0.998, relDeg / 90));
+      v = Math.max(0.002, Math.min(0.998, 1 - pt3D.z / pullL));
+    }
+  } else if (panel === 'crown') {
     const archTable = computeRoofArchArcLengthTable(geom);
     u = Math.max(0.002, Math.min(0.998, archTable.yToArcU(pt3D.y)));
     v = Math.max(0.002, Math.min(0.998, 1 - pt3D.x / pullL));
@@ -3970,6 +4319,146 @@ export function buildPanelProjectedCutPolylines(params: {
 
   return out;
 }
+
+/**
+ * Derives 3D anchor and geological plane from a painted Dip Plane Surface centroid + compass attitude.
+ */
+export function deriveDipSurfaceAnchorAndPlane(
+  outlineOrPoints: FieldPoint2D[],
+  panel: FieldPanelId,
+  dipDirectionDeg: number,
+  dipAmountDeg: number,
+  geom: TunnelSpatialGeometry
+): { anchorPoint: Vec3D; plane: PlaneEquation } {
+  const anchorPoint = deriveAnchorPointFromPoints(outlineOrPoints, panel, geom);
+  const plane = constructJointPlane(
+    dipDirectionDeg,
+    dipAmountDeg,
+    anchorPoint,
+    geom.driveAzimuthDeg ?? 0
+  );
+  return { anchorPoint, plane };
+}
+
+/**
+ * Builds canonical [0..1000] SVG FieldJointTrace[] projected cuts strictly for user-enabled
+ * portions (Face, Left Wall, Crown, Right Wall, and WN in Vertical Shaft) when clicking OK.
+ */
+export function buildCanonicalProjectedCutTracesForRound(params: {
+  sourceId: string;
+  sourceType: 'joint' | 'dip_surface';
+  sourcePanel: FieldPanelId;
+  setId: FieldJointTrace['setId'];
+  label?: string;
+  dipDirection: number;
+  dipAmount: number;
+  strike: number;
+  crownDipSign?: '+90' | '-90';
+  plane: PlaneEquation;
+  anchorPoint: Vec3D;
+  traceLengthM?: number;
+  planeDisplayMode: 'TRACED_LENGTH' | 'CLIPPED' | 'EXTENDED';
+  enabledCutPanels: Partial<Record<FieldPanelId, boolean>>;
+  geom: TunnelSpatialGeometry;
+}): FieldJointTrace[] {
+  const {
+    sourceId,
+    sourceType,
+    sourcePanel,
+    setId,
+    label,
+    dipDirection,
+    dipAmount,
+    strike,
+    crownDipSign,
+    plane,
+    planeDisplayMode,
+    enabledCutPanels,
+    geom,
+  } = params;
+
+  const inter = calculatePlaneSurfaceIntersections(plane, geom, sourcePanel);
+  const segByPanel: { panel: FieldPanelId; seg?: SurfaceIntersectionSegment }[] = [
+    { panel: 'face', seg: inter.face },
+    { panel: 'left_wall', seg: inter.leftWall },
+    { panel: 'crown', seg: inter.crown },
+    { panel: 'right_wall', seg: inter.rightWall },
+    ...(geom.isVerticalShaft ? [{ panel: 'shaft_sn' as FieldPanelId, seg: inter.shaftSn }] : []),
+  ];
+
+  const results: FieldJointTrace[] = [];
+  const sampleLinear3D = (a3: Vec3D, b3: Vec3D, steps = 10): Vec3D[] => {
+    const out: Vec3D[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      out.push({
+        x: a3.x + t * (b3.x - a3.x),
+        y: a3.y + t * (b3.y - a3.y),
+        z: a3.z + t * (b3.z - a3.z),
+      });
+    }
+    return out;
+  };
+
+  for (const { panel, seg } of segByPanel) {
+    if (!seg || seg.lengthM < 0.05) continue;
+    // Strictly include ONLY portions toggled ON
+    if (enabledCutPanels[panel] !== true) continue;
+    // Do not draw a duplicate dashed cut right on top of the observed trace in Traced mode
+    if (sourceType === 'joint' && panel === sourcePanel && planeDisplayMode === 'TRACED_LENGTH') {
+      continue;
+    }
+
+    const chains3D: Vec3D[][] = [];
+    if (seg.curvedPoints3D && seg.curvedPoints3D.length >= 2) {
+      chains3D.push(
+        seg.curvedPoints3D.length === 2
+          ? sampleLinear3D(seg.curvedPoints3D[0], seg.curvedPoints3D[1], 8)
+          : seg.curvedPoints3D
+      );
+    }
+    if (seg.secondaryCurvedSegments) {
+      for (const sec of seg.secondaryCurvedSegments) {
+        if (sec.points3D && sec.points3D.length >= 2) {
+          chains3D.push(sec.points3D);
+        }
+      }
+    }
+
+    chains3D.forEach((chain3D, chainIdx) => {
+      const pts2D = chain3D.map((p3) => tunnel3DMetricToCanvasPoint(p3, panel, geom));
+      if (pts2D.length < 2) return;
+      const isCurvedPanel =
+        (panel === 'crown' || geom.isVerticalShaft) && chain3D.length > 2;
+      const traceId =
+        chainIdx === 0
+          ? `proj-${sourceId}-${panel}`
+          : `proj-${sourceId}-${panel}-s${chainIdx}`;
+      results.push({
+        id: traceId,
+        panel,
+        points: pts2D,
+        dipDirection,
+        dipAmount,
+        strike,
+        crownDipSign,
+        setId: setId || 'unassigned',
+        label: label || (setId && setId !== 'unassigned' ? `${setId}·P` : 'J·P'),
+        strokeWidthPx: 2.6,
+        lineMode: isCurvedPanel ? 'smooth' : 'linear',
+        editedByCompass: true,
+        orientationMeasured: true,
+        isProjectedCut: true,
+        projectedFromId: sourceId,
+        projectedSourceType: sourceType,
+        projectedPlaneMode: planeDisplayMode,
+      });
+    });
+  }
+
+  return results;
+}
+
 
 
 
