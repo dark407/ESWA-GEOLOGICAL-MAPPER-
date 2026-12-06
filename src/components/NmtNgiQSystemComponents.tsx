@@ -2246,7 +2246,7 @@ export const NgiQSupportChartInteractivePanel: React.FC<{
     activeRound.undergroundSubMode === 'vertical_shaft';
 
   // Apply NMT Chart Prescription directly to Tunnel / Shaft Support System
-  const handleApplyNmtPrescriptionToTunnel = () => {
+  const handleApplyNmtPrescriptionToTunnel = (isManualClick = true) => {
     if (!roofPrescription || !wallPrescription || qRoof === null) return;
 
     const boltSpacing =
@@ -2259,12 +2259,28 @@ export const NgiQSupportChartInteractivePanel: React.FC<{
 
     const nmtClassItem = getNmtRockClassFromQ(qRoof);
     const mappedSupportClass: FieldSupportSystemConfig['supportClass'] = nmtClassItem.fullName;
+    const boltsOn = roofPrescription.boltType === 'systematic_bolts';
+    const shotcreteOn = roofPrescription.shotcreteType !== 'none';
+    const isIsmbOrCca = roofPrescription.categoryNumber === 9;
+    const lgSpec = isRrsOrCca
+      ? isVerticalShaft
+        ? `Circular ${roofPrescription.rrsClass} Shaft Ring: ${roofPrescription.rrsSpec}`
+        : `${roofPrescription.rrsClass}: ${roofPrescription.rrsSpec}`
+      : '';
+    const ismbSpec = isIsmbOrCca
+      ? isVerticalShaft
+        ? 'Circular Heavy ISMB 200 Curb Ring / Cast Concrete Shaft Ring (CCA)'
+        : 'ISMB 200 / CCA Lining'
+      : '';
 
     onUpdateSupport({
+      supportBasis: 'nmt',
+      userConfiguredSupport: isManualClick,
       supportClass: mappedSupportClass,
       rockClass: `${nmtClassItem.fullName} • NMT ${roofPrescription.categoryCode} (${roofPrescription.categoryTitle})`,
-      rockBoltsEnabled: roofPrescription.boltType === 'systematic_bolts',
-      spotBoltsEnabled: roofPrescription.boltType === 'spot_bolts' || support.spotBoltsEnabled,
+      rockBoltsEnabled: boltsOn,
+      rockBoltEnabled: boltsOn,
+      spotBoltsEnabled: roofPrescription.boltType === 'spot_bolts',
       rockBoltScope: isVerticalShaft
         ? 'crown_and_wall'
         : wallPrescription.boltType === 'systematic_bolts'
@@ -2276,44 +2292,51 @@ export const NgiQSupportChartInteractivePanel: React.FC<{
       rockBoltLengthM: roofPrescription.boltLengthM,
       rockBoltInPlaneSpacingM: boltSpacing,
       rockBoltLongitudinalSpacingM: boltSpacing,
-      shotcreteEnabled: roofPrescription.shotcreteType !== 'none',
+      rockBoltSpacingInPlaneM: boltSpacing,
+      rockBoltSpacingPullM: boltSpacing,
+      shotcreteEnabled: shotcreteOn,
       shotcreteScope: isVerticalShaft
         ? 'crown_and_wall'
         : wallPrescription.shotcreteType !== 'none'
         ? 'crown_and_wall'
         : 'crown_only',
       shotcreteType: roofPrescription.shotcreteType === 'Sfr' ? 'SFRS' : 'Plain',
-      shotcreteCrownThicknessMm: roofPrescription.shotcreteThicknessMm || 50,
-      shotcreteWallThicknessMm: isVerticalShaft
-        ? roofPrescription.shotcreteThicknessMm || wallPrescription.shotcreteThicknessMm || 50
-        : wallPrescription.shotcreteThicknessMm || 50,
-      latticeGirderEnabled: isRrsOrCca,
-      latticeGirderSpec: isRrsOrCca
+      shotcreteCrownThicknessMm: shotcreteOn ? roofPrescription.shotcreteThicknessMm || 50 : 0,
+      shotcreteWallThicknessMm: shotcreteOn
         ? isVerticalShaft
-          ? `Circular ${roofPrescription.rrsClass} Shaft Ring: ${roofPrescription.rrsSpec}`
-          : `${roofPrescription.rrsClass}: ${roofPrescription.rrsSpec}`
-        : support.latticeGirderSpec,
+          ? roofPrescription.shotcreteThicknessMm || wallPrescription.shotcreteThicknessMm || 50
+          : wallPrescription.shotcreteThicknessMm || 0
+        : 0,
+      shotcreteThicknessMm: shotcreteOn ? roofPrescription.shotcreteThicknessMm || 50 : 0,
+      wireMeshEnabled: roofPrescription.categoryNumber >= 7,
+      wireMeshScope: 'crown_and_wall',
+      latticeGirderEnabled: isRrsOrCca,
+      latticeGirderSpec: lgSpec,
       latticeGirderSpacingM: roofPrescription.rrsSpacingM || 1.5,
-      ismbEnabled: roofPrescription.categoryNumber === 9,
-      ismbSpec:
-        roofPrescription.categoryNumber === 9
-          ? isVerticalShaft
-            ? 'Circular Heavy ISMB 200 Curb Ring / Cast Concrete Shaft Ring (CCA)'
-            : 'ISMB 200 / CCA Lining'
-          : support.ismbSpec,
+      ismbEnabled: isIsmbOrCca,
+      ismbSpec,
       ismbSpacingM: 1.0,
+      steelRibType: isIsmbOrCca ? 'ismb' : isRrsOrCca ? 'lattice_girder' : 'none',
+      steelRibSpec: isIsmbOrCca ? ismbSpec : lgSpec,
+      steelRibSpacingM: isIsmbOrCca ? 1.0 : roofPrescription.rrsSpacingM || 1.5,
+      protectionSupportEnabled: false,
+      forepolingEnabled: false,
+      pipeRoofingEnabled: false,
+      groutingEnabled: false,
     });
 
-    setAppliedBanner(
-      isVerticalShaft
-        ? `Applied ${nmtClassItem.fullName} • NMT ${roofPrescription.categoryCode} (360° Shaft Ring): Radial Bolts L=${roofPrescription.boltLengthM}m @ ${boltSpacing}×${boltSpacing}m, Primary Shaft Ring Sfr=${roofPrescription.shotcreteThicknessMm}mm (${roofPrescription.energyAbsorptionClass}), Shaft Wall Sfr=${wallPrescription.shotcreteThicknessMm}mm${
-            roofPrescription.rrsClass !== 'None' ? `, Circular ${roofPrescription.rrsClass} Ring (${roofPrescription.rrsSpec})` : ''
-          }`
-        : `Applied ${nmtClassItem.fullName} • NMT ${roofPrescription.categoryCode}: Bolts L=${roofPrescription.boltLengthM}m @ ${boltSpacing}×${boltSpacing}m, Crown Sfr=${roofPrescription.shotcreteThicknessMm}mm (${roofPrescription.energyAbsorptionClass}), Wall Sfr=${wallPrescription.shotcreteThicknessMm}mm${
-            roofPrescription.rrsClass !== 'None' ? `, ${roofPrescription.rrsClass} (${roofPrescription.rrsSpec})` : ''
-          }`
-    );
-    setTimeout(() => setAppliedBanner(null), 5000);
+    if (isManualClick) {
+      setAppliedBanner(
+        isVerticalShaft
+          ? `Applied ${nmtClassItem.fullName} • NMT ${roofPrescription.categoryCode} (360° Shaft Ring): Radial Bolts L=${roofPrescription.boltLengthM}m @ ${boltSpacing}×${boltSpacing}m, Primary Shaft Ring Sfr=${roofPrescription.shotcreteThicknessMm}mm (${roofPrescription.energyAbsorptionClass}), Shaft Wall Sfr=${wallPrescription.shotcreteThicknessMm}mm${
+              roofPrescription.rrsClass !== 'None' ? `, Circular ${roofPrescription.rrsClass} Ring (${roofPrescription.rrsSpec})` : ''
+            }`
+          : `Applied ${nmtClassItem.fullName} • NMT ${roofPrescription.categoryCode}: Bolts L=${roofPrescription.boltLengthM}m @ ${boltSpacing}×${boltSpacing}m, Crown Sfr=${roofPrescription.shotcreteThicknessMm}mm (${roofPrescription.energyAbsorptionClass}), Wall Sfr=${wallPrescription.shotcreteThicknessMm}mm${
+              roofPrescription.rrsClass !== 'None' ? `, ${roofPrescription.rrsClass} (${roofPrescription.rrsSpec})` : ''
+            }`
+      );
+      setTimeout(() => setAppliedBanner(null), 5000);
+    }
   };
 
   // Auto-populate NMT Support System from plotted Q-Chart coordinates when no support class has been chosen yet
@@ -2324,7 +2347,7 @@ export const NgiQSupportChartInteractivePanel: React.FC<{
       wallPrescription &&
       (!support.supportClass || !support.userConfiguredSupport)
     ) {
-      handleApplyNmtPrescriptionToTunnel();
+      handleApplyNmtPrescriptionToTunnel(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qRoof, deRoof, deWall]);
@@ -3124,7 +3147,7 @@ export const NgiQSupportChartInteractivePanel: React.FC<{
                 </span>
                 <button
                   type="button"
-                  onClick={handleApplyNmtPrescriptionToTunnel}
+                  onClick={() => handleApplyNmtPrescriptionToTunnel(true)}
                   className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 shadow cursor-pointer transition-all"
                 >
                   <Zap className="w-4 h-4" />

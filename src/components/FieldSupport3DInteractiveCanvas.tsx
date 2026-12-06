@@ -2612,12 +2612,15 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
                 <input
                   type="checkbox"
                   checked={Boolean(support.pipeRoofingEnabled)}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const checked = e.target.checked;
                     onUpdateSupport({
-                      protectionSupportEnabled: true,
-                      pipeRoofingEnabled: e.target.checked,
-                    })
-                  }
+                      pipeRoofingEnabled: checked,
+                      protectionSupportEnabled: Boolean(
+                        checked || support.forepolingEnabled || support.groutingEnabled
+                      ),
+                    });
+                  }}
                   className="w-4 h-4 accent-orange-500 rounded cursor-pointer"
                 />
                 <span className="text-xs font-bold text-orange-400">
@@ -2771,12 +2774,15 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
                 <input
                   type="checkbox"
                   checked={Boolean(support.forepolingEnabled)}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const checked = e.target.checked;
                     onUpdateSupport({
-                      protectionSupportEnabled: true,
-                      forepolingEnabled: e.target.checked,
-                    })
-                  }
+                      forepolingEnabled: checked,
+                      protectionSupportEnabled: Boolean(
+                        checked || support.pipeRoofingEnabled || support.groutingEnabled
+                      ),
+                    });
+                  }}
                   className="w-4 h-4 accent-yellow-500 rounded cursor-pointer"
                 />
                 <span className="text-xs font-bold text-yellow-400">

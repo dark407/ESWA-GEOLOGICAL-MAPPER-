@@ -315,7 +315,7 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
               </div>
               <div>
                 <h3 className="font-display text-base font-bold text-white">
-                  Switch Industry Environment to {pendingTargetMode}?
+                  Switch Industry Environment to {pendingTargetMode === 'SURFACE_MAPPING' ? 'SURFACE MAPPING' : pendingTargetMode}?
                 </h3>
                 <p className="text-xs font-mono text-slate-400">
                   Isolated Environment &amp; Storage Transition
@@ -324,12 +324,12 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
             </div>
 
             <p className="text-xs font-mono text-slate-300 leading-relaxed bg-slate-950/60 p-3 rounded-xl border border-slate-800">
-              Your current <span className="text-amber-400 font-bold">{industryMode}</span>{' '}
+              Your current <span className="text-amber-400 font-bold">{industryMode === 'SURFACE_MAPPING' ? 'SURFACE MAPPING' : industryMode}</span>{' '}
               workspace and project data are saved in isolated{' '}
-              <span className="text-amber-400 font-bold">{industryMode}</span> storage (
+              <span className="text-amber-400 font-bold">{industryMode === 'SURFACE_MAPPING' ? 'SURFACE MAPPING' : industryMode}</span> storage (
               <code className="text-slate-400">eswa_isolated_db_{industryMode}</code>). Switching
-              to <span className="text-cyan-400 font-bold">{pendingTargetMode}</span> will load the
-              dedicated <span className="text-cyan-400 font-bold">{pendingTargetMode}</span> Main
+              to <span className="text-cyan-400 font-bold">{pendingTargetMode === 'SURFACE_MAPPING' ? 'SURFACE MAPPING' : pendingTargetMode}</span> will load the
+              dedicated <span className="text-cyan-400 font-bold">{pendingTargetMode === 'SURFACE_MAPPING' ? 'SURFACE MAPPING' : pendingTargetMode}</span> Main
               Window and database.
             </p>
 
@@ -339,7 +339,7 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
                 onClick={() => setPendingTargetMode(null)}
                 className="px-4 py-2 rounded-xl text-xs font-mono font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer transition-all"
               >
-                Cancel (Stay in {industryMode})
+                Cancel (Stay in {industryMode === 'SURFACE_MAPPING' ? 'SURFACE MAPPING' : industryMode})
               </button>
               <button
                 type="button"
@@ -350,13 +350,15 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
                 }}
                 className={`px-4 py-2 rounded-xl text-xs font-mono font-bold shadow-lg cursor-pointer transition-all ${
                   pendingTargetMode === 'MINING'
-                    ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-black'
+                    ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black'
                     : pendingTargetMode === 'TBM'
                     ? 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black'
-                    : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black'
+                    : pendingTargetMode === 'SURFACE_MAPPING'
+                    ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-black'
+                    : 'bg-orange-500 hover:bg-orange-400 text-slate-950 font-black'
                 }`}
               >
-                Confirm &amp; Switch to {pendingTargetMode}
+                Confirm &amp; Switch to {pendingTargetMode === 'SURFACE_MAPPING' ? 'SURFACE MAPPING' : pendingTargetMode}
               </button>
             </div>
           </div>

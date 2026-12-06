@@ -665,8 +665,8 @@ export const GlobalSettingsModal: React.FC<GlobalSettingsModalProps> = ({
                     </p>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono">
-                  {(['NATM', 'TBM', 'MINING'] as const).map((mode) => {
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs font-mono">
+                  {(['NATM', 'TBM', 'MINING', 'SURFACE_MAPPING'] as const).map((mode) => {
                     const currentDefault =
                       (typeof window !== 'undefined' &&
                         (localStorage.getItem('eswa_default_industry_mode') ||
@@ -681,7 +681,7 @@ export const GlobalSettingsModal: React.FC<GlobalSettingsModalProps> = ({
                           localStorage.setItem('eswa_default_industry_mode', mode);
                           localStorage.setItem('eswa_active_industry_mode', mode);
                           setStatusMessage({
-                            text: `Default startup mode set to ${mode}. The app will open in ${mode} on next launch.`,
+                            text: `Default startup mode set to ${mode === 'SURFACE_MAPPING' ? 'SURFACE MAPPING' : mode}. The app will open in this environment on next launch.`,
                             type: 'success',
                           });
                         }}
@@ -690,18 +690,22 @@ export const GlobalSettingsModal: React.FC<GlobalSettingsModalProps> = ({
                             ? mode === 'TBM'
                               ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
                               : mode === 'MINING'
+                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                              : mode === 'SURFACE_MAPPING'
                               ? 'bg-amber-500/20 border-amber-400 text-amber-300'
-                              : 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                              : 'bg-orange-500/20 border-orange-400 text-orange-300'
                             : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
                         }`}
                       >
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-1">
                           <span>
                             {mode === 'NATM'
                               ? '1. NATM (Conventional D&B)'
                               : mode === 'TBM'
                               ? '2. TBM Mechanized Shield'
-                              : '3. Underground Mining'}
+                              : mode === 'MINING'
+                              ? '3. Underground Mining'
+                              : '4. Surface Mapping'}
                           </span>
                           {isDefault && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
                         </div>
@@ -710,7 +714,9 @@ export const GlobalSettingsModal: React.FC<GlobalSettingsModalProps> = ({
                             ? 'Drill & blast face mapping, stereonets, Barton Q support'
                             : mode === 'TBM'
                             ? 'Ring-by-ring advance, muck, FPI, tail void grout'
-                            : 'Stope mapping, channel sampling, Mathews N'}
+                            : mode === 'MINING'
+                            ? 'Stope mapping, channel sampling, Mathews N'
+                            : 'Bench, trench, slope, outcrop & core logging'}
                         </div>
                       </button>
                     );

@@ -1,6 +1,11 @@
 import type { ISystemInput } from '../engine/iSystemClassificationEngine';
 
-export type IndustryMode = 'NATM' | 'TBM' | 'MINING';
+export type IndustryMode = 'NATM' | 'TBM' | 'MINING' | 'SURFACE_MAPPING';
+
+export function formatIndustryModeLabel(mode: IndustryMode | string): string {
+  if (mode === 'SURFACE_MAPPING') return 'SURFACE MAPPING';
+  return String(mode);
+}
 
 export type MiningExcavationType =
   | 'STOPE'

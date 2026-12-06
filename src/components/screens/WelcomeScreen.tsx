@@ -8,16 +8,14 @@ import {
   Crosshair,
   Database,
   Droplets,
-  FileSpreadsheet,
   Layers,
   MessageSquare,
-  Mountain,
   Play,
   Settings,
   ShieldCheck,
 } from 'lucide-react';
 import { UserFeedbackModal } from '../UserFeedbackModal';
-import { IndustryMode } from '../../types/tunnel';
+import { formatIndustryModeLabel, IndustryMode } from '../../types/tunnel';
 import {
   GeologistUserProfile,
   loadFieldMappingResumeState,
@@ -25,7 +23,6 @@ import {
 import {
   MappingDomainType,
   SurfaceMappingSubType,
-  loadSurfaceMappingResumeState,
 } from '../../engine/surfaceMappingEngine';
 import { DataStorageTabId } from '../OverbreakAndProjectMemoryPanel';
 import {
@@ -130,7 +127,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   bottomThreeTogglesNode,
 }) => {
   const fieldResumeMeta = loadFieldMappingResumeState('TUNNEL');
-  const surfaceResumeMeta = loadSurfaceMappingResumeState();
   const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState<boolean>(false);
 
   return (
@@ -145,16 +141,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       <EswaAppBackgroundWatermark visible showLogoWatermark={true} />
 
       {/* Top-Left Mode Indicator & Switcher on Welcome Screen */}
-      <div className="absolute top-3 left-3 sm:top-5 sm:left-6 flex items-center gap-2 z-20">
+      <div className="absolute top-3 left-3 sm:top-5 sm:left-6 flex items-center gap-2 z-20 max-w-[calc(100vw-24px)] overflow-x-auto no-scrollbar">
         <div className="flex items-center p-0.5 rounded-xl bg-black/60 backdrop-blur-md border border-white/20 shadow-md">
-          {(['NATM', 'TBM', 'MINING'] as IndustryMode[]).map((m) => {
+          {(['NATM', 'TBM', 'MINING', 'SURFACE_MAPPING'] as IndustryMode[]).map((m) => {
             const isAct = industryMode === m;
             return (
               <button
                 key={m}
                 type="button"
                 onClick={() => handleSwitchIndustryMode(m)}
-                className={`px-3 py-1 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${
+                className={`px-3 py-1 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                   isAct ? 'font-black shadow-md' : 'text-white/70 hover:text-white hover:bg-white/10'
                 }`}
                 style={{
@@ -163,7 +159,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                       ? palette.primaryHex
                       : m === 'TBM'
                       ? '#06B6D4'
-                      : '#10B981'
+                      : m === 'MINING'
+                      ? '#10B981'
+                      : '#F59E0B'
                     : undefined,
                   color: isAct
                     ? m === 'NATM'
@@ -176,10 +174,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     ? 'NATM: New Austrian Tunnelling Method / Conventional D&B'
                     : m === 'TBM'
                     ? 'TBM: Shield Tunnel Boring Machine'
-                    : 'MINING: Underground Hardrock Mining Stope & Grade Control'
+                    : m === 'MINING'
+                    ? 'MINING: Underground Hardrock Mining Stope & Grade Control'
+                    : 'SURFACE MAPPING: Bench, Trench, Slope, Outcrop & Core Logging'
                 }
               >
-                {m}
+                {formatIndustryModeLabel(m)}
               </button>
             );
           })}
@@ -614,142 +614,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             </div>
           </div>
 
-          {/* 4. Surface Mapping (Bench, Trench, Slope, Outcrop) */}
-          <div
-            className="w-full bg-white/95 rounded-xl border-2 shadow-[0_8px_20px_-4px_rgba(0,0,0,0.18)] p-2.5 space-y-2 transition-colors"
-            style={{
-              borderColor: palette.primaryHex,
-            }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-2.5 text-left">
-                <span
-                  className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors"
-                  style={{
-                    backgroundColor: palette.primaryHex + '20',
-                    color: palette.accentIconColor,
-                  }}
-                >
-                  <Mountain className="w-3.5 h-3.5 shrink-0" />
-                </span>
-                <span className="text-black font-extrabold text-sm sm:text-base">Surface Mapping</span>
-              </span>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsFirstOpening(false);
-                    handleSwitchMappingDomain(selectedSurfaceSubType);
-                    setActiveFieldWorkflowMode('field_mapping');
-                    setResumeFieldAtLastStage(false);
-                    setIsFieldMappingModeOpen(true);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg font-bold text-xs flex items-center justify-center gap-1 bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-300 transition-all cursor-pointer active:scale-95"
-                  title="Open Surface Mapping (Start Fresh)"
-                >
-                  <span>Open</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsFirstOpening(false);
-                    handleSwitchMappingDomain(selectedSurfaceSubType);
-                    setActiveFieldWorkflowMode('field_mapping');
-                    setResumeFieldAtLastStage(true);
-                    setIsFieldMappingModeOpen(true);
-                  }}
-                  className="px-3 py-1.5 rounded-lg font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-[0_8px_24px_-4px_rgba(0,0,0,0.28)] transition-all cursor-pointer border-2 shrink-0 active:scale-95"
-                  style={{
-                    backgroundColor: palette.isLightBg ? '#0F172A' : '#FFFFFF',
-                    borderColor: palette.accentHex,
-                    color: palette.isLightBg ? '#FFFFFF' : '#000000',
-                  }}
-                  title={
-                    surfaceResumeMeta
-                      ? `Resume Surface Mapping where you stopped (${surfaceResumeMeta.stage || 'Active Session'})`
-                      : 'Resume Last Active Surface Mapping Session'
-                  }
-                >
-                  <Play
-                    className="w-3.5 h-3.5 shrink-0"
-                    style={{
-                      color: palette.isLightBg ? palette.accentHex : palette.primaryHex,
-                      fill: palette.isLightBg ? palette.accentHex : palette.primaryHex,
-                    }}
-                  />
-                  <span>Resume</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* 5. Geological & Geotechnical Core Logging */}
-          <div
-            className="w-full bg-white/95 rounded-xl border-2 shadow-[0_8px_20px_-4px_rgba(0,0,0,0.18)] p-2.5 transition-colors"
-            style={{
-              borderColor: palette.primaryHex,
-            }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-2.5 text-left">
-                <span
-                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors"
-                  style={{
-                    backgroundColor: palette.primaryHex + '25',
-                    color: palette.accentIconColor,
-                  }}
-                >
-                  <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                </span>
-                <span className="text-black font-extrabold text-sm sm:text-base tracking-tight">
-                  Geological &amp; Geotechnical Core Logging
-                </span>
-              </span>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsFirstOpening(false);
-                    setIsCoreLoggingOpen(true);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg font-bold text-xs flex items-center justify-center gap-1 bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-300 transition-all cursor-pointer active:scale-95"
-                  title="Open Core Logging Workspace"
-                >
-                  <span>Open</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsFirstOpening(false);
-                    setIsCoreLoggingOpen(true);
-                  }}
-                  className="px-3 py-1.5 rounded-lg font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-[0_8px_24px_-4px_rgba(0,0,0,0.28)] transition-all cursor-pointer border-2 shrink-0 active:scale-95"
-                  style={{
-                    backgroundColor: palette.isLightBg ? '#0F172A' : '#FFFFFF',
-                    borderColor: palette.accentHex,
-                    color: palette.isLightBg ? '#FFFFFF' : '#000000',
-                  }}
-                  title="Resume Active Core Logging Borehole"
-                >
-                  <Play
-                    className="w-3.5 h-3.5 shrink-0"
-                    style={{
-                      color: palette.isLightBg ? palette.accentHex : palette.primaryHex,
-                      fill: palette.isLightBg ? palette.accentHex : palette.primaryHex,
-                    }}
-                  />
-                  <span>Resume</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* 6. Data Storage, Import & Export + 7. Master User Guide & Formula Validation Manual */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full">
+          {/* 4. Data Storage, Import & Export */}
+          <div className="w-full">
             <button
               type="button"
               onClick={() => {

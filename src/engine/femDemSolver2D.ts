@@ -59,6 +59,11 @@ export interface ConformalTriElement {
   frictionDeg: number;
   unitWeightKnM3: number;
   ucsCmMpa: number;
+  hbMb?: number;
+  hbS?: number;
+  hbA?: number;
+  intactUcsMpa?: number;
+  isFaultZone?: boolean;
   lithologyName: string;
   lithologyColor: string;
 }
@@ -222,6 +227,11 @@ export function buildConformalTunnelMesh(params: {
     frictionDeg: number;
     unitWeightKnM3: number;
     ucsCmMpa: number;
+    hbMb?: number;
+    hbS?: number;
+    hbA?: number;
+    intactUcsMpa?: number;
+    isFaultZone?: boolean;
   };
   plotW?: number;
   svgH?: number;
@@ -721,12 +731,13 @@ export function solveFemPlaneStrain2D(params: {
 
   for (let e = 0; e < nElem; e++) {
     const el = mesh.elements[e];
+    const elGamma = el.unitWeightKnM3 > 5 ? el.unitWeightKnM3 : unitWeightKnM3;
     if (isVertShaft) {
-      elemInitSy[e] = Math.max(0.1, sigmaH_Mpa * (k0 >= 1 ? 0.9 : 0.96));
-      elemInitSx[e] = Math.max(0.1, sigmaH_Mpa);
+      elemInitSy[e] = Math.max(0.1, (elGamma * overburdenDepthM * k0 * (k0 >= 1 ? 0.9 : 0.96)) / 1000);
+      elemInitSx[e] = Math.max(0.1, (elGamma * overburdenDepthM * k0) / 1000);
     } else {
       const localDepthM = Math.max(1.5, overburdenDepthM - el.centroidM.y);
-      const sv = Math.max(0.05, (unitWeightKnM3 * localDepthM) / 1000);
+      const sv = Math.max(0.05, (elGamma * localDepthM) / 1000);
       elemInitSy[e] = sv;
       elemInitSx[e] = Math.max(0.03, sv * k0);
     }
@@ -795,7 +806,7 @@ export function solveFemPlaneStrain2D(params: {
   const elemFos = new Float64Array(nElem);
   const elemDispMm = new Float64Array(nElem);
 
-  const nPlasticPasses = 3;
+  const nPlasticPasses = 5;
   let lastU: Float64Array<ArrayBufferLike> = new Float64Array(nDof);
   let totalPcgIters = 0;
 
@@ -1015,11 +1026,33 @@ export function solveFemPlaneStrain2D(params: {
 
       const gammaMax = Math.sqrt(Math.pow(epsX - epsY, 2) + gamXY * gamXY);
 
-      // Mohr-Coulomb / Hoek-Brown Strength Capacity
-      const phiRad = (el.frictionDeg * Math.PI) / 180;
-      const kPhi = (1 + Math.sin(phiRad)) / (1 - Math.sin(phiRad));
-      const effS3 = Math.max(0, s3 - uwMpa * 0.35);
-      const strengthCap = Math.max(0.15, el.ucsCmMpa + kPhi * effS3);
+      // Non-linear Generalized Hoek-Brown (2002) or Mohr-Coulomb Failure Criterion
+      const effS3 = Math.max(0, s3 - uwMpa * 0.4);
+      let strengthCap: number;
+      let tensileLimitMpa: number;
+      if (
+        el.hbMb !== undefined &&
+        el.hbS !== undefined &&
+        el.hbA !== undefined &&
+        el.intactUcsMpa !== undefined &&
+        !el.isFaultZone
+      ) {
+        const mbEl = Math.max(0.05, el.hbMb);
+        const sEl = Math.max(1e-6, el.hbS);
+        const aEl = Math.max(0.45, Math.min(0.65, el.hbA));
+        const ucsEl = Math.max(1.0, el.intactUcsMpa);
+        strengthCap = Math.max(
+          0.12,
+          effS3 + ucsEl * Math.pow(Math.max(1e-6, (mbEl * effS3) / ucsEl + sEl), aEl)
+        );
+        tensileLimitMpa = Math.max(0.01, (sEl * ucsEl) / Math.max(0.1, mbEl));
+      } else {
+        const phiRad = (el.frictionDeg * Math.PI) / 180;
+        const kPhi = (1 + Math.sin(phiRad)) / (1 - Math.sin(phiRad));
+        const mcUcs = (2 * el.cohesionMpa * Math.cos(phiRad)) / Math.max(0.1, 1 - Math.sin(phiRad));
+        strengthCap = Math.max(0.10, mcUcs + kPhi * effS3);
+        tensileLimitMpa = Math.max(0.005, 0.25 * el.cohesionMpa);
+      }
       const localFos = Math.max(0.35, Math.min(4.8, strengthCap / Math.max(0.12, s1)));
 
       const dispAvgMm =
@@ -1034,13 +1067,15 @@ export function solveFemPlaneStrain2D(params: {
       elemFos[e] = Number(localFos.toFixed(2));
       elemDispMm[e] = Number(dispAvgMm.toFixed(2));
 
-      const isYielding = localFos < 1.05 || (s3 < -0.15 * el.cohesionMpa && el.radiusNorm < 2.2);
+      const isYielding =
+        localFos < 1.05 || (s3 < -tensileLimitMpa && el.radiusNorm < 2.2);
       elemYielded[e] = isYielding ? 1 : 0;
 
       if (pass < nPlasticPasses - 1 && isYielding) {
-        // Reduce secant stiffness in yielded zone to redistribute arch stress outward
-        const softTarget = Math.max(0.22, Math.min(0.85, 0.25 + 0.58 * localFos));
-        elemSecantScale[e] = Math.min(elemSecantScale[e], softTarget);
+        // Damped secant modulus softening in yielded zones to redistribute arch stress cleanly
+        const softTarget = Math.max(0.20, Math.min(0.88, 0.24 + 0.58 * localFos));
+        const nextScale = elemSecantScale[e] * 0.4 + softTarget * 0.6;
+        elemSecantScale[e] = Math.min(elemSecantScale[e], nextScale);
         // Add gravity dead-load loosening for yielded crown arch elements
         if (!isVertShaft && el.centroidM.y > 0) {
           elemPlasticBodyY[e] = (el.unitWeightKnM3 / 1000) * 0.45 * (1 - Math.min(1, localFos));

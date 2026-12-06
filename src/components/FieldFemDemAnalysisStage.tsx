@@ -146,7 +146,7 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
 
   const [contourMode, setContourMode] = useState<FemFieldContourMode>('displacement');
   const [viewportLayout, setViewportLayout] = useState<CanvasViewportLayout>('split');
-  const [showMeshWireframe, setShowMeshWireframe] = useState<boolean>(true);
+  const [showMeshWireframe, setShowMeshWireframe] = useState<boolean>(false);
   const [showMeshNodes, setShowMeshNodes] = useState<boolean>(false);
   const [showPlasticBoundary, setShowPlasticBoundary] = useState<boolean>(true);
   const [showDeformedBoundary, setShowDeformedBoundary] = useState<boolean>(true);
@@ -529,9 +529,9 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
       })
       .join(' ');
 
-    // Sampled Displacement Vectors on Rings 0 & 2 directly from solved nodal (ux, uy)
+    // Sampled Displacement Vectors on Ring 0 perimeter directly from solved nodal (ux, uy)
     const vectorNodes = (analysisResult.meshNodes || []).filter(
-      (nd) => (nd.ringIndex === 0 || nd.ringIndex === 2) && nd.sectorIndex % 3 === 0
+      (nd) => nd.ringIndex === 0 && nd.sectorIndex % 4 === 0
     );
 
     const plasticPolyPts = (
@@ -620,8 +620,7 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
             {showFemLayers &&
               (analysisResult.meshElements || []).map((el) => {
                 const isSelected = selectedElementId === el.id;
-                const isYielded = isAfter ? el.isYieldedAfter : el.isYieldedBefore;
-                const isBoundaryRing = el.radiusNorm <= 1.06;
+                const fillLitho = contourMode === 'lithology';
                 return (
                   <g
                     key={el.id}
@@ -630,48 +629,22 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                   >
                     <polygon
                       points={(el.pointsSvg || []).map((p) => `${p.x},${p.y}`).join(' ')}
-                      fill={contourMode === 'lithology' ? el.lithologyColor : 'transparent'}
-                      fillOpacity={contourMode === 'lithology' ? 0.92 : isSelected ? 0.35 : 0}
+                      fill={fillLitho ? el.lithologyColor : 'transparent'}
+                      fillOpacity={fillLitho ? 0.94 : isSelected ? 0.35 : 0}
                       stroke={
                         isSelected
                           ? '#ffffff'
                           : showMeshWireframe
-                          ? 'rgba(15, 23, 42, 0.42)'
-                          : isBoundaryRing
-                          ? 'rgba(15, 23, 42, 0.35)'
+                          ? 'rgba(15, 23, 42, 0.38)'
+                          : fillLitho
+                          ? el.lithologyColor
                           : 'none'
                       }
                       strokeWidth={
-                        isSelected ? '1.8' : showMeshWireframe ? '0.52' : isBoundaryRing ? '0.55' : '0'
+                        isSelected ? '1.8' : showMeshWireframe ? '0.45' : fillLitho ? '0.4' : '0'
                       }
                       strokeLinejoin="round"
                     />
-                    {/* Real Solved Plastic Yield Gauss/Element Markers */}
-                    {isYielded && showPlasticBoundary && (
-                      <g
-                        transform={`translate(${el.centroidSvg.x}, ${el.centroidSvg.y})`}
-                        pointerEvents="none"
-                      >
-                        <line
-                          x1="-1.9"
-                          y1="-1.9"
-                          x2="1.9"
-                          y2="1.9"
-                          stroke="#fde047"
-                          strokeWidth="0.9"
-                          strokeOpacity="0.9"
-                        />
-                        <line
-                          x1="-1.9"
-                          y1="1.9"
-                          x2="1.9"
-                          y2="-1.9"
-                          stroke="#fde047"
-                          strokeWidth="0.9"
-                          strokeOpacity="0.9"
-                        />
-                      </g>
-                    )}
                   </g>
                 );
               })}
@@ -772,26 +745,18 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
               (analysisResult.demJointPlanes || []).map((jp) => {
                 const isSliding = (isAfter ? jp.jointFosAfter : jp.jointFosBefore) < 1.15;
                 return (
-                  <g key={jp.id} pointerEvents="none">
-                    <line
-                      x1={jp.x1Svg}
-                      y1={jp.y1Svg}
-                      x2={jp.x2Svg}
-                      y2={jp.y2Svg}
-                      stroke="#090d16"
-                      strokeWidth={isSliding ? '3.0' : '2.0'}
-                      opacity="0.72"
-                    />
-                    <line
-                      x1={jp.x1Svg}
-                      y1={jp.y1Svg}
-                      x2={jp.x2Svg}
-                      y2={jp.y2Svg}
-                      stroke={jp.color}
-                      strokeWidth={isSliding ? '1.9' : '1.3'}
-                      strokeDasharray={isSliding ? '5 2.5' : undefined}
-                    />
-                  </g>
+                  <line
+                    key={jp.id}
+                    x1={jp.x1Svg}
+                    y1={jp.y1Svg}
+                    x2={jp.x2Svg}
+                    y2={jp.y2Svg}
+                    stroke={jp.color}
+                    strokeWidth={isSliding ? '1.7' : '1.25'}
+                    strokeDasharray={isSliding ? '4.5 2.5' : undefined}
+                    strokeLinecap="round"
+                    pointerEvents="none"
+                  />
                 );
               })}
 
@@ -1045,7 +1010,7 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
               fontWeight="bold"
               fill="#38bdf8"
             >
-              FoS(FEM)={femState.continuumFactorOfSafety.toFixed(2)} | DEM={(isAfter ? analysisResult.minBlockFosAfter : analysisResult.minBlockFosBefore).toFixed(2)} | {dMeta?.elementCount || 0}Δ
+              FoS(FEM)={femState.continuumFactorOfSafety.toFixed(2)} | DEM={analysisResult.demKeyBlocks.length > 0 ? (isAfter ? analysisResult.minBlockFosAfter : analysisResult.minBlockFosBefore).toFixed(2) : 'N/A'} | {dMeta?.elementCount || 0}Δ
             </text>
           </g>
 
@@ -1913,7 +1878,9 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                     DEM Key-Block FoS
                   </div>
                   <div className="text-rose-700 font-black text-xs">
-                    {analysisResult.minBlockFosBefore.toFixed(2)}
+                    {analysisResult.demKeyBlocks.length > 0
+                      ? analysisResult.minBlockFosBefore.toFixed(2)
+                      : 'N/A (No Joints)'}
                   </div>
                 </div>
               </div>
@@ -2021,7 +1988,9 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                         DEM Key-Block FoS
                       </div>
                       <div className="text-emerald-700 font-black text-xs">
-                        {analysisResult.minBlockFosAfter.toFixed(2)}
+                        {analysisResult.demKeyBlocks.length > 0
+                          ? analysisResult.minBlockFosAfter.toFixed(2)
+                          : 'N/A (No Joints)'}
                       </div>
                     </div>
                   </div>
@@ -2188,7 +2157,16 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                   </div>
                 </div>
               </div>
-            ) : null}
+            ) : (
+              <div className="space-y-1.5 py-2">
+                <div className="text-xs font-black uppercase text-slate-800">
+                  DEM Key-Block Inspector: No Discontinuities Fed
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Map joint traces, 3D dip surfaces, faults/shears on the Face Canvas or enable Discontinuity Sets in Stage 5/6 to evaluate discrete key-block wedges. Click any FEM triangle to inspect element stresses.
+                </p>
+              </div>
+            )}
           </div>
 
           {/* Ground Reaction Curve (GRC) Card (5 cols) */}
@@ -2674,7 +2652,12 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                       <div className="font-mono">
                         FoS (FEM):{' '}
                         <strong>{analysisResult.femBefore.continuumFactorOfSafety}</strong> | FoS
-                        (DEM): <strong>{analysisResult.minBlockFosBefore}</strong>
+                        (DEM):{' '}
+                        <strong>
+                          {analysisResult.demKeyBlocks.length > 0
+                            ? analysisResult.minBlockFosBefore
+                            : 'N/A'}
+                        </strong>
                       </div>
                     </>
                   )}
@@ -2697,7 +2680,12 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                       <div className="font-mono">
                         FoS (FEM):{' '}
                         <strong>{analysisResult.femAfter.continuumFactorOfSafety}</strong> | FoS
-                        (DEM): <strong>{analysisResult.minBlockFosAfter}</strong>
+                        (DEM):{' '}
+                        <strong>
+                          {analysisResult.demKeyBlocks.length > 0
+                            ? analysisResult.minBlockFosAfter
+                            : 'N/A'}
+                        </strong>
                       </div>
                     </>
                   )}
@@ -2756,8 +2744,10 @@ export const FieldFemDemReportEmbedSection: React.FC<{
           <td className="border border-slate-900 px-2 py-1 font-mono w-[26%]">
             u_max = {result.femBefore.maxDisplacementMm.toFixed(2)} mm | dp ={' '}
             {result.femBefore.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) ={' '}
-            {result.femBefore.continuumFactorOfSafety.toFixed(2)} | FoS(DEM) ={' '}
-            {result.minBlockFosBefore.toFixed(2)}
+            {result.femBefore.continuumFactorOfSafety.toFixed(2)}
+            {result.demKeyBlocks.length > 0
+              ? ` | FoS(DEM) = ${result.minBlockFosBefore.toFixed(2)}`
+              : ''}
           </td>
           <th className="border border-slate-900 px-2 py-1 text-left w-[24%]">
             After Support (pi = {result.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)
@@ -2767,8 +2757,10 @@ export const FieldFemDemReportEmbedSection: React.FC<{
               <>
                 u_max = {result.femAfter.maxDisplacementMm.toFixed(2)} mm | dp ={' '}
                 {result.femAfter.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) ={' '}
-                {result.femAfter.continuumFactorOfSafety.toFixed(2)} | FoS(DEM) ={' '}
-                {result.minBlockFosAfter.toFixed(2)}
+                {result.femAfter.continuumFactorOfSafety.toFixed(2)}
+                {result.demKeyBlocks.length > 0
+                  ? ` | FoS(DEM) = ${result.minBlockFosAfter.toFixed(2)}`
+                  : ''}
               </>
             ) : (
               'Not Applicable — No Support System Installed'

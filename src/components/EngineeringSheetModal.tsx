@@ -157,7 +157,7 @@ interface EngineeringSheetModalProps {
   onLoadProjectRecord?: (record: SavedProjectRecord) => void;
   onDeleteProjectRecord?: (id: string) => void;
   onCreateNextChainageSection?: () => void;
-  industryMode?: 'NATM' | 'TBM' | 'MINING';
+  industryMode?: import('../types/tunnel').IndustryMode;
 }
 
 export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React.memo(({
@@ -522,10 +522,10 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
     return desc.length + struct.length + notes.length;
   }, [lithologyRegions, rockMass]);
 
-  const activeIndustryMode: 'NATM' | 'TBM' | 'MINING' =
+  const activeIndustryMode: import('../types/tunnel').IndustryMode =
     propIndustryMode ||
     (typeof window !== 'undefined'
-      ? (localStorage.getItem('eswa_active_industry_mode') as 'NATM' | 'TBM' | 'MINING') || 'NATM'
+      ? (localStorage.getItem('eswa_active_industry_mode') as import('../types/tunnel').IndustryMode) || 'NATM'
       : 'NATM');
 
   type NatmAnalyticsViewMode =

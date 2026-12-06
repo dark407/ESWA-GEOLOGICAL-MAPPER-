@@ -3258,9 +3258,11 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
         'field-report-support-2d-svg'
       ) as unknown as SVGSVGElement | null;
       const vbH = svgEl?.viewBox?.baseVal?.height || 610;
+      const supVbW = supSvgEl?.viewBox?.baseVal?.width || 560;
+      const supVbH = supSvgEl?.viewBox?.baseVal?.height || 422;
       const [pngDataUrl, supportPngUrl] = await Promise.all([
         renderSvgElementToHighResPngDataUrl(svgEl, 3200, Math.round((3200 * vbH) / 920)),
-        renderSvgElementToHighResPngDataUrl(supSvgEl, 2800, 1480),
+        renderSvgElementToHighResPngDataUrl(supSvgEl, 2800, Math.round((2800 * supVbH) / supVbW)),
       ]);
       exportFieldMappingTwoPageWordSheet(
         activeProject,
@@ -3316,9 +3318,11 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
         'field-report-support-2d-svg'
       ) as unknown as SVGSVGElement | null;
       const vbH = svgEl?.viewBox?.baseVal?.height || 610;
+      const supVbW = supSvgEl?.viewBox?.baseVal?.width || 560;
+      const supVbH = supSvgEl?.viewBox?.baseVal?.height || 422;
       const [pngDataUrl, supportPngUrl] = await Promise.all([
         renderSvgElementToHighResPngDataUrl(svgEl, 3200, Math.round((3200 * vbH) / 920)),
-        renderSvgElementToHighResPngDataUrl(supSvgEl, 2800, 1480),
+        renderSvgElementToHighResPngDataUrl(supSvgEl, 2800, Math.round((2800 * supVbH) / supVbW)),
       ]);
       await exportFieldMappingTwoPagePdfSheet(
         {

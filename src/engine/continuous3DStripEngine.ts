@@ -4967,21 +4967,33 @@ export function computeContinuous3DJointInspectionSchedule(
       }
     }
 
-    const jrc = tr.jrc ?? (tr.roughness?.toLowerCase().includes('smooth') ? 6 : 12);
-    const jcsMpa = tr.jcsMpa ?? 65;
+    const isFaultTrace =
+      String(tr.structureType || '').toLowerCase().includes('fault') ||
+      String(tr.structureType || '').toLowerCase().includes('shear');
+    const jrc = tr.jrc ?? (isFaultTrace ? 4 : tr.roughness?.toLowerCase().includes('smooth') ? 6 : 12);
+    const jcsMpa = tr.jcsMpa ?? (isFaultTrace ? 28 : 65);
     const apertureNum = parseFloat(String(tr.apertureMm || '1.0')) || 1.0;
-    const basicFriction = tr.infilling?.toLowerCase().includes('clay') ? 22 : 31;
+    const basicFriction = isFaultTrace
+      ? 19
+      : tr.infilling?.toLowerCase().includes('clay')
+      ? 22
+      : 31;
     const normalStressMpa = 1.5;
     const bartonPhi = Math.min(
       52,
       basicFriction + jrc * Math.log10(Math.max(1.1, jcsMpa / normalStressMpa))
     );
 
-    // Find corresponding pull for support parameters
+    // Find corresponding pull for rock unit weight & support parameters
     const midRd = (minX + maxX) / 2;
     const activePull =
       dataset.pulls.find((p) => p.status === 'MAPPED' && midRd >= p.fromRd && midRd <= p.toRd) ||
       dataset.pulls.find((p) => p.status === 'MAPPED');
+
+    const pullLitho = matchLithologyReference(
+      activePull?.rockType || dataset.lithologyZones?.[0]?.rockType || 'Unmapped Rock'
+    );
+    const unitWeightKnM3 = pullLitho.unitWeightKnM3 || 26.0;
 
     const boltLen = activePull?.boltLengthM || 4.0;
     const boltSpacing = activePull?.boltSpacingM || 1.5;
@@ -5001,10 +5013,19 @@ export function computeContinuous3DJointInspectionSchedule(
     const plungeDeg = Math.round(tr.dipDeg * 0.82);
     const tanPhi = Math.tan((bartonPhi * Math.PI) / 180);
     const tanPlunge = Math.max(0.2, Math.tan((plungeDeg * Math.PI) / 180));
-    const cohesionKpa = tr.infilling?.toLowerCase().includes('clay') ? 12 : 35;
-    const unitWeightKnM3 = 26.5;
+    const cohesionKpa = isFaultTrace ? 6 : tr.infilling?.toLowerCase().includes('clay') ? 12 : 35;
+    const waterStr = String(tr.waterCondition || '').toLowerCase();
+    const waterUpliftKpa =
+      waterStr.includes('flow') || waterStr.includes('jet')
+        ? 85
+        : waterStr.includes('drip')
+        ? 35
+        : waterStr.includes('wet') || waterStr.includes('damp')
+        ? 12
+        : 0;
     const wedgeWeightKn = wedgeBlockVolumeM3 * unitWeightKnM3;
     const contactAreaM2 = Math.max(1.2, effectiveTraceSpan * wedgeApexHeightM * 0.9);
+    const waterUpliftKn = waterUpliftKpa * contactAreaM2 * 0.35;
 
     const fosUnreinforced = Number(
       Math.max(
@@ -5012,8 +5033,9 @@ export function computeContinuous3DJointInspectionSchedule(
         Math.min(
           2.8,
           isCrownZone && !isShaft && tr.dipDeg > 55
-            ? (cohesionKpa * contactAreaM2) / Math.max(25, wedgeWeightKn)
-            : tanPhi / tanPlunge + (cohesionKpa * contactAreaM2) / Math.max(40, wedgeWeightKn)
+            ? (cohesionKpa * contactAreaM2) / Math.max(25, wedgeWeightKn + waterUpliftKn * 0.4)
+            : (Math.max(0, wedgeWeightKn * Math.cos(dipRad) - waterUpliftKn) * tanPhi + cohesionKpa * contactAreaM2) /
+                Math.max(30, wedgeWeightKn * Math.sin(dipRad) * (tanPlunge / Math.max(0.25, Math.tan(dipRad))))
         )
       ).toFixed(2)
     );
@@ -5169,11 +5191,18 @@ export function computeContinuousStripFemDemProfile(
     const rmrVal = Math.max(15, p.rmrValue ?? 55);
     const gsiVal = Math.max(15, p.gsiValue ?? rmrVal - 5);
 
+    const overlappingZone = (dataset.lithologyZones || []).find((lz) => {
+      const xs = (lz.polygon || []).map((pt) => pt.x);
+      if (xs.length === 0) return false;
+      return Math.max(...xs) >= p.fromRd && Math.min(...xs) <= p.toRd;
+    });
     const pullLithoName =
       p.rockType ||
+      overlappingZone?.rockType ||
+      overlappingZone?.label ||
       dataset.lithologyZones?.[0]?.rockType ||
       dataset.lithologyZones?.[0]?.label ||
-      'Granite';
+      'Unmapped Rock Mass';
     const lithoRef = matchLithologyReference(pullLithoName);
 
     const wRaw = (p.weatheringCondition || '').toUpperCase();
@@ -5223,9 +5252,9 @@ export function computeContinuousStripFemDemProfile(
     );
     const p0Mpa = Number((unitWeightMNm3 * effectiveDepthM * (isShaft ? k0 : (1 + k0) / 2)).toFixed(2));
 
-    // Hoek-Brown generalized parameters from logged lithology mi
+    // Hoek-Brown generalized parameters from logged lithology mi & excavation disturbance
     const mi = lithoRef.mi;
-    const dFactor = 0.2;
+    const dFactor = isShaft ? 0.18 : 0.25;
     const mb = mi * Math.exp((gsiVal - 100) / (28 - 14 * dFactor));
     const s = Math.exp((gsiVal - 100) / (9 - 3 * dFactor));
     const a = 0.5 + (1 / 6) * (Math.exp(-gsiVal / 15) - Math.exp(-20 / 3));
@@ -5273,8 +5302,17 @@ export function computeContinuousStripFemDemProfile(
     const pRibMpa = ribS > 0 ? 0.35 / ribS : 0;
     const installedSupportPressureMpa = Number((pBoltMpa + pShotcreteMpa + pRibMpa).toFixed(3));
 
-    // Barton required support pressure
-    const jr = 2.0;
+    // Discrete wedge traces intersecting this pull interval
+    const pullTraces = jointSchedule.filter(
+      (j) => j.toRd >= p.fromRd - 0.5 && j.fromRd <= p.toRd + 0.5
+    );
+
+    // Barton required support pressure modulated by actual pull trace roughness (Jr)
+    const meanTraceJrc =
+      pullTraces.length > 0
+        ? pullTraces.reduce((acc, j) => acc + j.jrc, 0) / pullTraces.length
+        : lithoRef.defaultJrc;
+    const jr = meanTraceJrc >= 14 ? 3.0 : meanTraceJrc >= 9 ? 2.0 : meanTraceJrc >= 6 ? 1.5 : 1.0;
     const requiredSupportPressureMpa = Number(
       Math.max(0.04, (2.0 / jr) * Math.pow(qVal, -1 / 3) * 0.1).toFixed(3)
     );
@@ -5298,10 +5336,6 @@ export function computeContinuousStripFemDemProfile(
       ).toFixed(2)
     );
 
-    // Discrete wedge FoS in this pull interval
-    const pullTraces = jointSchedule.filter(
-      (j) => j.toRd >= p.fromRd - 0.5 && j.fromRd <= p.toRd + 0.5
-    );
     const unreinforcedDiscreteWedgeFos =
       pullTraces.length > 0
         ? Number(Math.min(...pullTraces.map((j) => j.fosUnreinforced)).toFixed(2))

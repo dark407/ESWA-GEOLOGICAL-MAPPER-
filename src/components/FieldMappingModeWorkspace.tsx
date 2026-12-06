@@ -42,11 +42,13 @@ import {
   Undo2,
   X,
   Zap,
+  Ruler,
 } from 'lucide-react';
 import { IndustryMode, JointSet, SurfaceType, LithologyRegion, Point2D, LithologyPatternType } from '../types/tunnel';
 import { AdvancedGeologicalAnalysisModal } from './AdvancedGeologicalAnalysisModal';
 import { MiningStopeFaceInspectorModal } from './MiningStopeFaceInspectorModal';
 import { TbmShieldInspectorModal } from './TbmShieldInspectorModal';
+import { OutcropGraphMappingModal } from './surface/OutcropGraphMappingModal';
 import { ReportHeaderLogoBox } from './UniversalLogoAndSignatureAdjuster';
 import { NatmJoint3DInspectorModal, NatmReflectProjectedCutsPayload } from './NatmJoint3DInspectorModal';
 import { TunnelMonitoringModal } from './TunnelMonitoringModal';
@@ -375,7 +377,12 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     if (propIndustryMode) return propIndustryMode;
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('eswa_active_industry_mode_v1');
-      if (saved === 'NATM' || saved === 'TBM' || saved === 'MINING') {
+      if (
+        saved === 'NATM' ||
+        saved === 'TBM' ||
+        saved === 'MINING' ||
+        saved === 'SURFACE_MAPPING'
+      ) {
         return saved as IndustryMode;
       }
     }
@@ -385,6 +392,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
   const [isMiningInspectorOpen, setIsMiningInspectorOpen] = useState<boolean>(false);
   const [isTbmInspectorOpen, setIsTbmInspectorOpen] = useState<boolean>(false);
   const [isFieldMonitoringModalOpen, setIsFieldMonitoringModalOpen] = useState<boolean>(false);
+  const [isOutcropGraphModalOpen, setIsOutcropGraphModalOpen] = useState<boolean>(false);
 
   const handleModeSwitch = (m: IndustryMode) => {
     setCurrentIndustryMode(m);
@@ -7142,6 +7150,18 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
             >
               <CircleDot className="w-3 h-3 text-cyan-400" />
               <span>TBM Shield</span>
+            </button>
+          )}
+
+          {mappingDomain === 'ROCK_SURFACE' && (
+            <button
+              type="button"
+              onClick={() => setIsOutcropGraphModalOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[10.5px] font-mono font-bold bg-purple-500/20 text-purple-200 border border-purple-500/50 hover:bg-purple-500/30 transition-all cursor-pointer shadow-sm shrink-0 whitespace-nowrap"
+              title="Open Outcrop Graph Sheet (1 cm scale, boundary polygon & Cam Loch legend)"
+            >
+              <Ruler className="w-3 h-3 text-purple-300" />
+              <span>Graph Sheet (1cm Scale)</span>
             </button>
           )}
         </div>
@@ -18762,6 +18782,11 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         isOpen={isGlobalSettingsOpen}
         onClose={() => setIsGlobalSettingsOpen(false)}
         onActiveProfileChanged={(p) => setActiveGeologist(p)}
+      />
+
+      <OutcropGraphMappingModal
+        isOpen={isOutcropGraphModalOpen}
+        onClose={() => setIsOutcropGraphModalOpen(false)}
       />
 
       <MiningStopeFaceInspectorModal

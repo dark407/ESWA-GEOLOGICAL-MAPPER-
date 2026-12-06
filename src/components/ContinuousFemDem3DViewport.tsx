@@ -74,6 +74,7 @@ export const ContinuousFemDem3DViewport: React.FC<ContinuousFemDem3DViewportProp
   const [showDemWedges3D, setShowDemWedges3D] = useState<boolean>(true);
   const [showSupportSystem3D, setShowSupportSystem3D] = useState<boolean>(true);
   const [showDispVectors3D, setShowDispVectors3D] = useState<boolean>(true);
+  const [showWireframe3D, setShowWireframe3D] = useState<boolean>(false);
   const [deformScale, setDeformScale] = useState<number>(15);
 
   const excavationMode: 'TUNNEL' | 'SHAFT' = dataset.excavationMode || 'TUNNEL';
@@ -380,18 +381,46 @@ export const ContinuousFemDem3DViewport: React.FC<ContinuousFemDem3DViewportProp
             const u = i / uSegs;
             const yP = u * totalPerimeterM;
 
-            // Spatial variation around perimeter (crown/arch experiences higher stress concentration)
+            // Spatial variation around perimeter + local fed lithology zones & trace intersections
             const archConcentration = isShaft
               ? 0.92 + 0.16 * Math.sin(u * Math.PI * 2)
               : yP >= leftWallHeight && yP <= leftWallHeight + crownWidth
               ? 1.08
               : 0.82;
 
-            const localDeformM = inwardDeformM * archConcentration;
+            let geoMod = 1.0;
+            const zoneHit = (dataset.lithologyZones || []).find((lz) => {
+              const pts = lz.polygon || [];
+              if (pts.length === 0) return false;
+              let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+              for (const p of pts) {
+                if (p.x < minX) minX = p.x;
+                if (p.x > maxX) maxX = p.x;
+                if (p.y < minY) minY = p.y;
+                if (p.y > maxY) maxY = p.y;
+              }
+              return ch >= minX - 0.3 && ch <= maxX + 0.3 && yP >= minY - 0.4 && yP <= maxY + 0.4;
+            });
+            if (zoneHit) {
+              const rName = (zoneHit.rockType || zoneHit.label || '').toLowerCase();
+              if (zoneHit.isFracturedZone || rName.includes('fault') || rName.includes('shear') || rName.includes('gouge') || rName.includes('clay')) {
+                geoMod *= 1.24;
+              } else if (rName.includes('shale') || rName.includes('slate') || rName.includes('phyllite') || rName.includes('schist')) {
+                geoMod *= 1.12;
+              } else if (rName.includes('quartzite') || rName.includes('granite') || rName.includes('gabbro') || rName.includes('basalt')) {
+                geoMod *= 0.92;
+              }
+            }
+            const nearTrace = (dataset.traces || []).some((tr) =>
+              (tr.points || []).some((tp) => Math.hypot(tp.x - ch, tp.y - yP) <= 0.75)
+            );
+            if (nearTrace) geoMod *= 1.08;
+
+            const localDeformM = inwardDeformM * archConcentration * geoMod;
             const pt = computeDeformedPoint3D(ch, yP, localDeformM, 0);
             positions.push(pt.x, pt.y, pt.z);
 
-            const localNorm = Math.max(0, Math.min(1, baseNorm * archConcentration));
+            const localNorm = Math.max(0, Math.min(1, baseNorm * archConcentration * geoMod));
             const vCol = mapNormalizedToEngineeringColor(localNorm);
             colors.push(vCol.r, vCol.g, vCol.b);
           }
@@ -435,23 +464,25 @@ export const ContinuousFemDem3DViewport: React.FC<ContinuousFemDem3DViewportProp
           metalness: 0.08,
           side: THREE.DoubleSide,
           transparent: true,
-          opacity: isSelectedPull ? 0.92 : 0.78,
+          opacity: isSelectedPull ? 0.92 : 0.82,
         });
         const pullMesh = new THREE.Mesh(geo, meshMat);
         pullMesh.userData = { isFemEntity: true, pullId: pullRes.pullId };
         scene.add(pullMesh);
         pickTargetsOut.push(pullMesh);
 
-        // Finite Element Mesh Grid Lines over the round
-        const wireMat = new THREE.MeshBasicMaterial({
-          color: isSelectedPull ? 0xffffff : 0x0f172a,
-          wireframe: true,
-          transparent: true,
-          opacity: isSelectedPull ? 0.32 : 0.16,
-        });
-        const wireMesh = new THREE.Mesh(geo, wireMat);
-        wireMesh.userData = { isFemEntity: true };
-        scene.add(wireMesh);
+        // Optional Finite Element Mesh Grid Lines over the round (off by default to prevent visual clutter)
+        if (showWireframe3D) {
+          const wireMat = new THREE.MeshBasicMaterial({
+            color: isSelectedPull ? 0xffffff : 0x0f172a,
+            wireframe: true,
+            transparent: true,
+            opacity: isSelectedPull ? 0.28 : 0.14,
+          });
+          const wireMesh = new THREE.Mesh(geo, wireMat);
+          wireMesh.userData = { isFemEntity: true };
+          scene.add(wireMesh);
+        }
 
         // 2. 3D Volumetric Elasto-Plastic Yield Zone Halo ($R_p$) around the excavation
         if (showPlasticHalo3D && rpM > 0.08) {
@@ -607,8 +638,7 @@ export const ContinuousFemDem3DViewport: React.FC<ContinuousFemDem3DViewportProp
 
         const pts3D = pts.map((p) => computeDeformedPoint3D(p.x, p.y, 0, -0.02));
         const curve = new THREE.CatmullRomCurve3(pts3D, false, 'chordal');
-        // Crisp, clutter-free 3D joint trace radius
-        const tubeGeo = new THREE.TubeGeometry(curve, Math.max(10, pts.length * 3), 0.028, 6, false);
+        const tubeGeo = new THREE.TubeGeometry(curve, Math.max(10, pts.length * 3), 0.022, 6, false);
         const tubeMat = new THREE.MeshBasicMaterial({
           color: stageMode === 'BEFORE_SUPPORT' ? 0xfbbf24 : 0x38bdf8,
         });
@@ -616,7 +646,8 @@ export const ContinuousFemDem3DViewport: React.FC<ContinuousFemDem3DViewportProp
         tubeMesh.userData = { isFemEntity: true };
         scene.add(tubeMesh);
 
-        if (showDemWedges3D) {
+        const isDiscontinuityTrace = !String(trace.structureType || '').toLowerCase().includes('contact');
+        if (showDemWedges3D && isDiscontinuityTrace) {
           const insp = jointSchedule.find((j) => j.traceId === trace.id);
           const apexH = insp ? insp.wedgeApexHeightM : 1.35;
           const centroid = new THREE.Vector3();
@@ -727,7 +758,9 @@ export const ContinuousFemDem3DViewport: React.FC<ContinuousFemDem3DViewportProp
       showPlasticHalo3D,
       showSupportSystem3D,
       showDispVectors3D,
+      showWireframe3D,
       dataset.traces,
+      dataset.lithologyZones,
       dataset.shaftCenterMedianStatus,
       showDemWedges3D,
       jointSchedule,
@@ -1097,6 +1130,15 @@ export const ContinuousFemDem3DViewport: React.FC<ContinuousFemDem3DViewportProp
               className="rounded accent-cyan-500"
             />
             <span>3D Convergence Vectors</span>
+          </label>
+          <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showWireframe3D}
+              onChange={(e) => setShowWireframe3D(e.target.checked)}
+              className="rounded accent-slate-400"
+            />
+            <span>3D Mesh Grid</span>
           </label>
         </div>
 

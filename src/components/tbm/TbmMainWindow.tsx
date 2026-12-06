@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { EswaAppBackgroundWatermark, EswaTunnelLogo, playEswaWelcomeChime } from '../EswaBrandIdentity';
 import { useTheme } from '../../context/ThemeContext';
-import { IndustryMode } from '../../types/tunnel';
+import { formatIndustryModeLabel, IndustryMode } from '../../types/tunnel';
 import type { GeologistUserProfile } from '../../engine/userCloudAndPackageEngine';
 import {
   loadTbmProjects,
@@ -102,25 +102,27 @@ export const TbmMainWindow: React.FC<TbmMainWindowProps> = React.memo(({
       {/* Background Graphic Watermark */}
       <EswaAppBackgroundWatermark visible showLogoWatermark={true} />
 
-      {/* Top-Left Mode Indicator & Switcher (NATM | TBM | MINING) */}
-      <div className="absolute top-3 left-3 sm:top-5 sm:left-6 flex items-center gap-2 z-20">
+      {/* Top-Left Mode Indicator & Switcher (NATM | TBM | MINING | SURFACE MAPPING) */}
+      <div className="absolute top-3 left-3 sm:top-5 sm:left-6 flex items-center gap-2 z-20 max-w-[calc(100vw-24px)] overflow-x-auto no-scrollbar">
         <div
           className="flex items-center p-0.5 rounded-xl bg-slate-900/90 backdrop-blur-md shadow-lg border"
           style={{ borderColor: palette.primaryHex + '50' }}
         >
-          {(['NATM', 'TBM', 'MINING'] as IndustryMode[]).map((m) => {
+          {(['NATM', 'TBM', 'MINING', 'SURFACE_MAPPING'] as IndustryMode[]).map((m) => {
             const isAct = industryMode === m;
             return (
               <button
                 key={m}
                 type="button"
                 onClick={() => onChangeIndustryMode(m)}
-                className={`px-3 py-1 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${
+                className={`px-3 py-1 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                   isAct
                     ? m === 'TBM'
                       ? 'font-black shadow-md'
                       : m === 'MINING'
                       ? 'bg-amber-500 text-slate-950 font-black shadow-md'
+                      : m === 'SURFACE_MAPPING'
+                      ? 'bg-orange-500 text-slate-950 font-black shadow-md'
                       : 'bg-emerald-500 text-slate-950 font-black shadow-md'
                     : 'text-slate-400 hover:text-white hover:bg-slate-800'
                 }`}
@@ -138,10 +140,12 @@ export const TbmMainWindow: React.FC<TbmMainWindowProps> = React.memo(({
                     ? 'NATM: New Austrian Tunnelling Method / Conventional D&B'
                     : m === 'TBM'
                     ? 'TBM: Shield Tunnel Boring Machine Suite'
-                    : 'MINING: Underground Hardrock Mining Stope & Grade Control'
+                    : m === 'MINING'
+                    ? 'MINING: Underground Hardrock Mining Stope & Grade Control'
+                    : 'SURFACE MAPPING: Bench, Trench, Slope, Outcrop & Core Logging'
                 }
               >
-                {m}
+                {formatIndustryModeLabel(m)}
               </button>
             );
           })}

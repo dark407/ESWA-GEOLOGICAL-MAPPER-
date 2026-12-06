@@ -332,7 +332,8 @@ export function transferRecordToApplicationMode(
   arg3?: any
 ): UniversalRouteResult {
   const targetMode: IndustryMode =
-    arg3 !== undefined && (arg2 === 'NATM' || arg2 === 'TBM' || arg2 === 'MINING')
+    arg3 !== undefined &&
+    (arg2 === 'NATM' || arg2 === 'TBM' || arg2 === 'MINING' || arg2 === 'SURFACE_MAPPING')
       ? arg2
       : arg1;
   const rawPayload = arg3 !== undefined ? arg3 : arg2;
@@ -387,6 +388,68 @@ export function transferRecordToApplicationMode(
     return {
       success: true,
       targetApplication: 'TBM',
+      itemsRoutedCount: 1,
+      message: msg,
+      summaryMessage: msg,
+    };
+  }
+
+  if (targetMode === 'SURFACE_MAPPING') {
+    const store = loadFieldMappingStore('BENCH');
+    const activeProj = store.projects[0];
+    const activeLoc = activeProj?.locations[0];
+    const baseRound = createNewExcavationRound(
+      activeProj || {
+        id: 'proj-surf-1',
+        projectName: '[BENCH] Transferred Surface Project',
+        clientName: '',
+        contractorName: '',
+        consultantName: '',
+        createdAt: new Date().toISOString(),
+        locations: [],
+      },
+      activeLoc || ({
+        id: 'loc-surf-1',
+        name: 'Main Bench Face',
+        shape: 'rectangular',
+        widthM: sourceData.widthM || 10.0,
+        heightM: sourceData.heightM || 8.0,
+        wallHeightM: 8.0,
+        archHeightM: 0,
+      } as any),
+      null,
+      'BENCH'
+    );
+
+    const newRound: FieldExcavationRound = {
+      ...baseRound,
+      id: `rnd-surf-tr-${Date.now()}`,
+      chainageFrom: String(sourceData.chainageFromM),
+      chainageTo: String(sourceData.chainageToM),
+      pullLengthMeters: pull,
+      geologistName: sourceData.geologist || '',
+      geologicalDescription: sourceData.notes || '',
+      qSystem: {
+        rqd: sourceData.rqdPercent ?? 0,
+        jn: 0,
+        jr: 0,
+        ja: 0,
+        jw: 0,
+        srf: 0,
+      },
+    };
+
+    const nextStore = {
+      ...store,
+      rounds: [newRound, ...store.rounds],
+      activeRoundId: newRound.id,
+    };
+    saveFieldMappingStore(nextStore, 'BENCH');
+
+    const msg = `Sent Station ${newRound.chainageFrom}–${newRound.chainageTo}m to Surface Mapping Vault.`;
+    return {
+      success: true,
+      targetApplication: 'SURFACE_MAPPING',
       itemsRoutedCount: 1,
       message: msg,
       summaryMessage: msg,
@@ -511,6 +574,41 @@ export function getIsolatedVaultTelemetry(mode: IndustryMode): {
       projectCount: projects.length,
       secondaryCount: holes.length,
       capacityLabel: 'IndexedDB Multi-Kilometer Vault Active (Zero-Crash)',
+    };
+  }
+
+  if (mode === 'SURFACE_MAPPING') {
+    const surfaceDomains = ['BENCH', 'TRENCH', 'SLOPE', 'ROCK_SURFACE'] as const;
+    let totalLinearMeters = 0;
+    let recordCount = 0;
+    let projectCount = 0;
+    for (const dom of surfaceDomains) {
+      const st = loadFieldMappingStore(dom);
+      projectCount += st.projects?.length || 0;
+      recordCount += st.rounds?.length || 0;
+      totalLinearMeters += (st.rounds || []).reduce(
+        (acc, r) => acc + (Number(r.pullLengthMeters) || 0),
+        0
+      );
+    }
+    let coreLogCount = 0;
+    try {
+      const rawCore = localStorage.getItem('eswa_core_logs_SURFACE_MAPPING');
+      if (rawCore) {
+        const parsed = JSON.parse(rawCore);
+        if (Array.isArray(parsed)) coreLogCount = parsed.length;
+      }
+    } catch {
+      // Ignore
+    }
+    return {
+      mode: 'SURFACE_MAPPING',
+      totalLinearMeters,
+      totalLinearKilometers: totalLinearMeters / 1000,
+      recordCount: recordCount + coreLogCount,
+      projectCount,
+      secondaryCount: coreLogCount,
+      capacityLabel: 'IndexedDB Multi-Domain Surface & Core Vault Active',
     };
   }
 

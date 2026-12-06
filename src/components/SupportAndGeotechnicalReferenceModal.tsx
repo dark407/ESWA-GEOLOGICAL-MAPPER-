@@ -16,7 +16,7 @@ import {
   ExternalLink,
   ChevronRight,
 } from 'lucide-react';
-import { IndustryMode, SavedProjectRecord } from '../types/tunnel';
+import { formatIndustryModeLabel, IndustryMode, SavedProjectRecord } from '../types/tunnel';
 
 interface SupportAndGeotechnicalReferenceModalProps {
   isOpen: boolean;
@@ -53,7 +53,7 @@ export const SupportAndGeotechnicalReferenceModal: React.FC<SupportAndGeotechnic
               <h3 className="font-extrabold text-sm sm:text-base text-emerald-300 tracking-tight flex items-center gap-2">
                 <span>Geotechnical Ground Support &amp; Reference Manual</span>
                 <span className="text-[10.5px] font-mono font-bold bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded border border-emerald-500/30">
-                  {currentMode} Edition
+                  {formatIndustryModeLabel(currentMode)} Edition
                 </span>
               </h3>
               <p className="text-[10.5px] text-slate-400 font-mono">
@@ -63,24 +63,26 @@ export const SupportAndGeotechnicalReferenceModal: React.FC<SupportAndGeotechnic
           </div>
 
           <div className="flex items-center gap-2">
-            {/* 3-Mode Quick Switcher */}
+            {/* 4-Mode Quick Switcher */}
             <div className="flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-800">
-              {(['NATM', 'TBM', 'MINING'] as IndustryMode[]).map((m) => (
+              {(['NATM', 'TBM', 'MINING', 'SURFACE_MAPPING'] as IndustryMode[]).map((m) => (
                 <button
                   key={m}
                   type="button"
                   onClick={() => setCurrentMode(m)}
-                  className={`px-2.5 py-1 rounded text-xs font-mono font-black cursor-pointer transition-all ${
+                  className={`px-2.5 py-1 rounded text-xs font-mono font-black cursor-pointer transition-all whitespace-nowrap shrink-0 ${
                     currentMode === m
                       ? m === 'NATM'
-                        ? 'bg-amber-500 text-slate-950 shadow'
+                        ? 'bg-orange-500 text-slate-950 shadow'
                         : m === 'TBM'
                         ? 'bg-cyan-500 text-slate-950 shadow'
-                        : 'bg-emerald-500 text-slate-950 shadow'
+                        : m === 'MINING'
+                        ? 'bg-emerald-500 text-slate-950 shadow'
+                        : 'bg-amber-500 text-slate-950 shadow'
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  {m}
+                  {formatIndustryModeLabel(m)}
                 </button>
               ))}
             </div>

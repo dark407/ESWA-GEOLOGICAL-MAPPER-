@@ -13,6 +13,7 @@ import {
   QIndexParameters,
   QSystemParamKey,
   IndustryMode,
+  formatIndustryModeLabel,
   MiningStopeSettings,
   FaceChannelSampleRecord,
   createDefaultMiningStopeSettings,
@@ -147,6 +148,7 @@ import { GlobalSettingsModal } from './components/GlobalSettingsModal';
 import { ProjectConfigurationAndGeotechModal } from './components/ProjectConfigurationAndGeotechModal';
 import { TbmMainWindow } from './components/tbm/TbmMainWindow';
 import { MiningMainWindow } from './components/mining/MiningMainWindow';
+import { SurfaceMappingMainWindow } from './components/surface/SurfaceMappingMainWindow';
 import { WelcomeScreen } from './components/screens/WelcomeScreen';
 import { GeometryManualScreen } from './components/screens/GeometryManualScreen';
 import { GeometryCadScreen } from './components/screens/GeometryCadScreen';
@@ -540,7 +542,12 @@ export default function App({
         localStorage.getItem('eswa_active_industry_mode') ||
         localStorage.getItem('eswa_default_industry_mode') ||
         localStorage.getItem('eswa_active_industry_mode_v1');
-      if (saved === 'NATM' || saved === 'TBM' || saved === 'MINING') {
+      if (
+        saved === 'NATM' ||
+        saved === 'TBM' ||
+        saved === 'MINING' ||
+        saved === 'SURFACE_MAPPING'
+      ) {
         return saved as IndustryMode;
       }
     }
@@ -737,7 +744,7 @@ export default function App({
     NATM: 'MAIN_WINDOW',
     TBM: 'MAIN_WINDOW',
     MINING: 'MAIN_WINDOW',
-    GEOLOGICAL_MODELLING: 'MAIN_WINDOW',
+    SURFACE_MAPPING: 'MAIN_WINDOW',
   }));
 
   // TBM Live Multi-Ring Telemetry Table (Zero Pre-Fed Data)
@@ -1439,6 +1446,8 @@ export default function App({
           loadMiningExampleData(false);
         } else if (targetMode === 'TBM') {
           loadTbmExampleData(false);
+        } else if (targetMode === 'SURFACE_MAPPING') {
+          setScreen('welcome');
         } else {
           loadNatmExampleData(false);
           setScreen('welcome');
@@ -2750,7 +2759,13 @@ export default function App({
     setIsProjectMemoryModalOpen(false);
 
     const recMode = (record.settings?.industryMode as IndustryMode) || industryMode;
-    if (recMode && (recMode === 'NATM' || recMode === 'TBM' || recMode === 'MINING')) {
+    if (
+      recMode &&
+      (recMode === 'NATM' ||
+        recMode === 'TBM' ||
+        recMode === 'MINING' ||
+        recMode === 'SURFACE_MAPPING')
+    ) {
       setIndustryMode(recMode);
       try {
         localStorage.setItem('eswa_active_industry_mode', recMode);
@@ -2773,10 +2788,12 @@ export default function App({
       setMiningWorkflowStep(2);
     } else if (recMode === 'TBM') {
       setTbmTab(1);
+    } else if (recMode === 'SURFACE_MAPPING') {
+      setIsFieldMappingModeOpen(true);
     }
 
     setStatusMessage(
-      `Loaded ${recMode} project "${record.tunnelName} (${record.faceChainage}, ${record.date})" from File Memory.`
+      `Loaded ${formatIndustryModeLabel(recMode)} project "${record.tunnelName} (${record.faceChainage}, ${record.date})" from File Memory.`
     );
   }, [industryMode]);
 
@@ -3348,6 +3365,18 @@ export default function App({
       },
     });
 
+    const unreg12 = registerKeyboardShortcut({
+      id: 'mode_surface_mapping',
+      keyCombo: '4',
+      label: 'Surface Mapping Mode',
+      category: 'NAVIGATION',
+      description: 'Switch to Surface Mapping & Core Logging mode',
+      when: () => isNatmTopLevelReady() && shortcutContextRef.current.screen !== 'mapping',
+      action: () => {
+        handleSwitchIndustryMode('SURFACE_MAPPING');
+      },
+    });
+
     return () => {
       cleanupGlobalShortcuts();
       unreg1();
@@ -3362,6 +3391,7 @@ export default function App({
       unreg9();
       unreg10();
       unreg11();
+      unreg12();
     };
   }, [handleSaveOfflineDraft, handleUndo, handleRedo, handleSwitchIndustryMode]);
 
@@ -4004,6 +4034,7 @@ export default function App({
       isOpen={isProjectMemoryModalOpen}
       onClose={() => setIsProjectMemoryModalOpen(false)}
       initialTab={projectMemoryTab}
+      industryMode={industryMode}
       geometry={geometry}
       settings={settings}
       onUpdateSettings={setSettings}
@@ -4305,7 +4336,7 @@ export default function App({
           </div>
           <div>
             <h3 className="font-display text-base font-bold text-white">
-              Switch Industry Environment to {pendingTargetMode}?
+              Switch Industry Environment to {formatIndustryModeLabel(pendingTargetMode)}?
             </h3>
             <p className="text-xs font-mono text-slate-400">
               Isolated Environment &amp; Storage Transition
@@ -4314,7 +4345,7 @@ export default function App({
         </div>
 
         <p className="text-xs font-mono text-slate-300 leading-relaxed bg-slate-950/60 p-3 rounded-xl border border-slate-800">
-          Your current <span className="text-amber-400 font-bold">{industryMode}</span> workspace and project data are saved in isolated <span className="text-amber-400 font-bold">{industryMode}</span> storage (<code className="text-slate-400">eswa_isolated_db_{industryMode}</code>). Switching to <span className="text-cyan-400 font-bold">{pendingTargetMode}</span> will load the dedicated <span className="text-cyan-400 font-bold">{pendingTargetMode}</span> Main Window and database.
+          Your current <span className="text-amber-400 font-bold">{formatIndustryModeLabel(industryMode)}</span> workspace and project data are saved in isolated <span className="text-amber-400 font-bold">{formatIndustryModeLabel(industryMode)}</span> storage (<code className="text-slate-400">eswa_isolated_db_{industryMode}</code>). Switching to <span className="text-cyan-400 font-bold">{formatIndustryModeLabel(pendingTargetMode)}</span> will load the dedicated <span className="text-cyan-400 font-bold">{formatIndustryModeLabel(pendingTargetMode)}</span> Main Window and database.
         </p>
 
         <div className="flex items-center justify-end gap-2.5 pt-2">
@@ -4323,7 +4354,7 @@ export default function App({
             onClick={() => setPendingTargetMode(null)}
             className="px-4 py-2 rounded-xl text-xs font-mono font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer transition-all"
           >
-            Cancel (Stay in {industryMode})
+            Cancel (Stay in {formatIndustryModeLabel(industryMode)})
           </button>
           <button
             type="button"
@@ -4334,13 +4365,15 @@ export default function App({
             }}
             className={`px-4 py-2 rounded-xl text-xs font-mono font-bold shadow-lg cursor-pointer transition-all ${
               pendingTargetMode === 'MINING'
-                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-black'
+                ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black'
                 : pendingTargetMode === 'TBM'
                 ? 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black'
-                : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black'
+                : pendingTargetMode === 'SURFACE_MAPPING'
+                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-black'
+                : 'bg-orange-500 hover:bg-orange-400 text-slate-950 font-black'
             }`}
           >
-            Confirm &amp; Switch to {pendingTargetMode}
+            Confirm &amp; Switch to {formatIndustryModeLabel(pendingTargetMode)}
           </button>
         </div>
       </div>
@@ -4511,6 +4544,50 @@ export default function App({
   }
 
   // ============================================================================
+  // STRICT INDUSTRY MODE ROUTING: SURFACE MAPPING & GEOTECHNICAL CORE LOGGING
+  // ============================================================================
+  if (industryMode === 'SURFACE_MAPPING') {
+    return (
+      <>
+        <SurfaceMappingMainWindow
+          industryMode={industryMode}
+          onChangeIndustryMode={handleSwitchIndustryMode}
+          palette={palette}
+          activeGeologist={activeGeologist}
+          isMasterSoftware={isMasterSoftware}
+          onOpenAdminPortal={onOpenAdminPortal}
+          pendingRequestCount={pendingRequestCount}
+          responsive={responsive}
+          selectedSurfaceSubType={selectedSurfaceSubType}
+          setSelectedSurfaceSubType={setSelectedSurfaceSubType}
+          handleSwitchMappingDomain={handleSwitchMappingDomain}
+          setActiveFieldWorkflowMode={setActiveFieldWorkflowMode}
+          setResumeFieldAtLastStage={setResumeFieldAtLastStage}
+          setIsFieldMappingModeOpen={setIsFieldMappingModeOpen}
+          setIsCoreLoggingOpen={setIsCoreLoggingOpen}
+          handleOpenProjectMemoryModal={handleOpenProjectMemoryModal}
+          onOpenGlobalSettings={() => setIsGlobalSettingsOpen(true)}
+          onOpenFeedback={!isMasterSoftware ? () => setIsUserFeedbackModalOpen(true) : undefined}
+          onOpenBlastCalculator={() => setIsBlastCalculatorOpen(true)}
+          onWorkspaceDataImported={() => {
+            setSavedProjects(loadSavedProjectsFromMemory());
+            setSavedGeometries(loadSavedDesignGeometries());
+          }}
+        />
+        {projectMemoryModalNode}
+        {continuousLoggingModalsNode}
+        {globalSettingsModalNode}
+        {blastCalculatorModalNode}
+        {projectConfigModalNode}
+        {modeSwitchConfirmationModalNode}
+        {bottomThreeTogglesNode}
+        {userFeedbackModalNode}
+        {keyboardShortcutsModalNode}
+      </>
+    );
+  }
+
+  // ============================================================================
   // STRICT INDUSTRY MODE ROUTING: UNDERGROUND MINING & EXPLORATION SUITE
   // Dedicated shell for Mining — Isolated Main Window with 3 Core Pillars:
   // 1. Underground Mining Mapping (Stopes, Ore/Waste, Dilution, Mathews N')
@@ -4606,24 +4683,26 @@ export default function App({
 
               {/* Top-Left Mode Selector */}
               <div className="flex items-center p-0.5 rounded-lg bg-slate-900 border border-slate-700 shadow-inner">
-                {(['NATM', 'TBM', 'MINING'] as IndustryMode[]).map((m) => {
+                {(['NATM', 'TBM', 'MINING', 'SURFACE_MAPPING'] as IndustryMode[]).map((m) => {
                   const isAct = (industryMode as string) === m;
                   return (
                     <button
                       key={m}
                       type="button"
                       onClick={() => handleSwitchIndustryMode(m)}
-                      className={`px-2.5 py-1 rounded text-xs font-mono font-bold transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded text-xs font-mono font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                         isAct
                           ? (m as string) === 'TBM'
                             ? 'bg-cyan-500 text-slate-950 font-black shadow'
                             : (m as string) === 'MINING'
+                            ? 'bg-emerald-500 text-slate-950 font-black shadow'
+                            : (m as string) === 'SURFACE_MAPPING'
                             ? 'bg-amber-500 text-slate-950 font-black shadow'
-                            : 'bg-emerald-500 text-slate-950 font-black shadow'
+                            : 'bg-orange-500 text-slate-950 font-black shadow'
                           : 'text-slate-400 hover:text-white hover:bg-slate-800'
                       }`}
                     >
-                      {m}
+                      {formatIndustryModeLabel(m)}
                     </button>
                   );
                 })}
@@ -5110,22 +5189,24 @@ export default function App({
               </button>
               <EswaTunnelLogo size="sm" animated={false} />
 
-              {/* Top-Left High-Contrast Segmented 3-Mode Selector (NATM | TBM | MINING) */}
+              {/* Top-Left High-Contrast Segmented Mode Selector (NATM | TBM | MINING | SURFACE MAPPING) */}
               <div className="flex items-center p-0.5 rounded-lg bg-slate-900 border border-slate-700 shadow-inner">
-                {(['NATM', 'TBM', 'MINING'] as IndustryMode[]).map((m) => {
+                {(['NATM', 'TBM', 'MINING', 'SURFACE_MAPPING'] as IndustryMode[]).map((m) => {
                   const isAct = industryMode === m;
                   return (
                     <button
                       key={m}
                       type="button"
                       onClick={() => handleSwitchIndustryMode(m)}
-                      className={`px-2.5 py-1 rounded text-xs font-mono font-bold transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded text-xs font-mono font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                         isAct
                           ? m === 'NATM'
-                            ? 'bg-amber-500 text-slate-950 font-black shadow'
+                            ? 'bg-orange-500 text-slate-950 font-black shadow'
                             : m === 'TBM'
                             ? 'bg-cyan-500 text-slate-950 font-black shadow'
-                            : 'bg-emerald-500 text-slate-950 font-black shadow'
+                            : m === 'MINING'
+                            ? 'bg-emerald-500 text-slate-950 font-black shadow'
+                            : 'bg-amber-500 text-slate-950 font-black shadow'
                           : 'text-slate-400 hover:text-white hover:bg-slate-800'
                       }`}
                       title={
@@ -5133,10 +5214,12 @@ export default function App({
                           ? 'NATM: New Austrian Tunnelling Method / Conventional D&B'
                           : m === 'TBM'
                           ? 'TBM: Shield Tunnel Boring Machine'
-                          : 'MINING: Underground Hardrock Mining Stope & Grade Control'
+                          : m === 'MINING'
+                          ? 'MINING: Underground Hardrock Mining Stope & Grade Control'
+                          : 'SURFACE MAPPING: Bench, Trench, Slope, Outcrop & Core Logging'
                       }
                     >
-                      {m}
+                      {formatIndustryModeLabel(m)}
                     </button>
                   );
                 })}

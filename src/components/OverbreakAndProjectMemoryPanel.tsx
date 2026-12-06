@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ConnectedSurveyProfile,
+  formatIndustryModeLabel,
+  IndustryMode,
   Joint,
   JointSet,
   MappingWorkspaceMode,
@@ -2013,6 +2015,7 @@ interface ProjectMemoryModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialTab?: DataStorageTabId;
+  industryMode?: IndustryMode;
   geometry: TunnelGeometry;
   settings: TunnelSettings;
   onUpdateSettings?: React.Dispatch<React.SetStateAction<TunnelSettings>>;
@@ -2040,12 +2043,15 @@ interface ProjectMemoryModalProps {
 const ProjectMemoryModalContent: React.FC<ProjectMemoryModalProps> = ({
   isOpen,
   onClose,
+  industryMode = 'NATM',
   savedProjects,
   onRefreshSavedProjects,
   onRefreshProjectsState,
   onOpenFieldRoundInWorkspace,
 }) => {
-  const [domainFilter, setDomainFilter] = useState<StorageDomainFilter>('ALL');
+  const [domainFilter, setDomainFilter] = useState<StorageDomainFilter>(
+    industryMode === 'SURFACE_MAPPING' ? 'SURFACE' : 'ALL'
+  );
   const [fieldStore, setFieldStore] = useState<FieldMappingStoreState>(() =>
     loadCombinedFieldStore()
   );
@@ -2089,13 +2095,43 @@ const ProjectMemoryModalContent: React.FC<ProjectMemoryModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setFieldStore(loadCombinedFieldStore());
+      setDomainFilter(industryMode === 'SURFACE_MAPPING' ? 'SURFACE' : 'ALL');
     }
-  }, [isOpen]);
+  }, [isOpen, industryMode]);
+
+  useEffect(() => {
+    const refreshFromSync = () => {
+      setFieldStore(loadCombinedFieldStore());
+    };
+    window.addEventListener('eswa-workspace-synced', refreshFromSync);
+    return () => {
+      window.removeEventListener('eswa-workspace-synced', refreshFromSync);
+    };
+  }, []);
 
   const totalPhotosCount = useMemo(
     () => countAllPhotosInStore(fieldStore, savedProjects),
     [fieldStore, savedProjects]
   );
+
+  const coreLogCount = useMemo(() => {
+    try {
+      let count = 0;
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith('eswa_core_logs_')) {
+          const raw = localStorage.getItem(key);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) count += parsed.length;
+          }
+        }
+      }
+      return count;
+    } catch {
+      return 0;
+    }
+  }, [fieldStore, statusBanner, isOpen]);
 
   const handleUniversalPackageFileImport = async (file: File) => {
     try {
@@ -2263,12 +2299,15 @@ const ProjectMemoryModalContent: React.FC<ProjectMemoryModalProps> = ({
     });
   }, [fieldStore.projects, domainFilter]);
 
-  const natmTelemetry = useMemo(
-    () => getIsolatedVaultTelemetry('NATM'),
-    [fieldStore.rounds.length, statusBanner]
+  const activeModeTelemetry = useMemo(
+    () => getIsolatedVaultTelemetry(industryMode),
+    [industryMode, fieldStore.rounds.length, statusBanner]
   );
 
   if (!isOpen) return null;
+
+  const isSurfaceMode = industryMode === 'SURFACE_MAPPING';
+  const modeDisplayLabel = formatIndustryModeLabel(industryMode);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/60 backdrop-blur-sm p-2 sm:p-4">
@@ -2279,16 +2318,22 @@ const ProjectMemoryModalContent: React.FC<ProjectMemoryModalProps> = ({
             <Database className="w-5 h-5 text-orange-600 shrink-0" />
             <div>
               <div className="font-display font-black text-sm sm:text-base tracking-wide text-stone-900 flex items-center gap-2 flex-wrap">
-                <span>NATM ISOLATED DATA VAULT, IMPORT &amp; EXPORT</span>
+                <span>
+                  {isSurfaceMode
+                    ? 'SURFACE MAPPING DATA VAULT, IMPORT & EXPORT'
+                    : `${modeDisplayLabel} ISOLATED DATA VAULT, IMPORT & EXPORT`}
+                </span>
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-orange-100 border border-orange-400 text-orange-900 font-bold">
-                  ISOLATED NATM ONLY
+                  {isSurfaceMode ? 'SURFACE MAPPING & CORE LOGS' : `ISOLATED ${modeDisplayLabel} ONLY`}
                 </span>
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-400 text-emerald-900 font-bold">
-                  MULTI-KM SAFE ({natmTelemetry.totalLinearKilometers.toFixed(3)} km / {natmTelemetry.totalLinearMeters.toFixed(1)} m)
+                  MULTI-KM SAFE ({activeModeTelemetry.totalLinearKilometers.toFixed(3)} km / {activeModeTelemetry.totalLinearMeters.toFixed(1)} m)
                 </span>
               </div>
               <div className="text-[11px] text-stone-600">
-                Strictly Isolated NATM Project &amp; Mapping File Manager · Smart Cross-App Import Router Active (Auto-routes Mining &amp; TBM files to their vaults)
+                {isSurfaceMode
+                  ? 'Surface Mapping (Bench, Trench, Slope, Outcrop), Core Logging & Complete .eswa.json Import/Export'
+                  : `Strictly Isolated ${modeDisplayLabel} Project & Mapping File Manager · Smart Cross-App Import Router Active`}
               </div>
             </div>
           </div>
@@ -2428,6 +2473,10 @@ const ProjectMemoryModalContent: React.FC<ProjectMemoryModalProps> = ({
                 className="w-full pl-8 pr-3 py-1.5 bg-white border border-orange-300 rounded-lg text-xs text-stone-900 focus:outline-none focus:border-orange-500"
               />
             </div>
+            <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100/80 text-amber-900 border border-amber-200 text-[11px] font-bold whitespace-nowrap">
+              <Database className="w-3.5 h-3.5 text-amber-700" />
+              {coreLogCount} Core Logs
+            </span>
             <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-100/80 text-orange-900 border border-orange-200 text-[11px] font-bold whitespace-nowrap">
               <Camera className="w-3.5 h-3.5 text-orange-600" />
               {totalPhotosCount} Photos

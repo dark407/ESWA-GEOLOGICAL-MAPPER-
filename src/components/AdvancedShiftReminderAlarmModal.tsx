@@ -19,6 +19,8 @@ import {
   Timer,
 } from 'lucide-react';
 
+import { IndustryMode } from '../types/tunnel';
+
 export interface ShiftAlarmItem {
   id: string;
   title: string;
@@ -34,7 +36,7 @@ export interface ShiftAlarmItem {
 interface AdvancedShiftReminderAlarmModalProps {
   isOpen: boolean;
   onClose: () => void;
-  industryMode?: 'NATM' | 'TBM' | 'MINING';
+  industryMode?: IndustryMode;
 }
 
 const STORAGE_KEY = 'eswa_shift_alarms_v1';

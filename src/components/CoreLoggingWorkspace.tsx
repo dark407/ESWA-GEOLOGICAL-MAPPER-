@@ -731,7 +731,13 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
     let list = loadBoreholesForMode(activeIndustryMode);
     if (list.length === 0) {
       const initialBh = createEmptyBorehole(
-        activeIndustryMode === 'MINING' ? 'DDH-01' : activeIndustryMode === 'TBM' ? 'PRB-01' : 'BH-01'
+        activeIndustryMode === 'MINING'
+          ? 'DDH-01'
+          : activeIndustryMode === 'TBM'
+          ? 'PRB-01'
+          : activeIndustryMode === 'SURFACE_MAPPING'
+          ? 'BH-SURF-01'
+          : 'BH-01'
       );
       list = [initialBh];
       try {
@@ -912,7 +918,13 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
       persistBoreholesForMode(remaining, remaining[0].id);
     } else {
       const freshBh = createEmptyBorehole(
-        activeIndustryMode === 'MINING' ? 'DDH-01' : activeIndustryMode === 'TBM' ? 'PRB-01' : 'BH-01'
+        activeIndustryMode === 'MINING'
+          ? 'DDH-01'
+          : activeIndustryMode === 'TBM'
+          ? 'PRB-01'
+          : activeIndustryMode === 'SURFACE_MAPPING'
+          ? 'BH-SURF-01'
+          : 'BH-01'
       );
       setActiveBoreholeIdState(freshBh.id);
       persistBoreholesForMode([freshBh], freshBh.id);
@@ -1229,10 +1241,12 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
             <div
               className={`hidden md:flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono font-black border ${
                 activeIndustryMode === 'MINING'
-                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
                   : activeIndustryMode === 'TBM'
-                  ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/50'
-                  : 'bg-sky-500/20 text-sky-300 border-sky-500/50'
+                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
+                  : activeIndustryMode === 'SURFACE_MAPPING'
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                  : 'bg-orange-500/20 text-orange-300 border-orange-500/50'
               }`}
             >
               <span>
@@ -1240,6 +1254,8 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                   ? 'MINING DDH'
                   : activeIndustryMode === 'TBM'
                   ? 'TBM PROBE'
+                  : activeIndustryMode === 'SURFACE_MAPPING'
+                  ? 'SURFACE MAPPING'
                   : 'NATM CIVIL'}
               </span>
             </div>
@@ -1418,6 +1434,8 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                       ? 'Underground Exploration Diamond Core Log (DDH)'
                       : activeIndustryMode === 'TBM'
                       ? 'TBM Ahead-of-Cutterhead Probe Borehole Log'
+                      : activeIndustryMode === 'SURFACE_MAPPING'
+                      ? 'Surface & Geotechnical Investigation Core Log'
                       : 'Geotechnical Civil Tunnel Core Run Log'}
                   </span>
                   <span className="text-xs font-bold text-slate-400">
@@ -1425,6 +1443,8 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                       ? '(JORC / NI 43-101 compliant assay, alteration & oriented core schedule)'
                       : activeIndustryMode === 'TBM'
                       ? '(DAUB / ITA standard horizontal probe boreability & hazard profiling)'
+                      : activeIndustryMode === 'SURFACE_MAPPING'
+                      ? '(ISO 22475-1 / ASTM D2113 surface outcrop & borehole log)'
                       : '(ISO 22475-1 / ASTM D2113 continuous geotech evaluation)'}
                   </span>
                 </h2>

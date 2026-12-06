@@ -2,6 +2,7 @@ import {
   computeFaceTunnelOutlineDetails,
   computeFieldQValue,
   computeFieldRmrValue,
+  computePanelCanvasGeometry,
   createDefaultSupportSystem,
   FIELD_EXTENDED_ROCK_SUGGESTION_DATABASE,
   FIELD_EXTENDED_VEIN_FOLIATION_SUGGESTIONS,
@@ -10,6 +11,8 @@ import {
   FIELD_VEIN_AND_FOLIATION_CATALOG,
   FieldExcavationRound,
   FieldJointSetId,
+  FieldPanelId,
+  FieldPoint2D,
   FieldProjectItem,
   FieldSupportSystemConfig,
   FieldTunnelLocationItem,
@@ -18,6 +21,7 @@ import {
   parseChainageStringToMeters,
   resolveRockDisplayInfo,
 } from './fieldMappingEngine';
+import { calculateISystem } from './iSystemClassificationEngine';
 import { SurfaceGeometryParameters } from './surfaceMappingEngine';
 import {
   computeVerticalShaftCircumferenceBreakdown,
@@ -1069,13 +1073,31 @@ function extractAreaWeightedLithologies(round: FieldExcavationRound): {
   const totalWeight = entries.reduce((acc, e) => acc + e.areaWeight, 0);
 
   if (entries.length === 0 || totalWeight <= 0) {
-    const defaultRef = LITHOLOGY_REFERENCE_CATALOG[0];
+    const unmappedRef: LithologyReferenceEntry = {
+      rockFamily: 'Unmapped Rock Mass (Feed Lithology on Canvas)',
+      keywords: [],
+      unitWeightKnM3: 25.8,
+      unitWeightRange: '22.0 – 28.0 kN/m³',
+      ucsMpa: 65,
+      ucsRange: 'Calibrated from Logged Strength / Classification',
+      eiGpa: 24,
+      eiRange: '8 – 50 GPa',
+      poissonRatio: 0.24,
+      poissonRange: '0.18 – 0.30',
+      mi: 14,
+      miRange: '8 – 28',
+      basicFrictionDeg: 29,
+      frictionRange: '22° – 35°',
+      defaultJrc: 8,
+      colorHex: '#64748b',
+      sourceCitation: 'Neutral Baseline (Map Lithology on Stage 4 Face Canvas for rock-specific properties)',
+    };
     return {
       dominant: 'Not Mapped',
       secondary: [],
       shares: [],
       hasMappedLithology: false,
-      compositeEntry: defaultRef,
+      compositeEntry: unmappedRef,
       mappedFaultOrShearCount,
       mappedFoldCount,
     };
@@ -1469,8 +1491,7 @@ export function runCompleteFemDemAnalysis(
       )
     );
   });
-  const effectiveSetIds: FieldJointSetId[] =
-    activeSetIds.length > 0 ? activeSetIds : ['J1', 'J2'];
+  const effectiveSetIds: FieldJointSetId[] = activeSetIds;
 
   const loggedSpacingsM: number[] = [];
   const loggedPersistencesM: number[] = [];
@@ -1649,9 +1670,16 @@ export function runCompleteFemDemAnalysis(
       : 'S6';
   const sInfo = ISRM_STRENGTH_UCS_MAP[inferredStrengthKey] || ISRM_STRENGTH_UCS_MAP.S3;
 
-  // 6. Synthesize RMR89, Q-System & GSI from Logged Lithology, UCS, Joint Traces/Sets & Water Marks when not manually entered
+  // 6. Respect Selected & Entered Classifications (Q / NMT, RMR89, GSI, I-System) before synthesizing from lithology & joints
   const qRes = computeFieldQValue(round?.qSystem);
   const rmrRes = computeFieldRmrValue(round?.rmrSystem);
+  const iSysRes =
+    round?.selectedClassifications?.iSystem && round?.iSystem
+      ? calculateISystem(round.iSystem)
+      : null;
+  const hasISystem = Boolean(
+    iSysRes && iSysRes.iValue !== null && iSysRes.iValue !== undefined
+  );
   const hasQ = qRes.qValue !== null;
   const hasRmr = rmrRes.totalRmr !== null;
   const hasGsi =
@@ -1660,7 +1688,10 @@ export function runCompleteFemDemAnalysis(
     Number(round.gsiValue) > 0;
 
   // Volumetric joint count Jv (joints/m³) & Palmström (1982) RQD = 115 - 3.3 Jv
-  const numActiveSets = Math.max(1, activeSetIds.length || (mappedTraces.length > 0 ? 2 : 1));
+  const numActiveSets = Math.max(
+    1,
+    activeSetIds.length || (mappedTraces.length > 0 || mappedDipSurfaces.length > 0 ? 2 : 1)
+  );
   const jvVolumetric = Math.max(1.5, Math.min(32, numActiveSets / Math.max(0.08, avgSpacingM)));
   const synthesizedRqd =
     round?.qSystem?.rqd && Number(round.qSystem.rqd) > 0
@@ -1801,7 +1832,9 @@ export function runCompleteFemDemAnalysis(
       ? 9
       : activeSetIds.length === 2
       ? 6
-      : 4;
+      : activeSetIds.length === 1 || mappedTraces.length > 0 || mappedDipSurfaces.length > 0
+      ? 4
+      : 2;
   const synthJr =
     round?.qSystem?.jr && Number(round.qSystem.jr) > 0
       ? Number(round.qSystem.jr)
@@ -1848,6 +1881,13 @@ export function runCompleteFemDemAnalysis(
     ).toFixed(2)
   );
 
+  // Respect user's primary chosen classification if entered (RMR89, Q/NMT, I-System, GSI)
+  const primarySys = round?.selectedClassifications?.primarySystem;
+  const iDerivedGsi =
+    hasISystem && iSysRes?.iValue !== null && iSysRes?.iValue !== undefined
+      ? Math.max(12, Math.min(90, Math.round(iSysRes.iValue)))
+      : null;
+
   const synthesizedGsi = Math.max(
     12,
     Math.min(
@@ -1855,10 +1895,18 @@ export function runCompleteFemDemAnalysis(
       Math.round(
         hasGsi
           ? Number(round.gsiValue)
+          : primarySys === 'i_system' && iDerivedGsi !== null
+          ? iDerivedGsi
+          : (primarySys === 'q' || primarySys === 'nmt') && hasQ
+          ? Math.max(15, 9 * Math.log(qRes.qValue!) + 44)
+          : primarySys === 'rmr' && hasRmr
+          ? Math.max(15, rmrRes.totalRmr! - 5)
           : hasRmr
           ? Math.max(15, rmrRes.totalRmr! - 5)
           : hasQ
-          ? Math.max(15, 9 * Math.log(qRes.qValue!) + 39)
+          ? Math.max(15, 9 * Math.log(qRes.qValue!) + 44)
+          : iDerivedGsi !== null
+          ? iDerivedGsi
           : Math.max(15, synthesizedRmr - 5)
       )
     )
@@ -1876,18 +1924,20 @@ export function runCompleteFemDemAnalysis(
     activeSetIds.length > 0 ||
     hasQ ||
     hasRmr ||
-    hasGsi;
+    hasGsi ||
+    hasISystem;
 
   const classificationSourceLabel =
-    hasRmr || hasQ || hasGsi
-      ? `Recorded in Stage 7 (${[
+    hasRmr || hasQ || hasGsi || hasISystem
+      ? `Recorded Classification (${[
           hasRmr ? `RMR89=${rmrRes.totalRmr}` : null,
           hasQ ? `Q=${qRes.qValue}` : null,
+          hasISystem ? `I-Sys=${iSysRes?.iValue}` : null,
           hasGsi ? `GSI=${round.gsiValue}` : null,
         ]
           .filter(Boolean)
           .join(', ')})`
-      : `Synthesized from Logged Lithology & Joint Features (RMR89=${synthesizedRmr}, Q=${synthesizedQ}, GSI=${synthesizedGsi})`;
+      : `Derived from Logged Lithology & Joint Features (RMR89=${synthesizedRmr}, Q=${synthesizedQ}, GSI=${synthesizedGsi})`;
 
   // Helper to resolve parameter with 4-tier provenance
   const resolveParam = (
@@ -2826,38 +2876,276 @@ export function runCompleteFemDemAnalysis(
     }
   }
 
-  // Lithology cumulative distribution for spatial rock-mass element assignment
-  const cumulativeLithoShares: {
-    cumMax: number;
-    lithologyName: string;
-    colorHex: string;
-    eMpa: number;
-    nu: number;
-    cohesionMpa: number;
-    phiDeg: number;
-    gammaKnM3: number;
-    ucsCmMpa: number;
-  }[] = [];
-  let runningPct = 0;
-  for (const sh of lithoInfo.shares) {
-    runningPct += sh.weightPct;
-    const shRef = matchLithologyReference(sh.rockId || sh.rockName);
-    const localEiMpa = Math.max(200, shRef.eiGpa * 1000 * wMod.modulusFactor);
-    const localErmMpa =
-      localEiMpa * (0.02 + (1 - D / 2) / (1 + Math.exp((60 + 15 * D - gsiVal) / 11)));
-    const blendRatio = lithoInfo.shares.length === 1 ? 1.0 : 0.65;
-    cumulativeLithoShares.push({
-      cumMax: runningPct / 100,
-      lithologyName: sh.rockName,
-      colorHex: sh.colorHex,
-      eMpa: Math.max(150, pErm.value * 1000 * (1 - blendRatio) + localErmMpa * blendRatio),
-      nu: shRef.poissonRatio,
-      cohesionMpa: pCohesionRm.value * (sh.isFaultOrShearZone ? 0.45 : 1.0),
-      phiDeg: sh.isFaultOrShearZone ? Math.max(15, pFrictionRm.value - 8) : pFrictionRm.value,
-      gammaKnM3: shRef.unitWeightKnM3,
-      ucsCmMpa: sigmaCmEffective * (sh.isFaultOrShearZone ? 0.45 : 0.75 + 0.25 * (sh.ucsMpa / Math.max(10, pIntactUcs.value))),
+  // Spatial Geological & Lithological Sampler for 1:1 Cross-Section FEM Element Assignment
+  const driveAzimuthDeg = Number(round?.tunnelDriveDirection) || 0;
+  const panelGeomCache: Partial<Record<FieldPanelId, ReturnType<typeof computePanelCanvasGeometry>>> = {};
+  const getGeomForPanel = (panel: FieldPanelId) => {
+    if (!panelGeomCache[panel]) {
+      panelGeomCache[panel] = computePanelCanvasGeometry(panel, location, round);
+    }
+    return panelGeomCache[panel]!;
+  };
+
+  const projectPanelPointToSectionM = (panel: FieldPanelId, pt: FieldPoint2D): MetricPoint2D => {
+    const geom = getGeomForPanel(panel);
+    const uNorm = Math.max(0, Math.min(1, (pt.x - geom.boxX) / Math.max(1, geom.boxW)));
+    const vNorm = Math.max(0, Math.min(1, (pt.y - geom.boxY) / Math.max(1, geom.boxH)));
+    if (isVertShaft) {
+      const rM = spanWidthM / 2;
+      if (panel === 'face') {
+        return { x: (uNorm - 0.5) * spanWidthM, y: (0.5 - vNorm) * spanWidthM };
+      }
+      const theta =
+        panel === 'crown'
+          ? uNorm * Math.PI * 0.5
+          : panel === 'right_wall'
+          ? Math.PI * 0.5 + uNorm * Math.PI * 0.5
+          : panel === 'left_wall'
+          ? Math.PI + uNorm * Math.PI * 0.5
+          : Math.PI * 1.5 + uNorm * Math.PI * 0.5;
+      return { x: rM * Math.sin(theta), y: rM * Math.cos(theta) };
+    }
+    if (panel === 'crown') {
+      const xM = (uNorm - 0.5) * spanWidthM;
+      const archRatio = Math.sqrt(Math.max(0, 1 - Math.pow((uNorm - 0.5) * 2, 2)));
+      const yM = -totalHeightM / 2 + surfCfg.splHeightM + (totalHeightM - surfCfg.splHeightM) * archRatio;
+      return { x: xM, y: yM };
+    }
+    if (panel === 'left_wall') {
+      return {
+        x: -spanWidthM / 2,
+        y: -totalHeightM / 2 + (1 - vNorm) * Math.max(0.5, geom.leftWallLengthM || surfCfg.splHeightM),
+      };
+    }
+    if (panel === 'right_wall' || panel === 'shaft_sn') {
+      return {
+        x: spanWidthM / 2,
+        y: -totalHeightM / 2 + (1 - vNorm) * Math.max(0.5, geom.rightWallLengthM || surfCfg.splHeightM),
+      };
+    }
+    return {
+      x: (uNorm - 0.5) * spanWidthM,
+      y: (0.5 - vNorm) * totalHeightM,
+    };
+  };
+
+  const computeApparentDipRad = (dipAmountDeg: number, dipDirectionDeg: number): number => {
+    const dipRad = (Math.max(1, Math.min(89, dipAmountDeg)) * Math.PI) / 180;
+    const relAzRad = ((dipDirectionDeg - driveAzimuthDeg) * Math.PI) / 180;
+    return Math.atan(-Math.tan(dipRad) * Math.sin(relAzRad));
+  };
+
+  const distPointToSeg2D = (px: number, py: number, ax: number, ay: number, bx: number, by: number) => {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-8) return Math.hypot(px - ax, py - ay);
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  };
+
+  const distPointToInfiniteLine2D = (px: number, py: number, cx: number, cy: number, appRad: number) => {
+    const nx = -Math.sin(appRad);
+    const ny = Math.cos(appRad);
+    return Math.abs((px - cx) * nx + (py - cy) * ny);
+  };
+
+  const makeElementRockProps = (
+    rockName: string,
+    rockId?: string,
+    isFaultOrShear = false,
+    overrideColor?: string
+  ) => {
+    if (!lithoInfo.hasMappedLithology && !isFaultOrShear) {
+      return {
+        lithologyName: lithoInfo.dominant,
+        lithologyColor: overrideColor || refLitho.colorHex,
+        eModulusMpa: pErm.value * 1000,
+        poissonRatio: pPoisson.value,
+        cohesionMpa: pCohesionRm.value,
+        frictionDeg: pFrictionRm.value,
+        unitWeightKnM3: pUnitWeight.value,
+        ucsCmMpa: sigmaCmEffective,
+        hbMb: mb,
+        hbS: s,
+        hbA: a,
+        intactUcsMpa: pIntactUcs.value,
+        isFaultZone: false,
+      };
+    }
+
+    const shRef = matchLithologyReference(rockId || rockName);
+    const localUcsMpa = Math.max(
+      2.0,
+      hasLoggedStrengthIndex && lithoInfo.shares.length <= 1
+        ? pIntactUcs.value
+        : shRef.ucsMpa * wMod.ucsFactor
+    );
+    const localEiMpa = Math.max(
+      180,
+      ((localUcsMpa * Math.max(220, Math.min(550, (shRef.eiGpa * 1000) / Math.max(5, shRef.ucsMpa)))) / 1000) * 1000
+    );
+    const localErmMpa = Math.max(
+      120,
+      localEiMpa * (0.02 + (1 - D / 2) / (1 + Math.exp((60 + 15 * D - gsiVal) / 11)))
+    );
+    const localMb = shRef.mi * Math.exp((gsiVal - 100) / (28 - 14 * D));
+    const localS = s;
+    const localA = a;
+    const localScm =
+      localUcsMpa *
+      ((localMb + 4 * localS - localA * (localMb - 8 * localS)) * Math.pow(localMb / 4 + localS, localA - 1)) /
+      (2 * (1 + localA) * (2 + localA));
+
+    if (isFaultOrShear) {
+      return {
+        lithologyName: rockName || 'Fault / Shear Zone',
+        lithologyColor: overrideColor || '#be123c',
+        eModulusMpa: Math.max(95, Math.min(pErm.value * 1000 * 0.35, localErmMpa * 0.45)),
+        poissonRatio: Math.min(0.38, shRef.poissonRatio + 0.05),
+        cohesionMpa: Math.max(0.02, pCohesionRm.value * 0.38),
+        frictionDeg: Math.max(14, pFrictionRm.value - 8),
+        unitWeightKnM3: Math.max(19.0, shRef.unitWeightKnM3 - 1.5),
+        ucsCmMpa: Math.max(0.12, Math.min(sigmaCmEffective * 0.4, localScm * 0.45)),
+        hbMb: localMb * 0.35,
+        hbS: localS * 0.25,
+        hbA: localA,
+        intactUcsMpa: Math.max(2.0, localUcsMpa * 0.35),
+        isFaultZone: true,
+      };
+    }
+
+    const localPhiDeg = Math.max(
+      14,
+      Math.min(58, pFrictionRm.value + (shRef.basicFrictionDeg - refLitho.basicFrictionDeg) * 0.6)
+    );
+    const localCohMpa = Math.max(
+      0.03,
+      pCohesionRm.value * Math.max(0.45, Math.min(1.65, localUcsMpa / Math.max(5, pIntactUcs.value)))
+    );
+
+    return {
+      lithologyName: rockName || shRef.rockFamily,
+      lithologyColor: overrideColor || shRef.colorHex,
+      eModulusMpa: Number(localErmMpa.toFixed(1)),
+      poissonRatio: shRef.poissonRatio,
+      cohesionMpa: Number(localCohMpa.toFixed(3)),
+      frictionDeg: Number(localPhiDeg.toFixed(2)),
+      unitWeightKnM3: Math.max(18.5, shRef.unitWeightKnM3 + wMod.unitWeightDelta),
+      ucsCmMpa: Number(Math.max(0.15, localScm).toFixed(3)),
+      hbMb: localMb,
+      hbS: localS,
+      hbA: localA,
+      intactUcsMpa: Number(localUcsMpa.toFixed(1)),
+      isFaultZone: false,
+    };
+  };
+
+  // Pre-build spatial fault/shear corridors, vein/foliation bands, region fills, and alternating beds
+  const spatialFaultZones = (round.structuralFeatures || [])
+    .filter((sf) => sf.featureType === 'fault' || sf.featureType === 'thrust_fault' || sf.featureType === 'shear_zone')
+    .filter((sf) => (sf.points || []).length > 0)
+    .map((sf) => {
+      const geom = getGeomForPanel(sf.panel);
+      const ptsM = sf.points.map((pt) => projectPanelPointToSectionM(sf.panel, pt));
+      const cM = ptsM.reduce((acc, p) => ({ x: acc.x + p.x / ptsM.length, y: acc.y + p.y / ptsM.length }), { x: 0, y: 0 });
+      const appRad =
+        sf.orientationMeasured !== false && (sf.dipAmount || sf.dipDirection)
+          ? computeApparentDipRad(sf.dipAmount || 65, sf.dipDirection || 140)
+          : ptsM.length >= 2
+          ? Math.atan2(ptsM[ptsM.length - 1].y - ptsM[0].y, ptsM[ptsM.length - 1].x - ptsM[0].x)
+          : (65 * Math.PI) / 180;
+      const halfThickM = Math.max(
+        0.26,
+        Math.min(
+          1.4,
+          sf.thicknessCm ? sf.thicknessCm / 200 : ((sf.strokeWidthPx || 22) / Math.max(20, geom.pxPerMeter)) * 0.55
+        )
+      );
+      return {
+        label: sf.label || sf.featureType.replace(/_/g, ' ').toUpperCase(),
+        ptsM,
+        cM,
+        appRad,
+        halfThickM,
+      };
     });
-  }
+
+  const spatialVeinBands = (round.lithologyStrokes || [])
+    .filter((st) => st.mode === 'vein_band' || st.mode === 'foliation_plane')
+    .filter((st) => (st.points || []).length > 0)
+    .map((st) => {
+      const geom = getGeomForPanel(st.panel);
+      const ptsM = st.points.map((pt) => projectPanelPointToSectionM(st.panel, pt));
+      const cM = ptsM.reduce((acc, p) => ({ x: acc.x + p.x / ptsM.length, y: acc.y + p.y / ptsM.length }), { x: 0, y: 0 });
+      const appRad =
+        st.mode === 'foliation_plane' && st.foliationDipAmount
+          ? computeApparentDipRad(st.foliationDipAmount, st.foliationDipDirection || 135)
+          : ptsM.length >= 2
+          ? Math.atan2(ptsM[ptsM.length - 1].y - ptsM[0].y, ptsM[ptsM.length - 1].x - ptsM[0].x)
+          : (((st.patternAngleDeg || 35) * Math.PI) / 180);
+      const halfThickM = Math.max(
+        0.22,
+        Math.min(
+          1.5,
+          ((st.bandThicknessPx || st.brushRadius * 2 || 24) / Math.max(20, geom.pxPerMeter)) * 0.55
+        )
+      );
+      const rockProps = makeElementRockProps(
+        st.rockName || st.rockType,
+        st.patternId || st.rockCode || st.rockType,
+        false,
+        st.customColor || st.fillColor || st.color
+      );
+      return { ptsM, cM, appRad, halfThickM, rockProps };
+    });
+
+  const spatialRegionFills = (round.lithologyStrokes || [])
+    .filter((st) => st.mode === 'region_fill')
+    .filter((st) => (st.polygon && st.polygon.length >= 3) || (st.points && st.points.length > 0))
+    .map((st) => {
+      const geom = getGeomForPanel(st.panel);
+      const polyM =
+        st.polygon && st.polygon.length >= 3
+          ? st.polygon.map((pt) => projectPanelPointToSectionM(st.panel, pt))
+          : null;
+      const ptsM = (st.points || []).map((pt) => projectPanelPointToSectionM(st.panel, pt));
+      const refPts = polyM || ptsM;
+      const cM = refPts.reduce((acc, p) => ({ x: acc.x + p.x / refPts.length, y: acc.y + p.y / refPts.length }), { x: 0, y: 0 });
+      const radiusM = Math.max(0.35, (st.brushRadius || 28) / Math.max(20, geom.pxPerMeter));
+      const rockProps = makeElementRockProps(
+        st.rockName || st.rockType,
+        st.patternId || st.rockCode || st.rockType,
+        false,
+        st.customColor || st.fillColor || st.color
+      );
+      return { panel: st.panel, polyM, ptsM, cM, radiusM, rockProps };
+    });
+
+  const altCfg = round.alternateLithologyConfig;
+  const altGeomRef = getGeomForPanel('face');
+  const altActiveBands =
+    altCfg?.enabled && Array.isArray(altCfg.bands) && altCfg.bands.length > 0
+      ? altCfg.bands
+          .filter((b) => b.enabled !== false && (b.rockName || b.rockType))
+          .map((b) => ({
+            rockProps: makeElementRockProps(b.rockName || b.rockType, b.rockType, false, b.color),
+            thicknessM: Math.max(
+              0.35,
+              b.thicknessMeters || (b.thicknessPx || 45) / Math.max(20, altGeomRef.pxPerMeter)
+            ),
+            angleDeg: b.angleDeg ?? altCfg.angleDeg ?? 25,
+          }))
+      : altCfg?.enabled && Array.isArray(altCfg.rockTypes) && altCfg.rockTypes.length >= 2
+      ? altCfg.rockTypes.map((rt) => ({
+          rockProps: makeElementRockProps(rt, rt, false),
+          thicknessM: Math.max(0.45, (altCfg.spacingPx || 55) / Math.max(20, altGeomRef.pxPerMeter)),
+          angleDeg: altCfg.angleDeg ?? 25,
+        }))
+      : [];
+
+  const altPeriodM = altActiveBands.reduce((acc, b) => acc + b.thicknessM, 0);
+  const dominantRockProps = makeElementRockProps(lithoInfo.dominant, lithoInfo.shares[0]?.rockId, false);
 
   const meshDomain = buildConformalTunnelMesh({
     rawPerimeterMeters: rawPerimMeters,
@@ -2866,32 +3154,63 @@ export function runCompleteFemDemAnalysis(
     splHeightFromInvertM: isVertShaft ? spanWidthM / 2 : surfCfg.splHeightM,
     overburdenDepthM: pOverburden.value,
     isVertShaft,
-    lithologyAssigner: (_xM, _yM, fracFromTop) => {
-      const sh =
-        cumulativeLithoShares.find((s) => fracFromTop <= s.cumMax) ||
-        cumulativeLithoShares[cumulativeLithoShares.length - 1];
-      if (!sh) {
-        return {
-          lithologyName: lithoInfo.dominant,
-          lithologyColor: refLitho.colorHex,
-          eModulusMpa: pErm.value * 1000,
-          poissonRatio: pPoisson.value,
-          cohesionMpa: pCohesionRm.value,
-          frictionDeg: pFrictionRm.value,
-          unitWeightKnM3: pUnitWeight.value,
-          ucsCmMpa: sigmaCmEffective,
-        };
+    lithologyAssigner: (xM, yM, _fracFromTop) => {
+      // 1. Fault / Shear Zone Corridor along its true mapped apparent dip & thickness
+      for (const fz of spatialFaultZones) {
+        if (distPointToInfiniteLine2D(xM, yM, fz.cM.x, fz.cM.y, fz.appRad) <= fz.halfThickM) {
+          return makeElementRockProps(fz.label, 'fault_gouge', true);
+        }
       }
-      return {
-        lithologyName: sh.lithologyName,
-        lithologyColor: sh.colorHex,
-        eModulusMpa: sh.eMpa,
-        poissonRatio: sh.nu,
-        cohesionMpa: sh.cohesionMpa,
-        frictionDeg: sh.phiDeg,
-        unitWeightKnM3: sh.gammaKnM3,
-        ucsCmMpa: sh.ucsCmMpa,
-      };
+
+      // 2. Vein / Foliation Cross-Cutting Bands along mapped strike/dip
+      for (const vb of spatialVeinBands) {
+        if (distPointToInfiniteLine2D(xM, yM, vb.cM.x, vb.cM.y, vb.appRad) <= vb.halfThickM) {
+          return vb.rockProps;
+        }
+      }
+
+      // 3. Explicit Spatial Region Fills (polygons or brush regions projected radially outward from face/wall/crown)
+      if (spatialRegionFills.length > 0) {
+        // Project rock-mass point radially back toward the excavation perimeter envelope so surrounding rings match painted regions
+        const normScale = Math.max(
+          1,
+          Math.abs(xM) / Math.max(0.4, spanWidthM * 0.48),
+          Math.abs(yM) / Math.max(0.4, totalHeightM * 0.48)
+        );
+        const px = normScale > 1 ? xM / normScale : xM;
+        const py = normScale > 1 ? yM / normScale : yM;
+
+        for (let ri = spatialRegionFills.length - 1; ri >= 0; ri--) {
+          const rf = spatialRegionFills[ri];
+          if (rf.polyM && pointInPolygon2D(px, py, rf.polyM)) {
+            return rf.rockProps;
+          }
+          for (let pi = 0; pi < rf.ptsM.length; pi++) {
+            const p0 = rf.ptsM[pi];
+            const p1 = rf.ptsM[Math.min(rf.ptsM.length - 1, pi + 1)];
+            if (distPointToSeg2D(px, py, p0.x, p0.y, p1.x, p1.y) <= rf.radiusM) {
+              return rf.rockProps;
+            }
+          }
+        }
+      }
+
+      // 4. Dipping Sedimentary / Metamorphic Alternating Stratigraphic Bands
+      if (altActiveBands.length > 0 && altPeriodM > 0.1) {
+        const angRad = ((altActiveBands[0].angleDeg || 0) * Math.PI) / 180;
+        const coordAlongNormal = -xM * Math.sin(angRad) + yM * Math.cos(angRad);
+        const wrapped = ((coordAlongNormal % altPeriodM) + altPeriodM) % altPeriodM;
+        let accT = 0;
+        for (const ab of altActiveBands) {
+          accT += ab.thicknessM;
+          if (wrapped <= accT) {
+            return ab.rockProps;
+          }
+        }
+      }
+
+      // 5. Fallback when single unit or non-regional feed exists
+      return dominantRockProps;
     },
     plotW,
     svgH,
@@ -3216,19 +3535,19 @@ export function runCompleteFemDemAnalysis(
   const maxBoltAxialForceKn =
     supportBoltVectorsSvg.reduce((m, b) => Math.max(m, b.axialForceKn || 0), 0);
 
-  // 8. Real DEM Discontinuum Joint Network & FEM-Coupled Key-Block Limit-Equilibrium Solver (in True Metric Coordinates!)
+  // 8. Real DEM Discontinuum Joint Network & FEM-Coupled Key-Block Limit-Equilibrium Solver (Strictly Grounded in Fed Geology!)
   const setColors: Record<string, string> = {
     J1: '#ef4444',
     J2: '#38bdf8',
     J3: '#10b981',
     J4: '#f59e0b',
     'J-Random': '#c084fc',
+    'J-Bedding': '#eab308',
   };
 
   const demJointPlanes: DemJointPlane2D[] = [];
-  const driveAzimuthDeg = 0; // Cross-section normal relative to tunnel drive
 
-  // Helper to clip a metric infinite/long plane passing through (mx, my) at angle appRad to domain box
+  // Helper to clip a finite/traced plane centered at (mx, my) at angle appRad to domain box
   const buildJointSegmentInDomain = (mx: number, my: number, appRad: number, halfSpanM: number) => {
     const x1M = Math.max(-meshDomain.domHalfW * 0.95, Math.min(meshDomain.domHalfW * 0.95, mx - halfSpanM * Math.cos(appRad)));
     const y1M = Math.max(-meshDomain.domBotY * 0.92, Math.min(meshDomain.domTopY * 0.94, my - halfSpanM * Math.sin(appRad)));
@@ -3320,29 +3639,54 @@ export function runCompleteFemDemAnalysis(
     };
   };
 
-  // Map traced joints anchored around actual perimeter nodes
-  const tracedJoints = round.jointTraces || [];
-  tracedJoints.slice(0, 16).forEach((jt, idx) => {
-    const setRec = round.discontinuitySets?.[jt.setId];
-    const dipDeg = jt.dipAmount || (setRec ? (setRec.dipAmountFrom + setRec.dipAmountTo) / 2 : 64);
-    const dipDirDeg = jt.dipDirection || (setRec ? (setRec.dipDirectionFrom + setRec.dipDirectionTo) / 2 : 135);
-    const strikeDiffSin = Math.max(0.35, Math.abs(Math.sin(((dipDirDeg - driveAzimuthDeg) * Math.PI) / 180)));
-    const apparentDipRad = Math.atan(Math.tan((dipDeg * Math.PI) / 180) * strikeDiffSin) * (dipDirDeg > 180 ? -1 : 1);
-
-    const perimNode = meshDomain.nodeGrid[0][Math.floor((idx / Math.max(1, tracedJoints.length)) * meshDomain.nSectors) % meshDomain.nSectors];
-    const offsetOutM = 0.6 + (idx % 3) * 0.85;
-    const mx = perimNode.xM + Math.cos(perimNode.angleRad) * offsetOutM;
-    const my = perimNode.yM + Math.sin(perimNode.angleRad) * offsetOutM;
-    const lengthM = Number(
-      (jt.traceLengthM && jt.traceLengthM > 0.2 ? jt.traceLengthM : Math.max(2.0, avgPersistenceM)).toFixed(2)
+  // Push point outward onto surrounding rock wall if it lies inside cavity interior
+  const anchorToRockWallM = (rawM: MetricPoint2D, pushOutM = 0.65): MetricPoint2D => {
+    const rCenter = Math.hypot(rawM.x, rawM.y);
+    if (rCenter < 0.15) return { x: 0, y: totalHeightM * 0.5 + pushOutM };
+    const normR = Math.max(
+      Math.abs(rawM.x) / Math.max(0.4, spanWidthM * 0.5),
+      Math.abs(rawM.y) / Math.max(0.4, totalHeightM * 0.5)
     );
-    const seg = buildJointSegmentInDomain(mx, my, apparentDipRad, Math.min(4.2, Math.max(1.8, lengthM * 0.7)));
-    const mech = evaluateJointMechanics(mx, my, apparentDipRad, pJointJrc.value, pJointJcs.value, pJointFriction.value, pJointCohesion.value);
+    const scale = normR < 1.0 ? (1.0 / Math.max(0.25, normR)) : 1.0;
+    const bx = rawM.x * scale;
+    const by = rawM.y * scale;
+    const len = Math.max(0.2, Math.hypot(bx, by));
+    return {
+      x: bx + (bx / len) * pushOutM,
+      y: by + (by / len) * pushOutM,
+    };
+  };
+
+  // 8A. Real Fed Joint Traces at their True Mapped Positions & Orientations
+  const tracedJoints = (round.jointTraces || []).filter((jt) => !jt.isProjectedCut);
+  tracedJoints.slice(0, 24).forEach((jt, idx) => {
+    const setRec = round.discontinuitySets?.[jt.setId];
+    const dipDeg = jt.dipAmount || (setRec ? (setRec.dipAmountFrom + setRec.dipAmountTo) / 2 : 60);
+    const dipDirDeg = jt.dipDirection || (setRec ? (setRec.dipDirectionFrom + setRec.dipDirectionTo) / 2 : 135);
+    const ptsM = (jt.points || []).map((pt) => projectPanelPointToSectionM(jt.panel, pt));
+    const cRaw =
+      ptsM.length > 0
+        ? ptsM.reduce((acc, p) => ({ x: acc.x + p.x / ptsM.length, y: acc.y + p.y / ptsM.length }), { x: 0, y: 0 })
+        : { x: 0, y: totalHeightM * 0.5 };
+    const anchored = anchorToRockWallM(cRaw, 0.55);
+
+    const hasMeasuredDip = Boolean(jt.orientationMeasured || jt.dipAmount || setRec);
+    const apparentDipRad = hasMeasuredDip
+      ? computeApparentDipRad(dipDeg, dipDirDeg)
+      : ptsM.length >= 2
+      ? Math.atan2(ptsM[ptsM.length - 1].y - ptsM[0].y, ptsM[ptsM.length - 1].x - ptsM[0].x)
+      : computeApparentDipRad(dipDeg, dipDirDeg);
+
+    const lengthM = Number(
+      (jt.traceLengthM && jt.traceLengthM > 0.2 ? jt.traceLengthM : Math.max(1.8, avgPersistenceM)).toFixed(2)
+    );
+    const seg = buildJointSegmentInDomain(anchored.x, anchored.y, apparentDipRad, Math.min(4.2, Math.max(1.2, lengthM * 0.55)));
+    const mech = evaluateJointMechanics(anchored.x, anchored.y, apparentDipRad, pJointJrc.value, pJointJcs.value, pJointFriction.value, pJointCohesion.value);
 
     demJointPlanes.push({
       id: jt.id || `dem-j-${idx}`,
       setId: (jt.setId === 'unassigned' ? 'J-Random' : jt.setId) as FieldJointSetId,
-      label: `${jt.setId} (${Math.round(dipDirDeg)}°/${Math.round(dipDeg)}°)`,
+      label: `${jt.setId === 'unassigned' ? 'Trace' : jt.setId} (${Math.round(dipDirDeg)}°/${Math.round(dipDeg)}°)`,
       panel: jt.panel,
       x1Svg: seg.x1Svg,
       y1Svg: seg.y1Svg,
@@ -3372,28 +3716,81 @@ export function runCompleteFemDemAnalysis(
     });
   });
 
-  // Mapped 3D dip surfaces & faults
+  // 8B. Real Fed 3D Dip Plane Surfaces at their True Mapped Positions
+  mappedDipSurfaces
+    .filter((dp) => !dp.isProjectedCut)
+    .slice(0, 12)
+    .forEach((dp, idx) => {
+      const dipDeg = dp.dipAmount || 60;
+      const dipDirDeg = dp.dipDirection || 140;
+      const ptsM = (dp.points || []).map((pt) => projectPanelPointToSectionM(dp.panel, pt));
+      const cRaw =
+        ptsM.length > 0
+          ? ptsM.reduce((acc, p) => ({ x: acc.x + p.x / ptsM.length, y: acc.y + p.y / ptsM.length }), { x: 0, y: 0 })
+          : { x: 0, y: totalHeightM * 0.5 };
+      const anchored = anchorToRockWallM(cRaw, 0.7);
+      const appRad = computeApparentDipRad(dipDeg, dipDirDeg);
+      const seg = buildJointSegmentInDomain(anchored.x, anchored.y, appRad, Math.min(4.5, Math.max(1.8, avgPersistenceM * 0.65)));
+      const mech = evaluateJointMechanics(anchored.x, anchored.y, appRad, pJointJrc.value, pJointJcs.value, pJointFriction.value, pJointCohesion.value);
+
+      demJointPlanes.push({
+        id: dp.id || `dem-dp-${idx}`,
+        setId: (dp.setId === 'unassigned' ? 'J-Random' : dp.setId) as FieldJointSetId,
+        label: `${dp.label || 'Dip Surface'} (${Math.round(dipDirDeg)}°/${Math.round(dipDeg)}°)`,
+        panel: dp.panel,
+        x1Svg: seg.x1Svg,
+        y1Svg: seg.y1Svg,
+        x2Svg: seg.x2Svg,
+        y2Svg: seg.y2Svg,
+        dipDirectionDeg: Math.round(dipDirDeg),
+        dipAmountDeg: Math.round(dipDeg),
+        lengthMeters: Math.max(2.2, avgPersistenceM),
+        apertureMm: avgApertureMm,
+        jrc: pJointJrc.value,
+        jcsMpa: pJointJcs.value,
+        frictionDeg: pJointFriction.value,
+        cohesionKpa: pJointCohesion.value,
+        knGpaM: pJointKn.value,
+        ksGpaM: pJointKs.value,
+        normalStressMpa: Number(mech.sigmaNormalBef.toFixed(2)),
+        shearStressMpa: Number(mech.tauDrivingBef.toFixed(2)),
+        shearStrengthBeforeMpa: Number(mech.shearStrBef.toFixed(2)),
+        shearStrengthAfterMpa: Number(mech.shearStrAft.toFixed(2)),
+        apertureChangeBeforeMm: mech.openBef,
+        apertureChangeAfterMm: mech.openAft,
+        shearSlipBeforeMm: mech.slipBef,
+        shearSlipAfterMm: mech.slipAft,
+        jointFosBefore: mech.jFosBef,
+        jointFosAfter: mech.jFosAft,
+        color: setColors[dp.setId] || '#a855f7',
+      });
+    });
+
+  // 8C. Real Fed Faults & Shear Zones at their Exact Structural Locations
   (round.structuralFeatures || [])
     .filter((sf) => sf.featureType === 'fault' || sf.featureType === 'thrust_fault' || sf.featureType === 'shear_zone')
-    .slice(0, 4)
+    .slice(0, 6)
     .forEach((sf, idx) => {
       const dipDeg = sf.dipAmount || 68;
       const dipDirDeg = sf.dipDirection || 165;
-      const appRad = ((dipDeg * (dipDirDeg > 180 ? -1 : 1)) * Math.PI) / 180;
-      const perimNode = meshDomain.nodeGrid[0][Math.min(meshDomain.nSectors - 1, Math.floor((0.18 + idx * 0.22) * meshDomain.nSectors))];
-      const mx = perimNode.xM + Math.cos(perimNode.angleRad) * 1.1;
-      const my = perimNode.yM + Math.sin(perimNode.angleRad) * 1.1;
-      const seg = buildJointSegmentInDomain(mx, my, appRad, Math.max(3.8, avgPersistenceM));
+      const ptsM = (sf.points || []).map((pt) => projectPanelPointToSectionM(sf.panel, pt));
+      const cRaw =
+        ptsM.length > 0
+          ? ptsM.reduce((acc, p) => ({ x: acc.x + p.x / ptsM.length, y: acc.y + p.y / ptsM.length }), { x: 0, y: 0 })
+          : { x: 0, y: totalHeightM * 0.45 };
+      const anchored = anchorToRockWallM(cRaw, 0.8);
+      const appRad = computeApparentDipRad(dipDeg, dipDirDeg);
+      const seg = buildJointSegmentInDomain(anchored.x, anchored.y, appRad, Math.max(3.8, avgPersistenceM));
       const fJrc = Math.max(2, Number((pJointJrc.value * 0.65).toFixed(1)));
       const fJcs = Math.max(5, Number((pJointJcs.value * 0.6).toFixed(1)));
-      const fPhi = Math.max(15, Number((pJointFriction.value - 5).toFixed(1)));
-      const fCoh = Math.max(6, Number((pJointCohesion.value * 0.55).toFixed(0)));
-      const mech = evaluateJointMechanics(mx, my, appRad, fJrc, fJcs, fPhi, fCoh);
+      const fPhi = Math.max(14, Number((pJointFriction.value - 6).toFixed(1)));
+      const fCoh = Math.max(5, Number((pJointCohesion.value * 0.45).toFixed(0)));
+      const mech = evaluateJointMechanics(anchored.x, anchored.y, appRad, fJrc, fJcs, fPhi, fCoh);
 
       demJointPlanes.push({
         id: sf.id || `dem-sf-${idx}`,
         setId: 'J-Random',
-        label: `${sf.featureType.replace('_', ' ').toUpperCase()} (${Math.round(dipDirDeg)}°/${Math.round(dipDeg)}°)`,
+        label: `${sf.featureType.replace(/_/g, ' ').toUpperCase()} (${Math.round(dipDirDeg)}°/${Math.round(dipDeg)}°)`,
         panel: sf.panel,
         x1Svg: seg.x1Svg,
         y1Svg: seg.y1Svg,
@@ -3423,22 +3820,24 @@ export function runCompleteFemDemAnalysis(
       });
     });
 
-  // Add conjugate active discontinuity set traces intersecting crown & walls if fewer than 6 planes
-  if (demJointPlanes.length < 6) {
-    effectiveSetIds.forEach((setId, sIdx) => {
+  // 8D. Only when user explicitly logged Stage 5/6 Discontinuity Sets without drawing canvas traces, sample representative planes ONLY from those active sets (NEVER fabricate defaults when none exist)
+  if (demJointPlanes.length === 0 && activeSetIds.length > 0) {
+    activeSetIds.forEach((setId, sIdx) => {
       const setRec = round.discontinuitySets?.[setId];
-      const dipDeg = setRec ? (setRec.dipAmountFrom + setRec.dipAmountTo) / 2 : sIdx === 0 ? 64 : 56;
-      const dipDirDeg = setRec ? (setRec.dipDirectionFrom + setRec.dipDirectionTo) / 2 : sIdx === 0 ? 130 : 245;
-      const appRad = ((dipDeg * (sIdx % 2 === 0 ? 1 : -1)) * Math.PI) / 180;
-      for (let k = 0; k < 3; k++) {
-        const sIdxNode = Math.floor(((0.08 + k * 0.34 + sIdx * 0.14) % 1) * meshDomain.nSectors);
+      if (!setRec) return;
+      const dipDeg = (setRec.dipAmountFrom + setRec.dipAmountTo) / 2;
+      const dipDirDeg = (setRec.dipDirectionFrom + setRec.dipDirectionTo) / 2;
+      const appRad = computeApparentDipRad(dipDeg, dipDirDeg);
+      const zoneFracs = [0.22, 0.52];
+      zoneFracs.forEach((zFrac, k) => {
+        const sIdxNode = Math.floor(((zFrac + sIdx * 0.14) % 1) * meshDomain.nSectors);
         const perimNode = meshDomain.nodeGrid[0][sIdxNode];
-        const mx = perimNode.xM + Math.cos(perimNode.angleRad) * 0.95;
-        const my = perimNode.yM + Math.sin(perimNode.angleRad) * 0.95;
-        const seg = buildJointSegmentInDomain(mx, my, appRad, Math.min(3.6, Math.max(2.0, avgPersistenceM * 0.65)));
+        const mx = perimNode.xM + Math.cos(perimNode.angleRad) * 0.85;
+        const my = perimNode.yM + Math.sin(perimNode.angleRad) * 0.85;
+        const seg = buildJointSegmentInDomain(mx, my, appRad, Math.min(3.5, Math.max(1.8, avgPersistenceM * 0.6)));
         const mech = evaluateJointMechanics(mx, my, appRad, pJointJrc.value, pJointJcs.value, pJointFriction.value, pJointCohesion.value);
         demJointPlanes.push({
-          id: `synth-${setId}-${k}`,
+          id: `set-rep-${setId}-${k}`,
           setId,
           label: `${setId} (${Math.round(dipDirDeg)}°/${Math.round(dipDeg)}°)`,
           panel: perimNode.yM >= 0 ? 'crown' : perimNode.xM < 0 ? 'left_wall' : 'right_wall',
@@ -3468,21 +3867,23 @@ export function runCompleteFemDemAnalysis(
           jointFosAfter: mech.jFosAft,
           color: setColors[setId] || '#f59e0b',
         });
-      }
+      });
     });
   }
 
-  // 9. Goodman & Shi (1985) Key-Block Wedges Seated Flush on the EXACT Original Tunnel Perimeter + Coupled FEM Stress + Geometric Bolt Intersection
-  const set1 = effectiveSetIds[0] || 'J1';
-  const set2 = effectiveSetIds[1] || 'J2';
+  // 9. Goodman & Shi (1985) Key-Block Wedges Seated Flush on the EXACT Tunnel Perimeter — Generated ONLY When Fed Discontinuities Exist
+  const hasDemDiscontinuities =
+    demJointPlanes.length > 0 || activeSetIds.length > 0;
+  const set1 = effectiveSetIds[0] || demJointPlanes[0]?.setId || 'Trace';
+  const set2 = effectiveSetIds[1] || demJointPlanes[1]?.setId || set1;
   const set3 = effectiveSetIds[2] || set1;
 
   const set1Dip = round.discontinuitySets?.[set1]
     ? (round.discontinuitySets[set1].dipAmountFrom + round.discontinuitySets[set1].dipAmountTo) / 2
-    : 65;
+    : demJointPlanes[0]?.dipAmountDeg ?? 55;
   const set2Dip = round.discontinuitySets?.[set2]
     ? (round.discontinuitySets[set2].dipAmountFrom + round.discontinuitySets[set2].dipAmountTo) / 2
-    : 58;
+    : demJointPlanes[1]?.dipAmountDeg ?? set1Dip;
 
   const findNearestPerimNodeByAngle = (targetAngleRad: number) => {
     let best = meshDomain.nodeGrid[0][0];
@@ -3527,9 +3928,9 @@ export function runCompleteFemDemAnalysis(
       { x: pM.xM, y: pM.yM },
     ];
     const polySvg = polyM.map((p) => ({ x: metricToSvgX(p.x), y: metricToSvgY(p.y) }));
-    const perimWidthM = Number(Math.max(0.8, Math.hypot(pB.xM - pA.xM, pB.yM - pA.yM)).toFixed(2));
+    const perimWidthM = Number(Math.max(0.6, Math.hypot(pB.xM - pA.xM, pB.yM - pA.yM)).toFixed(2));
     const areaM2 = Number(
-      Math.max(0.35, Math.abs(
+      Math.max(0.25, Math.abs(
         0.5 * ((pA.xM * apexM.y - apexM.x * pA.yM) + (apexM.x * pB.yM - pB.xM * apexM.y) + (pB.xM * pA.yM - pA.xM * pB.yM))
       )).toFixed(2)
     );
@@ -3546,7 +3947,6 @@ export function runCompleteFemDemAnalysis(
       ).toFixed(1)
     );
 
-    // Sample coupled FEM confining stress around the wedge centroid!
     const centroidM = {
       x: polyM.reduce((a, p) => a + p.x, 0) / polyM.length,
       y: polyM.reduce((a, p) => a + p.y, 0) / polyM.length,
@@ -3565,7 +3965,6 @@ export function runCompleteFemDemAnalysis(
 
     const resistingForceBeforeKn = Number(((clampingResistKn + cohesionResistKn) * yieldRelaxFactor).toFixed(1));
 
-    // Exact geometric intersection count of active bolts piercing the wedge polygon!
     let boltsIntersectingCount = 0;
     let totalAnchoredBoltForceKn = 0;
     for (let bi = 0; bi < boltBarInputs.length; bi++) {
@@ -3583,7 +3982,6 @@ export function runCompleteFemDemAnalysis(
         }
       }
       if (crossesEdge || startInOrNear) {
-        // Verify anchor extends beyond the wedge back plane
         const anchoredBeyond = !pointInPolygon2D(b.x2M, b.y2M, polyM);
         const anchorEff = anchoredBeyond ? 1.0 : 0.28;
         if (crossesEdge) {
@@ -3624,10 +4022,9 @@ export function runCompleteFemDemAnalysis(
       y: metricToSvgY(centroidM.y),
     };
 
-    // Move vector points inward into the excavated tunnel void (-outNx, -outNy)
     const moveVec = {
       dx: Number((-outNx * 22).toFixed(1)),
-      dy: Number((outNy * 22).toFixed(1)), // SVG y is flipped (-outNy * -1 = +outNy)
+      dy: Number((outNy * 22).toFixed(1)),
     };
 
     return {
@@ -3662,65 +4059,88 @@ export function runCompleteFemDemAnalysis(
   };
 
   const crownApexDepthM = Number(
-    Math.max(1.0, Math.min(spanWidthM * 0.42, spanWidthM * 0.26 * Math.tan(((90 - (set1Dip + set2Dip) / 2) * Math.PI) / 180 + 0.35))).toFixed(2)
+    Math.max(0.75, Math.min(spanWidthM * 0.42, avgSpacingM * 1.65 * Math.tan(((90 - (set1Dip + set2Dip) / 2) * Math.PI) / 180 + 0.35))).toFixed(2)
   );
-  const leftWedgeDepthM = Number(Math.max(0.85, Math.min(totalHeightM * 0.36, totalHeightM * 0.24)).toFixed(2));
-  const rightWedgeDepthM = Number(Math.max(0.85, Math.min(totalHeightM * 0.34, totalHeightM * 0.22)).toFixed(2));
+  const leftWedgeDepthM = Number(Math.max(0.7, Math.min(totalHeightM * 0.36, avgSpacingM * 1.45)).toFixed(2));
+  const rightWedgeDepthM = Number(Math.max(0.7, Math.min(totalHeightM * 0.34, avgSpacingM * 1.35)).toFixed(2));
 
-  const demKeyBlocks: DemKeyBlock2D[] = isVertShaft
+  // Determine which perimeter zones have actual mapped discontinuity evidence (or >=2 active joint sets)
+  const hasCrownPlanes = demJointPlanes.some((j) => j.panel === 'crown' || j.panel === 'face') || activeSetIds.length >= 2;
+  const hasLeftPlanes = demJointPlanes.some((j) => j.panel === 'left_wall' || j.panel === 'shaft_wn') || activeSetIds.length >= 2;
+  const hasRightPlanes = demJointPlanes.some((j) => j.panel === 'right_wall' || j.panel === 'shaft_es') || activeSetIds.length >= 2;
+
+  const demKeyBlocks: DemKeyBlock2D[] = !hasDemDiscontinuities
+    ? []
+    : isVertShaft
     ? (() => {
         const qBlocks: DemKeyBlock2D[] = [];
         if (!isShaftHalfFace || shaftHalfSide === 'right_half') {
-          qBlocks.push(
-            buildExactPerimeterWedge('KB-NE', 'KB-1 NE (0°–90°) Quadrant Wedge', 'Right Sidewall', [set1, set2], 0.25, Math.PI / 4, 1.3, crownApexDepthM, 'Wedge Sliding', set1Dip),
-            buildExactPerimeterWedge('KB-ES', 'KB-2 ES (90°–180°) Quadrant Wedge', 'Right Sidewall', [set2, set3], -1.3, -Math.PI / 4, -0.25, rightWedgeDepthM, 'Wedge Sliding', set2Dip)
-          );
+          if (hasCrownPlanes || hasRightPlanes) {
+            qBlocks.push(
+              buildExactPerimeterWedge('KB-NE', 'KB-1 NE (0°–90°) Quadrant Wedge', 'Right Sidewall', [set1, set2], 0.25, Math.PI / 4, 1.3, crownApexDepthM, 'Wedge Sliding', set1Dip),
+              buildExactPerimeterWedge('KB-ES', 'KB-2 ES (90°–180°) Quadrant Wedge', 'Right Sidewall', [set2, set3], -1.3, -Math.PI / 4, -0.25, rightWedgeDepthM, 'Wedge Sliding', set2Dip)
+            );
+          }
         }
         if (!isShaftHalfFace || shaftHalfSide === 'left_half') {
-          qBlocks.push(
-            buildExactPerimeterWedge('KB-SW', 'KB-3 SW (180°–270°) Quadrant Wedge', 'Left Sidewall', [set1, set3], -Math.PI + 0.25, (-3 * Math.PI) / 4, -Math.PI / 2 - 0.25, leftWedgeDepthM, 'Planar Sliding', set1Dip),
-            buildExactPerimeterWedge('KB-WN', 'KB-4 WN (270°–360°) Quadrant Wedge', 'Left Sidewall', [set1, set2], Math.PI / 2 + 0.25, (3 * Math.PI) / 4, Math.PI - 0.25, leftWedgeDepthM, 'Wedge Sliding', set2Dip)
-          );
+          if (hasLeftPlanes || hasCrownPlanes) {
+            qBlocks.push(
+              buildExactPerimeterWedge('KB-SW', 'KB-3 SW (180°–270°) Quadrant Wedge', 'Left Sidewall', [set1, set3], -Math.PI + 0.25, (-3 * Math.PI) / 4, -Math.PI / 2 - 0.25, leftWedgeDepthM, 'Planar Sliding', set1Dip),
+              buildExactPerimeterWedge('KB-WN', 'KB-4 WN (270°–360°) Quadrant Wedge', 'Left Sidewall', [set1, set2], Math.PI / 2 + 0.25, (3 * Math.PI) / 4, Math.PI - 0.25, leftWedgeDepthM, 'Wedge Sliding', set2Dip)
+            );
+          }
         }
         return qBlocks;
       })()
     : [
-        buildExactPerimeterWedge(
-          'KB-CROWN',
-          mappingDomain === 'TUNNEL' ? 'KB-1 Crown Arch Wedge' : 'KB-1 Upper Crest Wedge',
-          mappingDomain === 'TUNNEL' ? 'Crown Arch' : 'Slope Batter',
-          [set1, set2],
-          Math.PI * 0.32,
-          Math.PI * 0.5,
-          Math.PI * 0.68,
-          crownApexDepthM,
-          mappingDomain === 'TUNNEL' ? 'Gravity Fall (Crown)' : 'Wedge Sliding',
-          68
-        ),
-        buildExactPerimeterWedge(
-          'KB-LEFT',
-          mappingDomain === 'TUNNEL' ? 'KB-2 Left Sidewall Wedge' : 'KB-2 Mid-Batter Planar Block',
-          'Left Sidewall',
-          [set1, set3],
-          Math.PI * 0.80,
-          Math.PI * 0.96,
-          -Math.PI * 0.86,
-          leftWedgeDepthM,
-          'Planar Sliding',
-          set1Dip
-        ),
-        buildExactPerimeterWedge(
-          'KB-RIGHT',
-          mappingDomain === 'TUNNEL' ? 'KB-3 Right Haunch / Wall Block' : 'KB-3 Toe Release Block',
-          'Right Sidewall',
-          [set2, set3],
-          -Math.PI * 0.14,
-          Math.PI * 0.04,
-          Math.PI * 0.20,
-          rightWedgeDepthM,
-          'Wedge Sliding',
-          set2Dip
-        ),
+        ...(hasCrownPlanes
+          ? [
+              buildExactPerimeterWedge(
+                'KB-CROWN',
+                mappingDomain === 'TUNNEL' ? 'KB-1 Crown Arch Wedge' : 'KB-1 Upper Crest Wedge',
+                mappingDomain === 'TUNNEL' ? 'Crown Arch' : 'Slope Batter',
+                [set1, set2],
+                Math.PI * 0.34,
+                Math.PI * 0.5,
+                Math.PI * 0.66,
+                crownApexDepthM,
+                mappingDomain === 'TUNNEL' ? 'Gravity Fall (Crown)' : 'Wedge Sliding',
+                (set1Dip + set2Dip) / 2
+              ),
+            ]
+          : []),
+        ...(hasLeftPlanes
+          ? [
+              buildExactPerimeterWedge(
+                'KB-LEFT',
+                mappingDomain === 'TUNNEL' ? 'KB-2 Left Sidewall Wedge' : 'KB-2 Mid-Batter Planar Block',
+                'Left Sidewall',
+                [set1, set3],
+                Math.PI * 0.80,
+                Math.PI * 0.96,
+                -Math.PI * 0.86,
+                leftWedgeDepthM,
+                'Planar Sliding',
+                set1Dip
+              ),
+            ]
+          : []),
+        ...(hasRightPlanes
+          ? [
+              buildExactPerimeterWedge(
+                'KB-RIGHT',
+                mappingDomain === 'TUNNEL' ? 'KB-3 Right Haunch / Wall Block' : 'KB-3 Toe Release Block',
+                'Right Sidewall',
+                [set2, set3],
+                -Math.PI * 0.14,
+                Math.PI * 0.04,
+                Math.PI * 0.20,
+                rightWedgeDepthM,
+                'Wedge Sliding',
+                set2Dip
+              ),
+            ]
+          : []),
       ];
 
   const sortedBlocksBefore = [...demKeyBlocks].sort((a, b) => a.fosBefore - b.fosBefore);
@@ -3728,32 +4148,39 @@ export function runCompleteFemDemAnalysis(
   const criticalBlockBefore = sortedBlocksBefore[0] || null;
   const criticalBlockAfter = sortedBlocksAfter[0] || null;
 
-  const minBlockFosBefore = criticalBlockBefore ? criticalBlockBefore.fosBefore : 1.5;
-  const minBlockFosAfter = criticalBlockAfter ? criticalBlockAfter.fosAfter : 1.8;
+  const minBlockFosBefore = criticalBlockBefore ? criticalBlockBefore.fosBefore : 0;
+  const minBlockFosAfter = criticalBlockAfter ? criticalBlockAfter.fosAfter : 0;
 
-  const maxJointOpeningBeforeMm = Number(
-    Math.max(...demJointPlanes.map((j) => j.apertureChangeBeforeMm), 0.15).toFixed(2)
-  );
-  const maxJointOpeningAfterMm = Number(
-    Math.max(...demJointPlanes.map((j) => j.apertureChangeAfterMm), 0.08).toFixed(2)
-  );
-  const maxJointSlipBeforeMm = Number(
-    Math.max(...demJointPlanes.map((j) => j.shearSlipBeforeMm), 0.2).toFixed(2)
-  );
-  const maxJointSlipAfterMm = Number(
-    Math.max(...demJointPlanes.map((j) => j.shearSlipAfterMm), 0.1).toFixed(2)
-  );
+  const maxJointOpeningBeforeMm =
+    demJointPlanes.length > 0
+      ? Number(Math.max(...demJointPlanes.map((j) => j.apertureChangeBeforeMm)).toFixed(2))
+      : 0;
+  const maxJointOpeningAfterMm =
+    demJointPlanes.length > 0
+      ? Number(Math.max(...demJointPlanes.map((j) => j.apertureChangeAfterMm)).toFixed(2))
+      : 0;
+  const maxJointSlipBeforeMm =
+    demJointPlanes.length > 0
+      ? Number(Math.max(...demJointPlanes.map((j) => j.shearSlipBeforeMm)).toFixed(2))
+      : 0;
+  const maxJointSlipAfterMm =
+    demJointPlanes.length > 0
+      ? Number(Math.max(...demJointPlanes.map((j) => j.shearSlipAfterMm)).toFixed(2))
+      : 0;
 
   // Replace summary continuum results with authentic 2D CST FEA solved metrics
   const femBeforeOut = femBeforeResolved;
   const femAfterOut = femAfterResolved;
 
   // 10. Coupled FEM + DEM Interaction Assessment
-  const maxWedgeApexDepthM = Math.max(...demKeyBlocks.map((b) => b.apexDepthMeters), 1.0);
+  const maxWedgeApexDepthM =
+    demKeyBlocks.length > 0
+      ? Math.max(...demKeyBlocks.map((b) => b.apexDepthMeters))
+      : 0;
   const doesPlasticZoneEnvelopWedgesBefore =
-    femBeforeOut.plasticZoneDepthMeters >= maxWedgeApexDepthM * 0.85;
+    demKeyBlocks.length > 0 && femBeforeOut.plasticZoneDepthMeters >= maxWedgeApexDepthM * 0.85;
   const doesPlasticZoneEnvelopWedgesAfter =
-    femAfterOut.plasticZoneDepthMeters >= maxWedgeApexDepthM * 0.85;
+    demKeyBlocks.length > 0 && femAfterOut.plasticZoneDepthMeters >= maxWedgeApexDepthM * 0.85;
 
   const governingDepthAfterM = Math.max(femAfterOut.plasticZoneDepthMeters, maxWedgeApexDepthM);
   const boltAnchorageMarginMeters = isSupportConfirmedInstalled
@@ -3762,24 +4189,29 @@ export function runCompleteFemDemAnalysis(
   const isBoltLengthAdequateForYieldAndWedge =
     isSupportConfirmedInstalled && boltAnchorageMarginMeters >= 0.5;
 
+  const effectiveDemFosBefore = demKeyBlocks.length > 0 ? minBlockFosBefore : femBeforeOut.continuumFactorOfSafety;
+  const effectiveDemFosAfter = demKeyBlocks.length > 0 ? minBlockFosAfter : femAfterOut.continuumFactorOfSafety;
+
   const combinedStabilityStatusBefore =
-    femBeforeOut.continuumFactorOfSafety < 1.05 || minBlockFosBefore < 1.05
+    femBeforeOut.continuumFactorOfSafety < 1.05 || effectiveDemFosBefore < 1.05
       ? 'CRITICAL INSTABILITY'
-      : femBeforeOut.continuumFactorOfSafety < 1.4 || minBlockFosBefore < 1.4
+      : femBeforeOut.continuumFactorOfSafety < 1.4 || effectiveDemFosBefore < 1.4
       ? 'MARGINAL / YIELDING'
       : 'STABLE';
 
   const combinedStabilityStatusAfter =
-    femAfterOut.continuumFactorOfSafety < 1.05 || minBlockFosAfter < 1.05
+    femAfterOut.continuumFactorOfSafety < 1.05 || effectiveDemFosAfter < 1.05
       ? 'CRITICAL INSTABILITY'
-      : femAfterOut.continuumFactorOfSafety < 1.4 || minBlockFosAfter < 1.4
+      : femAfterOut.continuumFactorOfSafety < 1.4 || effectiveDemFosAfter < 1.4
       ? 'MARGINAL / YIELDING'
       : 'STABLE';
 
   const engineeringSynthesis: string[] = [
-    `Logged Geological Reference Basis: ${loggedReferenceBasis.lithologyShares
-      .map((s) => `${s.rockName} (${s.weightPct}%)`)
-      .join(' + ')} | UCS Basis: ${loggedReferenceBasis.loggedUcsSourceLabel} (σ_ci = ${pIntactUcs.value} MPa, E_i = ${pIntactEi.value} GPa, m_i = ${pMi.value}) | Joint & Fault Basis: ${loggedReferenceBasis.loggedJointsSummaryLabel}.`,
+    `Logged Geological Reference Basis: ${
+      loggedReferenceBasis.lithologyShares.length > 0
+        ? loggedReferenceBasis.lithologyShares.map((s) => `${s.rockName} (${s.weightPct}%)`).join(' + ')
+        : 'Unmapped Rock Mass Baseline (Map Lithology on Face Canvas for spatially zoned E_rm/σ_ci)'
+    } | UCS Basis: ${loggedReferenceBasis.loggedUcsSourceLabel} (σ_ci = ${pIntactUcs.value} MPa, E_i = ${pIntactEi.value} GPa, m_i = ${pMi.value}) | Joint & Fault Basis: ${loggedReferenceBasis.loggedJointsSummaryLabel}.`,
     ...(isVertShaft && shaftBreakdown
       ? [
           `Vertical Shaft 4-Quadrant Geometry (ØD = ${shaftBreakdown.diameterM.toFixed(2)} m, C = πD = ${shaftBreakdown.circumferenceM.toFixed(2)} m, Quadrant Arc = ${shaftBreakdown.quadrantArcLengthM.toFixed(2)} m): ${
@@ -3790,9 +4222,11 @@ export function runCompleteFemDemAnalysis(
         ]
       : []),
     `2D CST Finite Element Solver ([K]{u}={F}, ${meshNodes.length} nodes / ${meshElements.length} triangles / ${meshNodes.length * 2} DOFs): Unsupported excavation produces crown/boundary max displacement u_max = ${femBeforeOut.maxDisplacementMm.toFixed(2)} mm (invert heave ${feaBefore.invertHeaveMm.toFixed(2)} mm), plastic depth d_p = ${femBeforeOut.plasticZoneDepthMeters.toFixed(2)} m, and FoS_FEM = ${femBeforeOut.continuumFactorOfSafety.toFixed(2)}.`,
-    `Coupled Discontinuum DEM (Goodman & Shi / Barton–Bandis): Mapped joint sets (${effectiveSetIds.join(', ')}) form ${demKeyBlocks.length} perimeter blocks seated on actual ${location?.shape || 'tunnel'} geometry; critical block is ${criticalBlockBefore?.label || 'Crown Wedge'} (apex ${maxWedgeApexDepthM.toFixed(2)} m, W = ${criticalBlockBefore?.weightKnPerM.toFixed(0)} kN/m) with unsupported FoS_DEM = ${minBlockFosBefore.toFixed(2)}.`,
+    demKeyBlocks.length > 0
+      ? `Coupled Discontinuum DEM (Goodman & Shi / Barton–Bandis): Fed discontinuities (${demJointPlanes.length} plane(s)) form ${demKeyBlocks.length} perimeter block(s) seated on actual ${location?.shape || 'tunnel'} geometry; critical block is ${criticalBlockBefore?.label || 'Key Block'} (apex ${maxWedgeApexDepthM.toFixed(2)} m, W = ${criticalBlockBefore?.weightKnPerM.toFixed(0)} kN/m) with unsupported FoS_DEM = ${minBlockFosBefore.toFixed(2)}.`
+      : `Coupled Discontinuum DEM: No discontinuity sets, joint traces, or fault planes are logged for this round — discrete DEM key-block wedges are inactive until joints/faults are mapped.`,
     isSupportConfirmedInstalled
-      ? `After-Support Coupled Effect: Installed ESWA support (${activeSystemsSummary.join(' + ')}) with ${boltBarInputs.length} bolt bar(s) (max axial load ${maxBoltAxialForceKn.toFixed(1)} kN) + perimeter liner reduces displacement to ${femAfterOut.maxDisplacementMm.toFixed(2)} mm (-${Math.max(0, Math.round(((femBeforeOut.maxDisplacementMm - femAfterOut.maxDisplacementMm) / Math.max(0.1, femBeforeOut.maxDisplacementMm)) * 100))}%) and raises critical block FoS_DEM from ${minBlockFosBefore.toFixed(2)} to ${minBlockFosAfter.toFixed(2)}.`
+      ? `After-Support Coupled Effect: Installed ESWA support (${activeSystemsSummary.join(' + ')}) with ${boltBarInputs.length} bolt bar(s) (max axial load ${maxBoltAxialForceKn.toFixed(1)} kN) + perimeter liner reduces displacement to ${femAfterOut.maxDisplacementMm.toFixed(2)} mm (-${Math.max(0, Math.round(((femBeforeOut.maxDisplacementMm - femAfterOut.maxDisplacementMm) / Math.max(0.1, femBeforeOut.maxDisplacementMm)) * 100))}%) and raises FoS_FEM from ${femBeforeOut.continuumFactorOfSafety.toFixed(2)} to ${femAfterOut.continuumFactorOfSafety.toFixed(2)}${demKeyBlocks.length > 0 ? ` (FoS_DEM: ${minBlockFosBefore.toFixed(2)} → ${minBlockFosAfter.toFixed(2)})` : ''}.`
       : `WARNING — No Installed Support Confirmed in Current Face Record: Enable rock bolts, shotcrete, or ribs in Stage 8 (Support System) to evaluate reinforced After-Support performance.`,
     isSupportConfirmedInstalled
       ? isBoltLengthAdequateForYieldAndWedge
@@ -4047,9 +4481,11 @@ export function exportStandaloneFemDemWordReport(
     )
     .join('');
 
-  const blockRowsHtml = result.demKeyBlocks
-    .map(
-      (b) => `
+  const blockRowsHtml =
+    result.demKeyBlocks.length > 0
+      ? result.demKeyBlocks
+          .map(
+            (b) => `
       <tr>
         <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${b.label}</td>
         <td style="border:1px solid #1e293b;padding:4px 6px;">${b.controllingSets.join(' × ')} (${b.failureMode})</td>
@@ -4057,12 +4493,16 @@ export function exportStandaloneFemDemWordReport(
         <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-weight:bold;text-align:right;color:${b.fosBefore < 1.1 ? '#be123c' : '#b45309'};">${b.fosBefore.toFixed(2)} (${b.statusBefore})</td>
         <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-weight:bold;text-align:right;color:${b.fosAfter >= 1.5 ? '#047857' : '#b45309'};">${b.fosAfter.toFixed(2)} (${b.statusAfter})</td>
       </tr>`
-    )
-    .join('');
+          )
+          .join('')
+      : `<tr><td colspan="5" style="border:1px solid #1e293b;padding:6px;text-align:center;color:#64748b;">No discontinuity sets, joint traces, or fault planes logged — DEM key-block wedges inactive.</td></tr>`;
 
-  const lithoSharesHtml = result.loggedReferenceBasis.lithologyShares
-    .map((s) => `${s.rockName} (${s.weightPct}% — ${s.rockFamily})`)
-    .join(' + ');
+  const lithoSharesHtml =
+    result.loggedReferenceBasis.lithologyShares.length > 0
+      ? result.loggedReferenceBasis.lithologyShares
+          .map((s) => `${s.rockName} (${s.weightPct}% — ${s.rockFamily})`)
+          .join(' + ')
+      : 'Unmapped Rock Mass Baseline';
 
   const html = `
   <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
@@ -4157,16 +4597,16 @@ export function exportStandaloneFemDemWordReport(
         <tr>
           <td><strong>DEM Critical Key-Block Factor of Safety (FoS_DEM)</strong></td>
           <td>ratio</td>
-          <td>${result.minBlockFosBefore.toFixed(2)}</td>
-          <td><strong>${result.minBlockFosAfter.toFixed(2)}</strong></td>
-          <td>+${(result.minBlockFosAfter - result.minBlockFosBefore).toFixed(2)}</td>
+          <td>${result.demKeyBlocks.length > 0 ? result.minBlockFosBefore.toFixed(2) : 'N/A (No Joints)'}</td>
+          <td><strong>${result.demKeyBlocks.length > 0 ? result.minBlockFosAfter.toFixed(2) : 'N/A (No Joints)'}</strong></td>
+          <td>${result.demKeyBlocks.length > 0 ? `+${(result.minBlockFosAfter - result.minBlockFosBefore).toFixed(2)}` : 'No DEM wedges'}</td>
         </tr>
         <tr>
           <td><strong>Max Joint Opening / Shear Slip (DEM)</strong></td>
           <td>mm</td>
-          <td>Open: ${result.maxJointOpeningBeforeMm} mm | Slip: ${result.maxJointSlipBeforeMm} mm</td>
-          <td><strong>Open: ${result.maxJointOpeningAfterMm} mm | Slip: ${result.maxJointSlipAfterMm} mm</strong></td>
-          <td>Joint interlock clamped</td>
+          <td>${result.demJointPlanes.length > 0 ? `Open: ${result.maxJointOpeningBeforeMm} mm | Slip: ${result.maxJointSlipBeforeMm} mm` : 'N/A (No Joints)'}</td>
+          <td><strong>${result.demJointPlanes.length > 0 ? `Open: ${result.maxJointOpeningAfterMm} mm | Slip: ${result.maxJointSlipAfterMm} mm` : 'N/A (No Joints)'}</strong></td>
+          <td>${result.demJointPlanes.length > 0 ? 'Joint interlock clamped' : 'Inactive'}</td>
         </tr>
       </tbody>
     </table>

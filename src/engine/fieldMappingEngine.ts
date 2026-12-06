@@ -661,7 +661,7 @@ export interface FieldSupportSystemConfig {
     | ''
     | string;
   userConfiguredSupport?: boolean;
-  supportBasis?: 'auto' | 'q_rmr' | 'nmt' | 'i_system';
+  supportBasis?: 'auto' | 'q' | 'rmr' | 'q_rmr' | 'nmt' | 'i_system';
   overrideReason?: string;
   rockClass?: string;
   customClassLabel?: string;
@@ -913,6 +913,7 @@ export interface FieldExcavationRound {
     gsi: boolean;
     iSystem?: boolean;
     protectionSupport?: boolean;
+    primarySystem?: 'q' | 'rmr' | 'nmt' | 'i_system';
   };
   reportColorMode?: 'color' | 'bw';
   /** Choosable Strip Align & Report Top Strip layout: 'continuous_cad' (one continuous uniform-height rectangle with zero gap, X=Perimeter, Y=Pull) or 'separated_boxes' (3 boxes with X=Pull, Y=Wall/Crown Length) */
@@ -4441,6 +4442,561 @@ export function computeFieldRmrValue(rmr?: Partial<FieldExcavationRound['rmrSyst
   return { totalRmr, rmrClass };
 }
 
+export type FieldNatmOrRmrClass = FieldNatmSupportClass;
+
+export function getRmrClassFromScore(
+  rmrTotal: number | null | undefined
+): FieldNatmOrRmrClass | null {
+  if (rmrTotal === null || rmrTotal === undefined || Number.isNaN(rmrTotal)) return null;
+  if (rmrTotal >= 81) return 'Class I';
+  if (rmrTotal >= 61) return 'Class II';
+  if (rmrTotal >= 41) return 'Class III';
+  if (rmrTotal >= 21) return 'Class IV';
+  return 'Class V';
+}
+
+export function getQStandardClassFromValue(
+  qValue: number | null | undefined
+): FieldNatmOrRmrClass | null {
+  if (qValue === null || qValue === undefined || Number.isNaN(qValue)) return null;
+  if (qValue >= 40) return 'Class I';
+  if (qValue >= 10) return 'Class II';
+  if (qValue >= 4) return 'Class III';
+  if (qValue >= 1) return 'Class IV';
+  return 'Class V';
+}
+
+export function buildRmr89SupportConfig(
+  curr: FieldSupportSystemConfig,
+  opts: {
+    rmrTotal: number | null | undefined;
+    overrideClass?: FieldNatmOrRmrClass;
+    isVerticalShaft?: boolean;
+    userConfigured?: boolean;
+  }
+): FieldSupportSystemConfig {
+  const cls: FieldNatmOrRmrClass =
+    opts.overrideClass || getRmrClassFromScore(opts.rmrTotal) || 'Class III';
+  const shaft = Boolean(opts.isVerticalShaft);
+  const fullScope: 'crown_and_wall' | 'crown_only' = 'crown_and_wall';
+  const crownOrShaft: 'crown_and_wall' | 'crown_only' = shaft ? 'crown_and_wall' : 'crown_only';
+
+  const base: FieldSupportSystemConfig = {
+    ...curr,
+    supportClass: cls,
+    supportBasis: 'rmr',
+    userConfiguredSupport: Boolean(opts.userConfigured),
+    protectionSupportEnabled: false,
+    forepolingEnabled: false,
+    pipeRoofingEnabled: false,
+    groutingEnabled: false,
+    wireMeshEnabled: false,
+    latticeGirderEnabled: false,
+    ismbEnabled: false,
+    steelRibType: 'none',
+    steelRibSpec: curr.ismbSpec || 'ISMB 150',
+    steelRibSpacingM: curr.ismbSpacingM || 1.0,
+  };
+
+  if (cls === 'Class I') {
+    return {
+      ...base,
+      rockBoltsEnabled: false,
+      rockBoltEnabled: false,
+      rockBoltScope: crownOrShaft,
+      rockBoltLengthM: 2.5,
+      rockBoltInPlaneSpacingM: 2.5,
+      rockBoltLongitudinalSpacingM: 2.5,
+      rockBoltSpacingInPlaneM: 2.5,
+      rockBoltSpacingPullM: 2.5,
+      shotcreteEnabled: false,
+      shotcreteScope: crownOrShaft,
+      shotcreteType: 'Plain',
+      shotcreteCrownThicknessMm: 0,
+      shotcreteWallThicknessMm: 0,
+      shotcreteThicknessMm: 0,
+      wireMeshScope: crownOrShaft,
+    };
+  }
+
+  if (cls === 'Class II') {
+    return {
+      ...base,
+      rockBoltsEnabled: true,
+      rockBoltEnabled: true,
+      rockBoltScope: crownOrShaft,
+      rockBoltType: '25mm SN Grouted Dowel',
+      rockBoltLengthM: 3.0,
+      rockBoltInPlaneSpacingM: 2.5,
+      rockBoltLongitudinalSpacingM: 2.5,
+      rockBoltSpacingInPlaneM: 2.5,
+      rockBoltSpacingPullM: 2.5,
+      shotcreteEnabled: true,
+      shotcreteScope: crownOrShaft,
+      shotcreteType: 'Plain',
+      shotcreteCrownThicknessMm: 50,
+      shotcreteWallThicknessMm: shaft ? 50 : 0,
+      shotcreteThicknessMm: 50,
+      wireMeshScope: crownOrShaft,
+    };
+  }
+
+  if (cls === 'Class III') {
+    return {
+      ...base,
+      rockBoltsEnabled: true,
+      rockBoltEnabled: true,
+      rockBoltScope: fullScope,
+      rockBoltType: '25mm SN Grouted Dowel',
+      rockBoltLengthM: 4.0,
+      rockBoltInPlaneSpacingM: 1.75,
+      rockBoltLongitudinalSpacingM: 1.75,
+      rockBoltSpacingInPlaneM: 1.75,
+      rockBoltSpacingPullM: 1.75,
+      wireMeshEnabled: true,
+      wireMeshScope: crownOrShaft,
+      shotcreteEnabled: true,
+      shotcreteScope: fullScope,
+      shotcreteType: 'SFRS',
+      shotcreteCrownThicknessMm: 100,
+      shotcreteWallThicknessMm: 50,
+      shotcreteThicknessMm: 100,
+    };
+  }
+
+  if (cls === 'Class IV') {
+    return {
+      ...base,
+      rockBoltsEnabled: true,
+      rockBoltEnabled: true,
+      rockBoltScope: fullScope,
+      rockBoltType: '25mm SN Grouted Dowel',
+      rockBoltLengthM: 4.5,
+      rockBoltInPlaneSpacingM: 1.25,
+      rockBoltLongitudinalSpacingM: 1.25,
+      rockBoltSpacingInPlaneM: 1.25,
+      rockBoltSpacingPullM: 1.25,
+      wireMeshEnabled: true,
+      wireMeshScope: fullScope,
+      shotcreteEnabled: true,
+      shotcreteScope: fullScope,
+      shotcreteType: 'SFRS',
+      shotcreteCrownThicknessMm: 150,
+      shotcreteWallThicknessMm: 100,
+      shotcreteThicknessMm: 150,
+      latticeGirderEnabled: true,
+      latticeGirderSpec: shaft ? '3-Bar Circular LG Ring' : '3-Bar LG 50×25×32mm',
+      latticeGirderSpacingM: 1.0,
+      steelRibType: 'lattice_girder',
+      steelRibSpec: shaft ? '3-Bar Circular LG Ring' : '3-Bar LG 50×25×32mm',
+      steelRibSpacingM: 1.0,
+    };
+  }
+
+  // Class V (RMR 0–20)
+  return {
+    ...base,
+    rockBoltsEnabled: true,
+    rockBoltEnabled: true,
+    rockBoltScope: fullScope,
+    rockBoltType: '25mm Swellex / SDA Bolt',
+    rockBoltLengthM: 5.5,
+    rockBoltInPlaneSpacingM: 1.0,
+    rockBoltLongitudinalSpacingM: 1.0,
+    rockBoltSpacingInPlaneM: 1.0,
+    rockBoltSpacingPullM: 1.0,
+    wireMeshEnabled: true,
+    wireMeshScope: fullScope,
+    shotcreteEnabled: true,
+    shotcreteScope: fullScope,
+    shotcreteType: 'SFRS',
+    shotcreteCrownThicknessMm: 200,
+    shotcreteWallThicknessMm: 150,
+    shotcreteThicknessMm: 200,
+    ismbEnabled: true,
+    ismbSpec: shaft ? 'ISMB 150 Curb Ring' : 'ISMB 150',
+    ismbSpacingM: 0.75,
+    steelRibType: 'ismb',
+    steelRibSpec: shaft ? 'ISMB 150 Curb Ring' : 'ISMB 150',
+    steelRibSpacingM: 0.75,
+    protectionSupportEnabled: true,
+    forepolingEnabled: true,
+    pipeRoofingEnabled: false,
+    groutingEnabled: false,
+  };
+}
+
+export function buildBartonQSystemSupportConfig(
+  curr: FieldSupportSystemConfig,
+  opts: {
+    qValue: number | null | undefined;
+    spanM?: number;
+    esr?: number;
+    mode?: 'q' | 'nmt';
+    overrideClass?: FieldNatmOrRmrClass;
+    overrideNmtCode?: FieldNmtClassItem['code'];
+    isVerticalShaft?: boolean;
+    userConfigured?: boolean;
+  }
+): FieldSupportSystemConfig {
+  const mode: 'q' | 'nmt' = opts.mode || 'q';
+  const shaft = Boolean(opts.isVerticalShaft);
+  const fullScope: 'crown_and_wall' | 'crown_only' = 'crown_and_wall';
+  const crownOrShaft: 'crown_and_wall' | 'crown_only' = shaft ? 'crown_and_wall' : 'crown_only';
+  const span = Math.max(2, opts.spanM || 8);
+  const esr = Math.max(0.5, opts.esr || 1.0);
+  const de = span / esr;
+  const qNum = opts.qValue !== null && opts.qValue !== undefined ? opts.qValue : null;
+
+  const base: FieldSupportSystemConfig = {
+    ...curr,
+    supportBasis: mode,
+    userConfiguredSupport: Boolean(opts.userConfigured),
+    protectionSupportEnabled: false,
+    forepolingEnabled: false,
+    pipeRoofingEnabled: false,
+    groutingEnabled: false,
+    wireMeshEnabled: false,
+    latticeGirderEnabled: false,
+    ismbEnabled: false,
+    steelRibType: 'none',
+    steelRibSpec: curr.ismbSpec || 'ISMB 150',
+    steelRibSpacingM: curr.ismbSpacingM || 1.0,
+  };
+
+  if (mode === 'nmt') {
+    const nmtItem =
+      (opts.overrideNmtCode
+        ? FIELD_NMT_ROCK_CLASSES.find((c) => c.code === opts.overrideNmtCode)
+        : null) || getNmtRockClassFromQ(qNum);
+    const code = nmtItem.code;
+    const boltLengthFromDe = Number(Math.max(2.5, Math.min(6.0, 2.0 + 0.15 * de)).toFixed(1));
+
+    if (code === 'A' || code === 'B' || code === 'C') {
+      return {
+        ...base,
+        supportClass: nmtItem.fullName,
+        rockBoltsEnabled: false,
+        rockBoltEnabled: false,
+        rockBoltScope: crownOrShaft,
+        rockBoltLengthM: Math.max(2.5, boltLengthFromDe - 0.5),
+        rockBoltInPlaneSpacingM: 2.5,
+        rockBoltLongitudinalSpacingM: 2.5,
+        rockBoltSpacingInPlaneM: 2.5,
+        rockBoltSpacingPullM: 2.5,
+        shotcreteEnabled: false,
+        shotcreteScope: crownOrShaft,
+        shotcreteType: 'SFRS',
+        shotcreteCrownThicknessMm: 0,
+        shotcreteWallThicknessMm: 0,
+        shotcreteThicknessMm: 0,
+        wireMeshScope: crownOrShaft,
+      };
+    }
+
+    if (code === 'D') {
+      return {
+        ...base,
+        supportClass: nmtItem.fullName,
+        rockBoltsEnabled: true,
+        rockBoltEnabled: true,
+        rockBoltScope: crownOrShaft,
+        rockBoltType: '25mm SN Grouted Dowel',
+        rockBoltLengthM: boltLengthFromDe,
+        rockBoltInPlaneSpacingM: 2.0,
+        rockBoltLongitudinalSpacingM: 2.0,
+        rockBoltSpacingInPlaneM: 2.0,
+        rockBoltSpacingPullM: 2.0,
+        shotcreteEnabled: de > 12,
+        shotcreteScope: crownOrShaft,
+        shotcreteType: 'SFRS',
+        shotcreteCrownThicknessMm: de > 12 ? 40 : 0,
+        shotcreteWallThicknessMm: 0,
+        shotcreteThicknessMm: de > 12 ? 40 : 0,
+      };
+    }
+
+    if (code === 'E') {
+      return {
+        ...base,
+        supportClass: nmtItem.fullName,
+        rockBoltsEnabled: true,
+        rockBoltEnabled: true,
+        rockBoltScope: fullScope,
+        rockBoltType: '25mm SN Grouted Dowel',
+        rockBoltLengthM: boltLengthFromDe,
+        rockBoltInPlaneSpacingM: 1.7,
+        rockBoltLongitudinalSpacingM: 1.7,
+        rockBoltSpacingInPlaneM: 1.7,
+        rockBoltSpacingPullM: 1.7,
+        shotcreteEnabled: true,
+        shotcreteScope: crownOrShaft,
+        shotcreteType: 'SFRS',
+        shotcreteCrownThicknessMm: 50,
+        shotcreteWallThicknessMm: shaft ? 50 : 0,
+        shotcreteThicknessMm: 50,
+      };
+    }
+
+    if (code === 'F') {
+      return {
+        ...base,
+        supportClass: nmtItem.fullName,
+        rockBoltsEnabled: true,
+        rockBoltEnabled: true,
+        rockBoltScope: fullScope,
+        rockBoltType: '25mm SN Grouted Dowel',
+        rockBoltLengthM: Math.max(3.5, boltLengthFromDe),
+        rockBoltInPlaneSpacingM: 1.5,
+        rockBoltLongitudinalSpacingM: 1.5,
+        rockBoltSpacingInPlaneM: 1.5,
+        rockBoltSpacingPullM: 1.5,
+        wireMeshEnabled: true,
+        wireMeshScope: crownOrShaft,
+        shotcreteEnabled: true,
+        shotcreteScope: fullScope,
+        shotcreteType: 'SFRS',
+        shotcreteCrownThicknessMm: 75,
+        shotcreteWallThicknessMm: 50,
+        shotcreteThicknessMm: 75,
+      };
+    }
+
+    if (code === 'G') {
+      return {
+        ...base,
+        supportClass: nmtItem.fullName,
+        rockBoltsEnabled: true,
+        rockBoltEnabled: true,
+        rockBoltScope: fullScope,
+        rockBoltType: '25mm SN Grouted Dowel',
+        rockBoltLengthM: Math.max(4.0, boltLengthFromDe + 0.5),
+        rockBoltInPlaneSpacingM: 1.2,
+        rockBoltLongitudinalSpacingM: 1.2,
+        rockBoltSpacingInPlaneM: 1.2,
+        rockBoltSpacingPullM: 1.2,
+        wireMeshEnabled: true,
+        wireMeshScope: fullScope,
+        shotcreteEnabled: true,
+        shotcreteScope: fullScope,
+        shotcreteType: 'SFRS',
+        shotcreteCrownThicknessMm: 120,
+        shotcreteWallThicknessMm: 90,
+        shotcreteThicknessMm: 120,
+        latticeGirderEnabled: true,
+        latticeGirderSpec: shaft ? '3-Bar Circular LG Ring' : '3-Bar LG / RRS-I',
+        latticeGirderSpacingM: 1.2,
+        steelRibType: 'lattice_girder',
+        steelRibSpec: shaft ? '3-Bar Circular LG Ring' : '3-Bar LG / RRS-I',
+        steelRibSpacingM: 1.2,
+      };
+    }
+
+    if (code === 'H') {
+      return {
+        ...base,
+        supportClass: nmtItem.fullName,
+        rockBoltsEnabled: true,
+        rockBoltEnabled: true,
+        rockBoltScope: fullScope,
+        rockBoltType: '25mm Swellex / SDA Bolt',
+        rockBoltLengthM: Math.max(4.5, boltLengthFromDe + 0.5),
+        rockBoltInPlaneSpacingM: 1.0,
+        rockBoltLongitudinalSpacingM: 1.0,
+        rockBoltSpacingInPlaneM: 1.0,
+        rockBoltSpacingPullM: 1.0,
+        wireMeshEnabled: true,
+        wireMeshScope: fullScope,
+        shotcreteEnabled: true,
+        shotcreteScope: fullScope,
+        shotcreteType: 'SFRS',
+        shotcreteCrownThicknessMm: 175,
+        shotcreteWallThicknessMm: 140,
+        shotcreteThicknessMm: 175,
+        ismbEnabled: true,
+        ismbSpec: shaft ? 'ISMB 150 Curb Ring' : 'ISMB 150 / RRS-II',
+        ismbSpacingM: 0.8,
+        steelRibType: 'ismb',
+        steelRibSpec: shaft ? 'ISMB 150 Curb Ring' : 'ISMB 150 / RRS-II',
+        steelRibSpacingM: 0.8,
+        protectionSupportEnabled: true,
+        forepolingEnabled: true,
+        pipeRoofingEnabled: false,
+        groutingEnabled: false,
+      };
+    }
+
+    // Class I (Exceptionally Poor)
+    return {
+      ...base,
+      supportClass: nmtItem.fullName,
+      rockBoltsEnabled: true,
+      rockBoltEnabled: true,
+      rockBoltScope: fullScope,
+      rockBoltType: '32mm Self-Drilling Anchor (SDA)',
+      rockBoltLengthM: 6.0,
+      rockBoltInPlaneSpacingM: 1.0,
+      rockBoltLongitudinalSpacingM: 1.0,
+      rockBoltSpacingInPlaneM: 1.0,
+      rockBoltSpacingPullM: 1.0,
+      wireMeshEnabled: true,
+      wireMeshScope: fullScope,
+      shotcreteEnabled: true,
+      shotcreteScope: fullScope,
+      shotcreteType: 'SFRS',
+      shotcreteCrownThicknessMm: 250,
+      shotcreteWallThicknessMm: 200,
+      shotcreteThicknessMm: 250,
+      ismbEnabled: true,
+      ismbSpec: shaft ? 'ISMB 200 Curb Ring' : 'ISMB 200 / Heavy RRS-III',
+      ismbSpacingM: 0.6,
+      steelRibType: 'ismb',
+      steelRibSpec: shaft ? 'ISMB 200 Curb Ring' : 'ISMB 200 / Heavy RRS-III',
+      steelRibSpacingM: 0.6,
+      protectionSupportEnabled: true,
+      forepolingEnabled: true,
+      pipeRoofingEnabled: true,
+      groutingEnabled: true,
+    };
+  }
+
+  // Standard Barton Q-System Mode ('q') mapped strictly from Q-value to Class I–V
+  const cls: FieldNatmOrRmrClass =
+    opts.overrideClass || getQStandardClassFromValue(qNum) || 'Class III';
+  const boltLenQ = Number(Math.max(2.5, Math.min(6.0, 2.0 + 0.15 * de)).toFixed(1));
+
+  if (cls === 'Class I') {
+    return {
+      ...base,
+      supportClass: 'Class I',
+      rockBoltsEnabled: false,
+      rockBoltEnabled: false,
+      rockBoltScope: crownOrShaft,
+      rockBoltLengthM: Math.max(2.5, boltLenQ - 0.5),
+      rockBoltInPlaneSpacingM: 2.5,
+      rockBoltLongitudinalSpacingM: 2.5,
+      rockBoltSpacingInPlaneM: 2.5,
+      rockBoltSpacingPullM: 2.5,
+      shotcreteEnabled: false,
+      shotcreteScope: crownOrShaft,
+      shotcreteType: 'SFRS',
+      shotcreteCrownThicknessMm: 0,
+      shotcreteWallThicknessMm: 0,
+      shotcreteThicknessMm: 0,
+    };
+  }
+
+  if (cls === 'Class II') {
+    return {
+      ...base,
+      supportClass: 'Class II',
+      rockBoltsEnabled: true,
+      rockBoltEnabled: true,
+      rockBoltScope: crownOrShaft,
+      rockBoltType: '25mm SN Grouted Dowel',
+      rockBoltLengthM: boltLenQ,
+      rockBoltInPlaneSpacingM: 2.0,
+      rockBoltLongitudinalSpacingM: 2.0,
+      rockBoltSpacingInPlaneM: 2.0,
+      rockBoltSpacingPullM: 2.0,
+      shotcreteEnabled: false,
+      shotcreteScope: crownOrShaft,
+      shotcreteType: 'SFRS',
+      shotcreteCrownThicknessMm: 0,
+      shotcreteWallThicknessMm: 0,
+      shotcreteThicknessMm: 0,
+    };
+  }
+
+  if (cls === 'Class III') {
+    return {
+      ...base,
+      supportClass: 'Class III',
+      rockBoltsEnabled: true,
+      rockBoltEnabled: true,
+      rockBoltScope: fullScope,
+      rockBoltType: '25mm SN Grouted Dowel',
+      rockBoltLengthM: Math.max(3.5, boltLenQ),
+      rockBoltInPlaneSpacingM: 1.6,
+      rockBoltLongitudinalSpacingM: 1.6,
+      rockBoltSpacingInPlaneM: 1.6,
+      rockBoltSpacingPullM: 1.6,
+      wireMeshEnabled: true,
+      wireMeshScope: crownOrShaft,
+      shotcreteEnabled: true,
+      shotcreteScope: crownOrShaft,
+      shotcreteType: 'SFRS',
+      shotcreteCrownThicknessMm: 60,
+      shotcreteWallThicknessMm: shaft ? 60 : 0,
+      shotcreteThicknessMm: 60,
+    };
+  }
+
+  if (cls === 'Class IV') {
+    return {
+      ...base,
+      supportClass: 'Class IV',
+      rockBoltsEnabled: true,
+      rockBoltEnabled: true,
+      rockBoltScope: fullScope,
+      rockBoltType: '25mm SN Grouted Dowel',
+      rockBoltLengthM: Math.max(4.0, boltLenQ + 0.5),
+      rockBoltInPlaneSpacingM: 1.3,
+      rockBoltLongitudinalSpacingM: 1.3,
+      rockBoltSpacingInPlaneM: 1.3,
+      rockBoltSpacingPullM: 1.3,
+      wireMeshEnabled: true,
+      wireMeshScope: fullScope,
+      shotcreteEnabled: true,
+      shotcreteScope: fullScope,
+      shotcreteType: 'SFRS',
+      shotcreteCrownThicknessMm: 100,
+      shotcreteWallThicknessMm: 75,
+      shotcreteThicknessMm: 100,
+      latticeGirderEnabled: true,
+      latticeGirderSpec: shaft ? '3-Bar Circular LG Ring' : '3-Bar LG 50×25×32mm',
+      latticeGirderSpacingM: 1.2,
+      steelRibType: 'lattice_girder',
+      steelRibSpec: shaft ? '3-Bar Circular LG Ring' : '3-Bar LG 50×25×32mm',
+      steelRibSpacingM: 1.2,
+    };
+  }
+
+  // Class V (Q < 1.0)
+  const ultraPoorQ = qNum !== null && qNum < 0.05;
+  return {
+    ...base,
+    supportClass: 'Class V',
+    rockBoltsEnabled: true,
+    rockBoltEnabled: true,
+    rockBoltScope: fullScope,
+    rockBoltType: ultraPoorQ ? '32mm Self-Drilling Anchor (SDA)' : '25mm Swellex / SDA Bolt',
+    rockBoltLengthM: Math.max(5.0, boltLenQ + 1.0),
+    rockBoltInPlaneSpacingM: 1.0,
+    rockBoltLongitudinalSpacingM: 1.0,
+    rockBoltSpacingInPlaneM: 1.0,
+    rockBoltSpacingPullM: 1.0,
+    wireMeshEnabled: true,
+    wireMeshScope: fullScope,
+    shotcreteEnabled: true,
+    shotcreteScope: fullScope,
+    shotcreteType: 'SFRS',
+    shotcreteCrownThicknessMm: 180,
+    shotcreteWallThicknessMm: 140,
+    shotcreteThicknessMm: 180,
+    ismbEnabled: true,
+    ismbSpec: shaft ? 'ISMB 150 Curb Ring' : 'ISMB 150',
+    ismbSpacingM: 0.75,
+    steelRibType: 'ismb',
+    steelRibSpec: shaft ? 'ISMB 150 Curb Ring' : 'ISMB 150',
+    steelRibSpacingM: 0.75,
+    protectionSupportEnabled: true,
+    forepolingEnabled: true,
+    pipeRoofingEnabled: ultraPoorQ,
+    groutingEnabled: ultraPoorQ,
+  };
+}
+
 export interface JunctionGeotechnicalAdjustment {
   baselineQ: number | null;
   baselineQClass: string;
@@ -7268,12 +7824,12 @@ export function buildFieldMappingTwoPageWordHtml(
             : ''
         }
         ${
-          !isSurface && (sup.protectionSupportEnabled || selClass.protectionSupport)
+          !isSurface && (sup.protectionSupportEnabled || sup.forepolingEnabled || sup.pipeRoofingEnabled || sup.groutingEnabled || selClass.protectionSupport)
             ? `<tr>
           <th style="background:#f1f5f9;">Protection / Cavity Support</th>
           <td colspan="7">
             ${[
-              sup.forepolingEnabled !== false
+              sup.forepolingEnabled
                 ? `<strong>Forepoling:</strong> ${sup.forepolingType || 'Grouted Rebar Spiles'} Ø${sup.forepolingDiameterMm ?? 32}mm, L=${sup.forepolingLengthM ?? 4.0}m @ ${sup.forepolingSpacingCm ?? 30}cm c/c`
                 : null,
               sup.pipeRoofingEnabled
@@ -8642,9 +9198,9 @@ export async function exportFieldMappingTwoPagePdfSheet(
     );
   } else {
     // Protection Support / Canopy details if enabled (Tunnel only)
-    if (sup.protectionSupportEnabled || selClass.protectionSupport) {
+    if (sup.protectionSupportEnabled || sup.forepolingEnabled || sup.pipeRoofingEnabled || sup.groutingEnabled || selClass.protectionSupport) {
       const protParts = [
-        sup.forepolingEnabled !== false
+        sup.forepolingEnabled
           ? `Forepoling: ${sup.forepolingType || 'Grouted Rebar Spiles'} Ø${sup.forepolingDiameterMm ?? 32}mm, L=${sup.forepolingLengthM ?? 4.0}m @ ${sup.forepolingSpacingCm ?? 30}cm`
           : null,
         sup.pipeRoofingEnabled

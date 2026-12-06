@@ -61,11 +61,13 @@ import {
   exportFieldMappingTwoPagePdfSheet,
 } from '../engine/fieldMappingEngine';
 
+import { IndustryMode } from '../types/tunnel';
+
 export interface DeviceIdHeaderWidgetProps {
   onWorkspaceDataImported?: () => void;
   onDataImported?: () => void;
   compact?: boolean;
-  industryMode?: 'NATM' | 'TBM' | 'MINING';
+  industryMode?: IndustryMode;
   onlyAutoUpdate?: boolean;
 }
 

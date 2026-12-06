@@ -44,6 +44,8 @@ import {
   routeToIsolatedMiningVault,
   routeToIsolatedTbmVault,
 } from './universalDataRouterEngine';
+import { flushIdleSaves } from './fastAsyncStorageEngine';
+export { loadSurfaceMappingResumeState } from './surfaceMappingEngine';
 
 const FIELD_RESUME_STORAGE_KEY = 'eswa_field_mapping_resume_state_v1';
 const PHOTOGRAMMETRY_RESUME_STORAGE_KEY = 'eswa_photogrammetry_resume_state_v1';
@@ -614,6 +616,7 @@ export function countAllPhotosInStore(
 export function buildCompleteEswaAppPackage(
   user?: { email?: string | null; displayName?: string | null } | null
 ): EswaCompleteAppPackage {
+  flushIdleSaves();
   const fieldMappingStore = loadFieldMappingStore();
   const fieldResumeState = loadFieldMappingResumeState();
   const photogrammetrySavedProjects = loadSavedProjectsFromMemory();
@@ -671,13 +674,25 @@ export function buildCompleteEswaAppPackage(
     'eswa_geotechnical_borehole_records_v2_clean',
     []
   );
-  const coreLoggingByMode = collectByPrefixes(['eswa_core_logging_']);
+  const coreLoggingByMode = collectByPrefixes([
+    'eswa_core_logs_',
+    'eswa_core_logging_',
+    'eswa_active_borehole_id_',
+  ]);
   const tunnelMonitoringMap = collectByPrefixes(['eswa_tunnel_monitoring_v2']);
   const blastReadinessHistory = readJsonSafe<any[]>('eswa_blast_standup_history_v1', []);
   const blastSavedShapes = readJsonSafe<any[]>('eswa_blast_calc_saved_shapes_v1', []);
   const tbmVaultData = collectByPrefixes(['eswa_tbm_']);
   const miningVaultData = collectByPrefixes(['eswa_mining_']);
-  const surfaceMappingData = collectByPrefixes(['eswa_surface_mapping_']);
+  const surfaceMappingData = collectByPrefixes([
+    'eswa_surface_mapping_',
+    'eswa_apk_surface_mapping_',
+    'eswa_surface_geometry_',
+    'eswa_field_mapping_resume_state_bench_',
+    'eswa_field_mapping_resume_state_trench_',
+    'eswa_field_mapping_resume_state_slope_',
+    'eswa_field_mapping_resume_state_rock_surface_',
+  ]);
 
   return {
     packageType: 'ESWA_COMPLETE_APP_PACKAGE_V1',
@@ -1048,8 +1063,43 @@ export function applyImportedEswaPayload(
                 existingObj = {};
               }
             }
-            const mergedObj = { ...existingObj, ...val };
-            localStorage.setItem(k, JSON.stringify(mergedObj));
+            if (
+              mode === 'merge' &&
+              Array.isArray(val.projects) &&
+              Array.isArray(val.rounds) &&
+              Array.isArray(existingObj.projects) &&
+              Array.isArray(existingObj.rounds)
+            ) {
+              const projMap = new Map<string, any>();
+              for (const p of existingObj.projects) {
+                if (p?.id) projMap.set(p.id, { ...p, locations: [...(p.locations || [])] });
+              }
+              for (const incP of val.projects) {
+                if (!incP?.id) continue;
+                const prevP = projMap.get(incP.id);
+                if (!prevP) {
+                  projMap.set(incP.id, incP);
+                } else {
+                  const locMap = new Map<string, any>();
+                  for (const l of prevP.locations || []) if (l?.id) locMap.set(l.id, l);
+                  for (const incL of incP.locations || []) if (incL?.id) locMap.set(incL.id, incL);
+                  projMap.set(incP.id, { ...prevP, ...incP, locations: Array.from(locMap.values()) });
+                }
+              }
+              const rndMap = new Map<string, any>();
+              for (const r of existingObj.rounds) if (r?.id) rndMap.set(r.id, r);
+              for (const r of val.rounds) if (r?.id) rndMap.set(r.id, r);
+              const mergedStore = {
+                ...existingObj,
+                ...val,
+                projects: Array.from(projMap.values()),
+                rounds: Array.from(rndMap.values()),
+              };
+              localStorage.setItem(k, JSON.stringify(mergedStore));
+            } else {
+              const mergedObj = { ...existingObj, ...val };
+              localStorage.setItem(k, JSON.stringify(mergedObj));
+            }
           } else if (val !== undefined && val !== null) {
             localStorage.setItem(k, String(val));
           }
@@ -1071,16 +1121,35 @@ export function applyImportedEswaPayload(
     mergeKeyedMapIntoStorage(parsed.miningVaultData);
     mergeKeyedMapIntoStorage(parsed.surfaceMappingData);
 
+    const surfaceRoundsImportedCount = parsed.surfaceMappingData
+      ? Object.entries(parsed.surfaceMappingData).reduce((acc, [key, storeVal]) => {
+          if (key.includes('surface_mapping_store_') && storeVal && Array.isArray((storeVal as any).rounds)) {
+            return acc + (storeVal as any).rounds.length;
+          }
+          return acc;
+        }, 0)
+      : 0;
+    const coreLogsImportedCount =
+      (Array.isArray(parsed.coreLoggingRecords) ? parsed.coreLoggingRecords.length : 0) +
+      (parsed.coreLoggingByMode
+        ? Object.entries(parsed.coreLoggingByMode).reduce((acc, [key, arrVal]) => {
+            if (key.startsWith('eswa_core_logs_') && Array.isArray(arrVal)) {
+              return acc + arrVal.length;
+            }
+            return acc;
+          }, 0)
+        : 0);
+
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('eswa-workspace-synced'));
     }
 
     return {
-      fieldRoundsImported,
+      fieldRoundsImported: fieldRoundsImported + surfaceRoundsImportedCount,
       fieldProjectsImported,
       photogrammetryFacesImported,
       photosImportedCount,
-      message: `Synced ESWA Workspace: ${fieldRoundsImported} Field Round(s), ${photogrammetryFacesImported} Photogrammetry Face(s), ${Array.isArray(parsed.coreLoggingRecords) ? parsed.coreLoggingRecords.length : 0} Core Log(s), and ${photosImportedCount} Photo(s).`,
+      message: `Synced ESWA Workspace: ${fieldRoundsImported} Underground Round(s), ${surfaceRoundsImportedCount} Surface Record(s), ${photogrammetryFacesImported} Photogrammetry Face(s), ${coreLogsImportedCount} Core Log(s), and ${photosImportedCount} Photo(s).`,
     };
   }
 

@@ -66,6 +66,11 @@ import {
   FIELD_NMT_ROCK_CLASSES,
   FieldNmtClassItem,
   getNmtRockClassFromQ,
+  FieldNatmOrRmrClass,
+  getRmrClassFromScore,
+  getQStandardClassFromValue,
+  buildRmr89SupportConfig,
+  buildBartonQSystemSupportConfig,
 } from '../engine/fieldMappingEngine';
 import {
   MappingDomainType,
@@ -1191,7 +1196,12 @@ export function buildSupportRecommendationText(
         : `${next.spotBolts.length} Spot Bolt(s)`
     );
   }
-  if (next.protectionSupportEnabled) {
+  if (
+    next.protectionSupportEnabled ||
+    next.forepolingEnabled ||
+    next.pipeRoofingEnabled ||
+    next.groutingEnabled
+  ) {
     const protItems: string[] = [];
     if (next.forepolingEnabled) {
       protItems.push(
@@ -1227,6 +1237,9 @@ export function buildSupportRecommendationText(
       parts.push(`[${next.protectionSupportMode || 'Protection / Cavity Support'}: ${protItems.join('; ')}]`);
     }
   }
+  if (parts.length === 1) {
+    parts.push('Unsupported / Spot Bolting as Required (Self-Supporting Rock Mass)');
+  }
   const baseText = parts.join(' + ');
   if (next.supportBasis === 'i_system') {
     const iValStr =
@@ -1234,6 +1247,18 @@ export function buildSupportRecommendationText(
         ? ` ((I)=${round.iSystemValue}%)`
         : '';
     return `[I-System 2021${iValStr}] ${baseText}`;
+  }
+  if (next.supportBasis === 'rmr') {
+    const rmrVal = round ? computeFieldRmrValue(round.rmrSystem).totalRmr : null;
+    return `[RMR89 Bieniawski${rmrVal !== null ? ` (RMR=${rmrVal})` : ''}] ${baseText}`;
+  }
+  if (next.supportBasis === 'q') {
+    const qVal = round ? computeFieldQValue(round.qSystem).qValue : null;
+    return `[Barton Q-System${qVal !== null ? ` (Q=${qVal})` : ''}] ${baseText}`;
+  }
+  if (next.supportBasis === 'nmt') {
+    const qVal = round ? computeFieldQValue(round.qSystem).qValue : null;
+    return `[NMT Q-Chart${qVal !== null ? ` (Q=${qVal})` : ''}] ${baseText}`;
   }
   return baseText;
 }
@@ -1850,7 +1875,12 @@ export const FieldProtectionCavitySupportDesigner: React.FC<{
   round?: FieldExcavationRound;
   showLiveDrawing?: boolean;
 }> = ({ support, onUpdateSupport, location, round, showLiveDrawing = false }) => {
-  const isEnabled = Boolean(support.protectionSupportEnabled);
+  const isEnabled = Boolean(
+    support.protectionSupportEnabled ||
+      support.forepolingEnabled ||
+      support.pipeRoofingEnabled ||
+      support.groutingEnabled
+  );
   const mode = support.protectionSupportMode || 'Protection & Cavity Support';
   const isVerticalShaft =
     location?.undergroundSubMode === 'vertical_shaft' ||
@@ -1865,18 +1895,24 @@ export const FieldProtectionCavitySupportDesigner: React.FC<{
             <input
               type="checkbox"
               checked={isEnabled}
-              onChange={(e) =>
-                onUpdateSupport({
-                  protectionSupportEnabled: e.target.checked,
-                  forepolingEnabled:
-                    e.target.checked &&
-                    !support.forepolingEnabled &&
-                    !support.pipeRoofingEnabled &&
-                    !support.groutingEnabled
-                      ? true
-                      : support.forepolingEnabled,
-                })
-              }
+              onChange={(e) => {
+                const checked = e.target.checked;
+                if (!checked) {
+                  onUpdateSupport({
+                    protectionSupportEnabled: false,
+                    forepolingEnabled: false,
+                    pipeRoofingEnabled: false,
+                    groutingEnabled: false,
+                  });
+                } else {
+                  onUpdateSupport({
+                    protectionSupportEnabled: true,
+                    forepolingEnabled:
+                      support.forepolingEnabled ||
+                      (!support.pipeRoofingEnabled && !support.groutingEnabled),
+                  });
+                }
+              }}
               className="w-4 h-4 accent-rose-500 cursor-pointer"
             />
             <span className="text-xs sm:text-sm font-black uppercase tracking-wider text-rose-400">
@@ -1920,12 +1956,15 @@ export const FieldProtectionCavitySupportDesigner: React.FC<{
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              const nextFore = !support.forepolingEnabled;
               onUpdateSupport({
-                protectionSupportEnabled: true,
-                forepolingEnabled: !support.forepolingEnabled,
-              })
-            }
+                forepolingEnabled: nextFore,
+                protectionSupportEnabled: Boolean(
+                  nextFore || support.pipeRoofingEnabled || support.groutingEnabled
+                ),
+              });
+            }}
             className={`px-2.5 py-1 rounded-lg border text-xs font-black cursor-pointer transition-all ${
               isEnabled && support.forepolingEnabled
                 ? 'bg-amber-500 text-slate-950 border-amber-300 shadow'
@@ -1937,12 +1976,15 @@ export const FieldProtectionCavitySupportDesigner: React.FC<{
           </button>
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              const nextPipe = !support.pipeRoofingEnabled;
               onUpdateSupport({
-                protectionSupportEnabled: true,
-                pipeRoofingEnabled: !support.pipeRoofingEnabled,
-              })
-            }
+                pipeRoofingEnabled: nextPipe,
+                protectionSupportEnabled: Boolean(
+                  support.forepolingEnabled || nextPipe || support.groutingEnabled
+                ),
+              });
+            }}
             className={`px-2.5 py-1 rounded-lg border text-xs font-black cursor-pointer transition-all ${
               isEnabled && support.pipeRoofingEnabled
                 ? 'bg-cyan-500 text-slate-950 border-cyan-300 shadow'
@@ -1954,12 +1996,15 @@ export const FieldProtectionCavitySupportDesigner: React.FC<{
           </button>
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              const nextGrout = !support.groutingEnabled;
               onUpdateSupport({
-                protectionSupportEnabled: true,
-                groutingEnabled: !support.groutingEnabled,
-              })
-            }
+                groutingEnabled: nextGrout,
+                protectionSupportEnabled: Boolean(
+                  support.forepolingEnabled || support.pipeRoofingEnabled || nextGrout
+                ),
+              });
+            }}
             className={`px-2.5 py-1 rounded-lg border text-xs font-black cursor-pointer transition-all ${
               isEnabled && support.groutingEnabled
                 ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow'
@@ -1991,8 +2036,6 @@ export const FieldProtectionCavitySupportDesigner: React.FC<{
               onUpdateSupport({
                 protectionSupportEnabled: true,
                 forepolingEnabled: true,
-                pipeRoofingEnabled: true,
-                groutingEnabled: true,
               })
             }
             className="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-black text-xs cursor-pointer shrink-0"
@@ -2019,7 +2062,15 @@ export const FieldProtectionCavitySupportDesigner: React.FC<{
                 <input
                   type="checkbox"
                   checked={Boolean(support.forepolingEnabled)}
-                  onChange={(e) => onUpdateSupport({ forepolingEnabled: e.target.checked })}
+                  onChange={(e) => {
+                    const nextFore = e.target.checked;
+                    onUpdateSupport({
+                      forepolingEnabled: nextFore,
+                      protectionSupportEnabled: Boolean(
+                        nextFore || support.pipeRoofingEnabled || support.groutingEnabled
+                      ),
+                    });
+                  }}
                   className="w-4 h-4 accent-amber-500 cursor-pointer"
                 />
               </div>
@@ -2184,7 +2235,15 @@ export const FieldProtectionCavitySupportDesigner: React.FC<{
                 <input
                   type="checkbox"
                   checked={Boolean(support.pipeRoofingEnabled)}
-                  onChange={(e) => onUpdateSupport({ pipeRoofingEnabled: e.target.checked })}
+                  onChange={(e) => {
+                    const nextPipe = e.target.checked;
+                    onUpdateSupport({
+                      pipeRoofingEnabled: nextPipe,
+                      protectionSupportEnabled: Boolean(
+                        support.forepolingEnabled || nextPipe || support.groutingEnabled
+                      ),
+                    });
+                  }}
                   className="w-4 h-4 accent-cyan-500 cursor-pointer"
                 />
               </div>
@@ -2349,7 +2408,15 @@ export const FieldProtectionCavitySupportDesigner: React.FC<{
                 <input
                   type="checkbox"
                   checked={Boolean(support.groutingEnabled)}
-                  onChange={(e) => onUpdateSupport({ groutingEnabled: e.target.checked })}
+                  onChange={(e) => {
+                    const nextGrout = e.target.checked;
+                    onUpdateSupport({
+                      groutingEnabled: nextGrout,
+                      protectionSupportEnabled: Boolean(
+                        support.forepolingEnabled || support.pipeRoofingEnabled || nextGrout
+                      ),
+                    });
+                  }}
                   className="w-4 h-4 accent-emerald-500 cursor-pointer"
                 />
               </div>
@@ -2586,10 +2653,6 @@ export const FieldRockMassClassificationsStage: React.FC<{
 }) => {
   const isSurface = mappingDomain && mappingDomain !== 'TUNNEL';
   const isSlopeOrBench = mappingDomain === 'SLOPE' || mappingDomain === 'BENCH';
-  const [activeTab, setActiveTab] = useState<'q' | 'rmr' | 'gsi' | 'i_system'>('rmr');
-  const [simpleSurfaceTab, setSimpleSurfaceTab] = useState<
-    'simple_rmr' | 'simple_smr' | 'i_system'
-  >('simple_rmr');
 
   const qRes = computeFieldQValue(activeRound.qSystem);
   const rmrRes = computeFieldRmrValue(activeRound.rmrSystem);
@@ -2600,6 +2663,35 @@ export const FieldRockMassClassificationsStage: React.FC<{
     iSystem: false,
     ...(activeRound.selectedClassifications || {}),
   };
+
+  const primarySystem: 'q' | 'rmr' | 'nmt' | 'i_system' = useMemo(() => {
+    if (activeRound.qSystem?.nmtModeEnabled || activeRound.supportSystem?.supportBasis === 'nmt') {
+      return 'nmt';
+    }
+    const selPrim = activeRound.selectedClassifications?.primarySystem;
+    if (selPrim === 'q' || selPrim === 'rmr' || selPrim === 'nmt' || selPrim === 'i_system') {
+      return selPrim;
+    }
+    const sb = activeRound.supportSystem?.supportBasis;
+    if (sb === 'q' || sb === 'rmr' || sb === 'i_system') return sb;
+    if (selClass.iSystem && !selClass.q && !selClass.rmr) return 'i_system';
+    if (selClass.q && !selClass.rmr) return 'q';
+    return 'rmr';
+  }, [
+    activeRound.qSystem?.nmtModeEnabled,
+    activeRound.supportSystem?.supportBasis,
+    activeRound.selectedClassifications?.primarySystem,
+    selClass.iSystem,
+    selClass.q,
+    selClass.rmr,
+  ]);
+
+  const [activeTab, setActiveTab] = useState<'q' | 'rmr' | 'gsi' | 'i_system'>(() =>
+    primarySystem === 'nmt' ? 'q' : primarySystem === 'i_system' ? 'i_system' : primarySystem
+  );
+  const [simpleSurfaceTab, setSimpleSurfaceTab] = useState<
+    'simple_rmr' | 'simple_smr' | 'i_system'
+  >('simple_rmr');
 
   const defaultOpeningDmm = Math.round((activeLocation?.widthM || 8) * 1000);
   const defaultOpeningHmm = Math.round((activeLocation?.heightM || 8) * 1000);
@@ -2621,6 +2713,169 @@ export const FieldRockMassClassificationsStage: React.FC<{
     activeLocation?.undergroundSubMode === 'vertical_shaft' ||
     activeRound.undergroundSubMode === 'vertical_shaft';
 
+  const applyAutoSupportForSystem = (
+    r: FieldExcavationRound,
+    basis: 'q' | 'rmr' | 'nmt' | 'i_system',
+    forceSwitch = false
+  ): FieldExcavationRound => {
+    const currSup = r.supportSystem || createDefaultSupportSystem();
+    if (currSup.userConfiguredSupport && !forceSwitch) {
+      return r;
+    }
+
+    if (basis === 'rmr') {
+      const rmrCalc = computeFieldRmrValue(r.rmrSystem);
+      if (rmrCalc.totalRmr === null) {
+        return {
+          ...r,
+          supportSystem: {
+            ...currSup,
+            supportBasis: 'rmr',
+            userConfiguredSupport: false,
+          },
+        };
+      }
+      const nextSupport = buildRmr89SupportConfig(currSup, {
+        rmrTotal: rmrCalc.totalRmr,
+        isVerticalShaft: isVerticalShaftClass,
+        userConfigured: false,
+      });
+      const updated: FieldExcavationRound = {
+        ...r,
+        rmrTotal: rmrCalc.totalRmr,
+        rmrRockClass: rmrCalc.rmrClass,
+        supportSystem: nextSupport,
+      };
+      updated.rockSupportRecommendation = buildSupportRecommendationText(
+        nextSupport,
+        updated,
+        activeLocation
+      );
+      return updated;
+    }
+
+    if (basis === 'q' || basis === 'nmt') {
+      const qCalc = computeFieldQValue(r.qSystem);
+      if (qCalc.qValue === null) {
+        return {
+          ...r,
+          supportSystem: {
+            ...currSup,
+            supportBasis: basis,
+            userConfiguredSupport: false,
+          },
+        };
+      }
+      const nextSupport = buildBartonQSystemSupportConfig(currSup, {
+        qValue: qCalc.qValue,
+        spanM: activeLocation?.widthM || 8,
+        esr: r.qSystem?.esrValue || 1.0,
+        mode: basis,
+        isVerticalShaft: isVerticalShaftClass,
+        userConfigured: false,
+      });
+      const updated: FieldExcavationRound = {
+        ...r,
+        supportSystem: nextSupport,
+      };
+      updated.rockSupportRecommendation = buildSupportRecommendationText(
+        nextSupport,
+        updated,
+        activeLocation
+      );
+      return updated;
+    }
+
+    // basis === 'i_system'
+    const iIn =
+      r.iSystem ||
+      createBlankISystemInput({
+        structureType: isSurface ? 'SurS' : 'UndS',
+        openingDimensionDmm: defaultOpeningDmm,
+        openingHeightHmm: defaultOpeningHmm,
+      });
+    const iCalc = calculateISystem(iIn);
+    const rx = buildISystemSupportPrescription(iIn, iCalc, {
+      isVerticalShaft: isVerticalShaftClass,
+    });
+    if (!rx) {
+      return {
+        ...r,
+        supportSystem: {
+          ...currSup,
+          supportBasis: 'i_system',
+          userConfiguredSupport: false,
+        },
+      };
+    }
+    const nextSupport = applyISystemPrescriptionToSupportConfig(currSup, rx, false);
+    const updated: FieldExcavationRound = {
+      ...r,
+      iSystem: iIn,
+      iSystemValue: iCalc.iValue,
+      iSystemClass: iCalc.iClassId ?? undefined,
+      pullLengthMeters: rx.pullLengthM,
+      supportSystem: nextSupport,
+    };
+    updated.rockSupportRecommendation = buildSupportRecommendationText(
+      nextSupport,
+      updated,
+      activeLocation
+    );
+    return updated;
+  };
+
+  const handleSelectPrimarySystem = (nextSys: 'q' | 'rmr' | 'nmt' | 'i_system') => {
+    onUpdateRound((r) => {
+      const prevSel = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
+      const nextSel: FieldExcavationRound['selectedClassifications'] = {
+        ...prevSel,
+        gsi: true,
+        q: nextSys === 'q' || nextSys === 'nmt' ? true : prevSel.q,
+        rmr: nextSys === 'rmr' ? true : prevSel.rmr,
+        iSystem: nextSys === 'i_system' ? true : prevSel.iSystem,
+        primarySystem: nextSys,
+      };
+      const withSys: FieldExcavationRound = {
+        ...r,
+        selectedClassifications: nextSel,
+        qSystem: {
+          ...r.qSystem,
+          nmtModeEnabled: nextSys === 'nmt',
+        },
+      };
+      return applyAutoSupportForSystem(withSys, nextSys, true);
+    });
+    if (nextSys === 'nmt' || nextSys === 'q') setActiveTab('q');
+    else if (nextSys === 'rmr') setActiveTab('rmr');
+    else setActiveTab('i_system');
+  };
+
+  const updateRoundQParam = (key: keyof FieldExcavationRound['qSystem'], val: number | null) => {
+    onUpdateRound((r) => {
+      const nextQ = {
+        ...r.qSystem,
+        [key]: val,
+      };
+      const qCalc = computeFieldQValue(nextQ);
+      const currSup = r.supportSystem || createDefaultSupportSystem();
+      const activeBasis =
+        r.qSystem?.nmtModeEnabled || currSup.supportBasis === 'nmt'
+          ? 'nmt'
+          : primarySystem === 'q' || currSup.supportBasis === 'q'
+          ? 'q'
+          : null;
+      const updated: FieldExcavationRound = {
+        ...r,
+        qSystem: nextQ,
+      };
+      if (activeBasis && !currSup.userConfiguredSupport && qCalc.qValue !== null) {
+        return applyAutoSupportForSystem(updated, activeBasis, false);
+      }
+      return updated;
+    });
+  };
+
   const updateRoundISystem = (next: ISystemInput) => {
     const res = calculateISystem(next);
     const rx = buildISystemSupportPrescription(next, res, {
@@ -2636,6 +2891,7 @@ export const FieldRockMassClassificationsStage: React.FC<{
       const shouldSyncSupport =
         rx !== null &&
         (currSup.supportBasis === 'i_system' ||
+          prevSel.primarySystem === 'i_system' ||
           (!currSup.userConfiguredSupport &&
             ((nextSel.iSystem && !nextSel.q && !nextSel.rmr) ||
               activeTab === 'i_system' ||
@@ -2648,7 +2904,7 @@ export const FieldRockMassClassificationsStage: React.FC<{
           iSystem: next,
           iSystemValue: res.iValue,
           iSystemClass: res.iClassId ?? undefined,
-          selectedClassifications: nextSel,
+          selectedClassifications: { ...nextSel, primarySystem: 'i_system' },
           pullLengthMeters: rx.pullLengthM,
           supportSystem: nextSupport,
         };
@@ -2681,6 +2937,7 @@ export const FieldRockMassClassificationsStage: React.FC<{
       const nextSel = {
         ...(r.selectedClassifications || { q: true, rmr: true, gsi: true }),
         iSystem: true,
+        primarySystem: 'i_system' as const,
       };
       const updatedRound: FieldExcavationRound = {
         ...r,
@@ -2701,41 +2958,31 @@ export const FieldRockMassClassificationsStage: React.FC<{
   };
 
   const handleContinueFromClassifications = (viewingISystemTab: boolean) => {
-    const rx = buildISystemSupportPrescription(iSysInput, iSysRes, {
-      isVerticalShaft: isVerticalShaftClass,
+    const targetBasis: 'q' | 'rmr' | 'nmt' | 'i_system' = viewingISystemTab
+      ? 'i_system'
+      : primarySystem;
+    onUpdateRound((r) => {
+      const curr = r.supportSystem || createDefaultSupportSystem();
+      const prevSel = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
+      const nextSel: FieldExcavationRound['selectedClassifications'] = {
+        ...prevSel,
+        gsi: true,
+        iSystem: targetBasis === 'i_system' ? true : prevSel.iSystem,
+        primarySystem: targetBasis,
+      };
+      const baseRound: FieldExcavationRound = {
+        ...r,
+        selectedClassifications: nextSel,
+      };
+      if (!curr.userConfiguredSupport || (viewingISystemTab && curr.supportBasis !== 'i_system')) {
+        return applyAutoSupportForSystem(
+          baseRound,
+          targetBasis,
+          viewingISystemTab && curr.supportBasis !== 'i_system'
+        );
+      }
+      return baseRound;
     });
-    if (viewingISystemTab || (selClass.iSystem && !selClass.q && !selClass.rmr)) {
-      onUpdateRound((r) => {
-        const curr = r.supportSystem || createDefaultSupportSystem();
-        const nextSel = {
-          ...(r.selectedClassifications || { q: true, rmr: true, gsi: true }),
-          iSystem: true,
-        };
-        if (rx && (!curr.userConfiguredSupport || curr.supportBasis !== 'i_system')) {
-          const nextSupport = applyISystemPrescriptionToSupportConfig(curr, rx, false);
-          const updatedRound: FieldExcavationRound = {
-            ...r,
-            selectedClassifications: nextSel,
-            pullLengthMeters: rx.pullLengthM,
-            supportSystem: nextSupport,
-          };
-          updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
-            nextSupport,
-            updatedRound,
-            activeLocation
-          );
-          return updatedRound;
-        }
-        return {
-          ...r,
-          selectedClassifications: nextSel,
-          supportSystem: {
-            ...curr,
-            supportBasis: 'i_system',
-          },
-        };
-      });
-    }
     onContinueToSupport();
   };
 
@@ -2743,12 +2990,21 @@ export const FieldRockMassClassificationsStage: React.FC<{
     onUpdateRound((r) => {
       const nextSys = { ...r.rmrSystem, ...patch };
       const res = computeFieldRmrValue(nextSys);
-      return {
+      const currSup = r.supportSystem || createDefaultSupportSystem();
+      const isRmrActive =
+        primarySystem === 'rmr' ||
+        currSup.supportBasis === 'rmr' ||
+        activeTab === 'rmr';
+      const updated: FieldExcavationRound = {
         ...r,
         rmrSystem: nextSys,
         rmrTotal: res.totalRmr,
         rmrRockClass: res.rmrClass,
       };
+      if (isRmrActive && !currSup.userConfiguredSupport && res.totalRmr !== null) {
+        return applyAutoSupportForSystem(updated, 'rmr', false);
+      }
+      return updated;
     });
   };
 
@@ -2811,59 +3067,20 @@ export const FieldRockMassClassificationsStage: React.FC<{
       return {
         ...r,
         supportSystem: next,
-        rockSupportRecommendation: buildSupportRecommendationText(next),
+        rockSupportRecommendation: buildSupportRecommendationText(next, r, activeLocation),
       };
     });
   };
 
   const toggleIncludeInReport = (key: 'q' | 'rmr' | 'gsi' | 'iSystem') => {
-    const rx = buildISystemSupportPrescription(iSysInput, iSysRes, {
-      isVerticalShaft: isVerticalShaftClass,
-    });
     onUpdateRound((r) => {
       const curr = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
-      const nextSel = {
-        ...curr,
-        [key]: !curr[key],
-      };
-      const currSup = r.supportSystem || createDefaultSupportSystem();
-      const shouldUseISystem =
-        Boolean(nextSel.iSystem) &&
-        ((key === 'iSystem' && Boolean(nextSel.iSystem)) || (!nextSel.q && !nextSel.rmr));
-
-      if (shouldUseISystem && rx && !currSup.userConfiguredSupport) {
-        const nextSupport = applyISystemPrescriptionToSupportConfig(currSup, rx, false);
-        const updatedRound: FieldExcavationRound = {
-          ...r,
-          selectedClassifications: nextSel,
-          pullLengthMeters: rx.pullLengthM,
-          supportSystem: nextSupport,
-        };
-        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
-          nextSupport,
-          updatedRound,
-          activeLocation
-        );
-        return updatedRound;
-      }
-
-      if (key === 'iSystem' && !nextSel.iSystem && currSup.supportBasis === 'i_system') {
-        return {
-          ...r,
-          selectedClassifications: nextSel,
-          supportSystem: {
-            ...currSup,
-            supportBasis: 'auto',
-          },
-        };
-      }
-
       return {
         ...r,
-        selectedClassifications: nextSel,
-        supportSystem: shouldUseISystem
-          ? { ...currSup, supportBasis: 'i_system' }
-          : currSup,
+        selectedClassifications: {
+          ...curr,
+          [key]: !curr[key],
+        },
       };
     });
   };
@@ -3420,197 +3637,230 @@ export const FieldRockMassClassificationsStage: React.FC<{
   const isNmtMode = Boolean(activeRound.qSystem?.nmtModeEnabled);
 
   const handleToggleNmtMode = (enableNmt: boolean) => {
-    onUpdateRound((r) => ({
-      ...r,
-      qSystem: {
-        ...r.qSystem,
-        nmtModeEnabled: enableNmt,
-      },
-      selectedClassifications: enableNmt
-        ? {
-            ...(r.selectedClassifications || { q: true, rmr: true, gsi: true }),
-            q: true,
-          }
-        : r.selectedClassifications,
-    }));
-    if (enableNmt) {
-      setActiveTab('q');
-    }
+    handleSelectPrimarySystem(enableNmt ? 'nmt' : 'q');
   };
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-2 p-2 sm:p-3 bg-slate-950 overflow-hidden">
       {/* Top Classification Switcher & Navigation Bar */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex flex-wrap items-center gap-2">
-          {/* ★ NMT — NORWEGIAN METHOD OF TUNNELLING EXCLUSIVE MODE TOGGLE */}
-          <button
-            type="button"
-            onClick={() => handleToggleNmtMode(!isNmtMode)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 border-2 cursor-pointer transition-all ${
-              isNmtMode
-                ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-lg shadow-amber-500/20'
-                : 'bg-slate-950 hover:bg-slate-800 text-amber-400 border-amber-500/60'
-            }`}
-            title="Switch to NMT — Norwegian Method of Tunnelling (Exclusive Advanced NGI Q-Index Mode)"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>NMT — Norwegian Method of Tunnelling</span>
-            <span
-              className={`font-mono px-1.5 py-0.5 rounded text-[10.5px] font-bold ${
-                isNmtMode
-                  ? 'bg-slate-950 text-amber-300'
-                  : 'bg-amber-500/20 text-amber-300'
-              }`}
-            >
-              {isNmtMode ? 'ACTIVE (Advanced NGI Q-Index Only)' : 'Click for Exclusive NGI Q'}
-            </span>
-          </button>
-
-          {isNmtMode ? (
+      <div className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 space-y-1.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* ★ NMT — NORWEGIAN METHOD OF TUNNELLING EXCLUSIVE MODE TOGGLE */}
             <button
               type="button"
-              onClick={() => handleToggleNmtMode(false)}
-              className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold cursor-pointer transition-all"
+              onClick={() => handleToggleNmtMode(!isNmtMode)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 border-2 cursor-pointer transition-all ${
+                isNmtMode
+                  ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-lg shadow-amber-500/20'
+                  : 'bg-slate-950 hover:bg-slate-800 text-amber-400 border-amber-500/60'
+              }`}
+              title="Switch to NMT — Norwegian Method of Tunnelling (Exclusive Advanced NGI Q-Index Mode)"
             >
-              ← Return to Standard Mode (Q | RMR89 | GSI | I-System)
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>NMT — Norwegian Method of Tunnelling</span>
+              <span
+                className={`font-mono px-1.5 py-0.5 rounded text-[10.5px] font-bold ${
+                  isNmtMode
+                    ? 'bg-slate-950 text-amber-300'
+                    : 'bg-amber-500/20 text-amber-300'
+                }`}
+              >
+                {isNmtMode ? 'ACTIVE (NGI Q-Index)' : 'Click for NGI Q-Chart'}
+              </span>
             </button>
-          ) : (
-            <>
-              {/* Tab 1: Q-System */}
-              <div className="inline-flex items-center rounded-xl border border-slate-700 bg-slate-950 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('q')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-2 cursor-pointer transition-all ${
-                    activeTab === 'q'
-                      ? 'bg-amber-500 text-slate-950 shadow'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <span>1. Barton Q-System</span>
-                  <span className="font-mono px-1.5 py-0.5 rounded bg-slate-900/90 text-amber-300 text-[11px]">
-                    Q = {qRes.qValue !== null ? qRes.qValue : 'Not Assessed'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => toggleIncludeInReport('q')}
-                  className={`px-2 py-1 text-[10px] font-bold rounded cursor-pointer ${
-                    selClass.q ? 'text-emerald-400' : 'text-slate-500'
-                  }`}
-                  title="Include Q-System in final report"
-                >
-                  {selClass.q ? '☑ In Report' : '☐ Hidden'}
-                </button>
-              </div>
 
-              {/* Tab 2: RMR89 */}
-              <div className="inline-flex items-center rounded-xl border border-slate-700 bg-slate-950 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('rmr')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-2 cursor-pointer transition-all ${
-                    activeTab === 'rmr'
-                      ? 'bg-cyan-500 text-slate-950 shadow'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <span>2. Bieniawski RMR89</span>
-                  <span className="font-mono px-1.5 py-0.5 rounded bg-slate-900/90 text-cyan-300 text-[11px]">
-                    RMR = {rmrRes.totalRmr !== null ? rmrRes.totalRmr : 'Not Assessed'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => toggleIncludeInReport('rmr')}
-                  className={`px-2 py-1 text-[10px] font-bold rounded cursor-pointer ${
-                    selClass.rmr ? 'text-emerald-400' : 'text-slate-500'
-                  }`}
-                  title="Include RMR89 in final report"
-                >
-                  {selClass.rmr ? '☑ In Report' : '☐ Hidden'}
-                </button>
-              </div>
+            {isNmtMode ? (
+              <button
+                type="button"
+                onClick={() => handleToggleNmtMode(false)}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold cursor-pointer transition-all"
+              >
+                ← Return to Standard Mode (Q | RMR89 | GSI | I-System)
+              </button>
+            ) : (
+              <>
+                {/* Tab 1: Q-System */}
+                <div className="inline-flex items-center rounded-xl border border-slate-700 bg-slate-950 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('q')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-2 cursor-pointer transition-all ${
+                      activeTab === 'q'
+                        ? 'bg-amber-500 text-slate-950 shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <span>1. Barton Q-System</span>
+                    <span className="font-mono px-1.5 py-0.5 rounded bg-slate-900/90 text-amber-300 text-[11px]">
+                      Q = {qRes.qValue !== null ? qRes.qValue : 'Not Assessed'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleIncludeInReport('q')}
+                    className={`px-2 py-1 text-[10px] font-bold rounded cursor-pointer ${
+                      selClass.q ? 'text-emerald-400' : 'text-slate-500'
+                    }`}
+                    title="Include Q-System in final report"
+                  >
+                    {selClass.q ? '☑ In Report' : '☐ Hidden'}
+                  </button>
+                </div>
 
-              {/* Tab 3: GSI Sheet */}
-              <div className="inline-flex items-center rounded-xl border border-slate-700 bg-slate-950 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('gsi')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-2 cursor-pointer transition-all ${
-                    activeTab === 'gsi'
-                      ? 'bg-emerald-500 text-slate-950 shadow'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <span>3. GSI Sheet (Hoek-Brown)</span>
-                  <span className="font-mono px-1.5 py-0.5 rounded bg-slate-900/90 text-emerald-300 text-[11px]">
-                    GSI = {activeRound.gsiValue !== null && activeRound.gsiValue !== undefined ? activeRound.gsiValue : 'Not Assessed'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => toggleIncludeInReport('gsi')}
-                  className={`px-2 py-1 text-[10px] font-bold rounded cursor-pointer ${
-                    selClass.gsi ? 'text-emerald-400' : 'text-slate-500'
-                  }`}
-                  title="Include GSI in final report"
-                >
-                  {selClass.gsi ? '☑ In Report' : '☐ Hidden'}
-                </button>
-              </div>
+                {/* Tab 2: RMR89 */}
+                <div className="inline-flex items-center rounded-xl border border-slate-700 bg-slate-950 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('rmr')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-2 cursor-pointer transition-all ${
+                      activeTab === 'rmr'
+                        ? 'bg-cyan-500 text-slate-950 shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <span>2. Bieniawski RMR89</span>
+                    <span className="font-mono px-1.5 py-0.5 rounded bg-slate-900/90 text-cyan-300 text-[11px]">
+                      RMR = {rmrRes.totalRmr !== null ? rmrRes.totalRmr : 'Not Assessed'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleIncludeInReport('rmr')}
+                    className={`px-2 py-1 text-[10px] font-bold rounded cursor-pointer ${
+                      selClass.rmr ? 'text-emerald-400' : 'text-slate-500'
+                    }`}
+                    title="Include RMR89 in final report"
+                  >
+                    {selClass.rmr ? '☑ In Report' : '☐ Hidden'}
+                  </button>
+                </div>
 
-              {/* Tab 4: I-System (2021) */}
-              <div className="inline-flex items-center rounded-xl border border-slate-700 bg-slate-950 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('i_system')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-2 cursor-pointer transition-all ${
-                    activeTab === 'i_system'
-                      ? 'bg-indigo-500 text-white shadow'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <span>4. I-System (2021)</span>
-                  <span className="font-mono px-1.5 py-0.5 rounded bg-slate-900/90 text-indigo-300 text-[11px]">
-                    {iSysRes.isComplete && iSysRes.iValue !== null
-                      ? `(I) = ${iSysRes.iValue}% · ${iSysRes.iClassId}`
-                      : 'Not Assessed'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => toggleIncludeInReport('iSystem')}
-                  className={`px-2 py-1 text-[10px] font-bold rounded cursor-pointer ${
-                    selClass.iSystem ? 'text-emerald-400' : 'text-slate-500'
-                  }`}
-                  title="Include I-System in final report"
-                >
-                  {selClass.iSystem ? '☑ In Report' : '☐ Hidden'}
-                </button>
-              </div>
-            </>
-          )}
+                {/* Tab 3: GSI Sheet (Common Across All) */}
+                <div className="inline-flex items-center rounded-xl border border-emerald-700/60 bg-slate-950 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('gsi')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-2 cursor-pointer transition-all ${
+                      activeTab === 'gsi'
+                        ? 'bg-emerald-500 text-slate-950 shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <span>3. GSI Sheet (Common)</span>
+                    <span className="font-mono px-1.5 py-0.5 rounded bg-slate-900/90 text-emerald-300 text-[11px]">
+                      GSI = {activeRound.gsiValue !== null && activeRound.gsiValue !== undefined ? activeRound.gsiValue : 'Not Assessed'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleIncludeInReport('gsi')}
+                    className={`px-2 py-1 text-[10px] font-bold rounded cursor-pointer ${
+                      selClass.gsi ? 'text-emerald-400' : 'text-slate-500'
+                    }`}
+                    title="Include GSI in final report"
+                  >
+                    {selClass.gsi ? '☑ In Report' : '☐ Hidden'}
+                  </button>
+                </div>
+
+                {/* Tab 4: I-System (2021) */}
+                <div className="inline-flex items-center rounded-xl border border-slate-700 bg-slate-950 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('i_system')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-2 cursor-pointer transition-all ${
+                      activeTab === 'i_system'
+                        ? 'bg-indigo-500 text-white shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <span>4. I-System (2021)</span>
+                    <span className="font-mono px-1.5 py-0.5 rounded bg-slate-900/90 text-indigo-300 text-[11px]">
+                      {iSysRes.isComplete && iSysRes.iValue !== null
+                        ? `(I) = ${iSysRes.iValue}% · ${iSysRes.iClassId}`
+                        : 'Not Assessed'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleIncludeInReport('iSystem')}
+                    className={`px-2 py-1 text-[10px] font-bold rounded cursor-pointer ${
+                      selClass.iSystem ? 'text-emerald-400' : 'text-slate-500'
+                    }`}
+                    title="Include I-System in final report"
+                  >
+                    {selClass.iSystem ? '☑ In Report' : '☐ Hidden'}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onBackToSets}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Sets
+            </button>
+            <button
+              type="button"
+              onClick={() => handleContinueFromClassifications(activeTab === 'i_system')}
+              className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 shadow cursor-pointer"
+            >
+              <span>Next: Support System</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onBackToSets}
-            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1 cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Sets
-          </button>
-          <button
-            type="button"
-            onClick={() => handleContinueFromClassifications(activeTab === 'i_system')}
-            className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 shadow cursor-pointer"
-          >
-            <span>Next: Support System</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
+        {/* Governing Classification Selector Bar (One Chosen System Drives Automatic Support; GSI Common) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-black uppercase tracking-wider text-slate-300">
+              Primary Classification (Auto-Support Basis):
+            </span>
+            <div className="inline-flex items-center rounded-lg bg-slate-950 border border-slate-700 p-0.5 gap-0.5">
+              {(
+                [
+                  { id: 'q', label: 'Barton Q-System', color: 'bg-amber-500 text-slate-950' },
+                  { id: 'rmr', label: 'Bieniawski RMR89', color: 'bg-cyan-500 text-slate-950' },
+                  { id: 'nmt', label: 'NMT Q-Chart', color: 'bg-orange-500 text-slate-950' },
+                  { id: 'i_system', label: 'I-System (2021)', color: 'bg-indigo-500 text-white' },
+                ] as const
+              ).map((sys) => (
+                <button
+                  key={sys.id}
+                  type="button"
+                  onClick={() => handleSelectPrimarySystem(sys.id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-black cursor-pointer transition-all ${
+                    primarySystem === sys.id
+                      ? `${sys.color} shadow`
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  {primarySystem === sys.id ? '● ' : ''}
+                  {sys.label}
+                </button>
+              ))}
+            </div>
+            <span className="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-600/50 text-emerald-300 font-mono text-[10px] font-bold">
+              GSI Common: {activeRound.gsiValue !== null && activeRound.gsiValue !== undefined ? activeRound.gsiValue : '—'}
+            </span>
+          </div>
+
+          <div className="font-mono text-[10.5px] text-slate-300 flex items-center gap-2">
+            <span>
+              Auto Support:{' '}
+              <strong className="text-amber-300">
+                {support.supportClass || 'Pending Classification Value'}
+              </strong>
+              {support.userConfiguredSupport ? ' (Manual Override Active)' : ' (Auto-Synced)'}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -3742,13 +3992,10 @@ export const FieldRockMassClassificationsStage: React.FC<{
                           value={currentVal ?? ''}
                           placeholder="—"
                           onChange={(e) =>
-                            onUpdateRound((r) => ({
-                              ...r,
-                              qSystem: {
-                                ...r.qSystem,
-                                [param.key]: e.target.value === '' ? null : Number(e.target.value),
-                              },
-                            }))
+                            updateRoundQParam(
+                              param.key,
+                              e.target.value === '' ? null : Number(e.target.value)
+                            )
                           }
                           className="w-16 bg-slate-950 border border-amber-500/60 rounded px-1.5 py-0.5 text-xs font-mono font-bold text-amber-300 text-center"
                         />
@@ -3765,15 +4012,7 @@ export const FieldRockMassClassificationsStage: React.FC<{
                           <button
                             key={opt.val}
                             type="button"
-                            onClick={() =>
-                              onUpdateRound((r) => ({
-                                ...r,
-                                qSystem: {
-                                  ...r.qSystem,
-                                  [param.key]: opt.val,
-                                },
-                              }))
-                            }
+                            onClick={() => updateRoundQParam(param.key, opt.val)}
                             className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-xs flex items-center justify-between gap-2 cursor-pointer transition-all ${
                               isSelected
                                 ? 'bg-amber-500 text-slate-950 border-amber-300 font-black shadow'
@@ -3910,13 +4149,10 @@ export const FieldRockMassClassificationsStage: React.FC<{
                           value={currentVal ?? ''}
                           placeholder="—"
                           onChange={(e) =>
-                            onUpdateRound((r) => ({
-                              ...r,
-                              rmrSystem: {
-                                ...r.rmrSystem,
-                                [param.key]: e.target.value === '' ? null : Number(e.target.value),
-                              },
-                            }))
+                            updateRmrRatingParam({
+                              [param.key]:
+                                e.target.value === '' ? null : Number(e.target.value),
+                            })
                           }
                           className="w-14 bg-slate-950 border border-cyan-500/60 rounded px-1.5 py-0.5 text-xs font-mono font-bold text-cyan-300 text-center"
                         />
@@ -3931,15 +4167,7 @@ export const FieldRockMassClassificationsStage: React.FC<{
                           <button
                             key={opt.val}
                             type="button"
-                            onClick={() =>
-                              onUpdateRound((r) => ({
-                                ...r,
-                                rmrSystem: {
-                                  ...r.rmrSystem,
-                                  [param.key]: opt.val,
-                                },
-                              }))
-                            }
+                            onClick={() => updateRmrRatingParam({ [param.key]: opt.val })}
                             className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-xs flex items-center justify-between gap-2 cursor-pointer transition-all ${
                               isSelected
                                 ? 'bg-cyan-500 text-slate-950 border-cyan-300 font-black shadow'
@@ -4266,6 +4494,177 @@ function isPointInsidePolygon2D(
   return inside;
 }
 
+interface Support2DCalloutItem {
+  key: string;
+  title: string;
+  detail: string;
+  color: string;
+  targetX: number;
+  targetY: number;
+}
+
+interface Support2DScheduleItem {
+  label: string;
+  text: string;
+  fill: string;
+  symbol: 'bolts' | 'shotcrete' | 'mesh' | 'lg' | 'ismb' | 'spot' | 'piperoof' | 'forepole' | 'grout' | 'cavity' | 'junction';
+}
+
+function wrapSupport2DScheduleLines(label: string, text: string, maxChars = 96): string[] {
+  const full = `${label}: ${text}`;
+  if (full.length <= maxChars) return [full];
+  const words = full.split(' ');
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    if (!current) {
+      current = word;
+    } else if (current.length + 1 + word.length <= maxChars) {
+      current += ` ${word}`;
+    } else {
+      lines.push(current);
+      current = `   ${word}`;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+function renderSupport2DScheduleSymbol(
+  symbol: Support2DScheduleItem['symbol'],
+  x: number,
+  y: number,
+  fill: string
+) {
+  switch (symbol) {
+    case 'piperoof':
+      return (
+        <g>
+          <circle cx={x + 4} cy={y - 3} r="3.4" fill="#bae6fd" stroke={fill} strokeWidth="1.2" />
+          <circle cx={x + 4} cy={y - 3} r="1.2" fill="#ffffff" />
+        </g>
+      );
+    case 'forepole':
+      return (
+        <g>
+          <line x1={x} y1={y - 3} x2={x + 8} y2={y - 3} stroke="#d97706" strokeWidth="1.6" />
+          <circle cx={x + 2} cy={y - 3} r="2.2" fill="#f59e0b" stroke="#78350f" strokeWidth="0.8" />
+        </g>
+      );
+    case 'grout':
+      return (
+        <g>
+          <line x1={x} y1={y - 3} x2={x + 7} y2={y - 3} stroke="#059669" strokeWidth="1.4" strokeDasharray="2 1" />
+          <circle cx={x + 6} cy={y - 3} r="2.6" fill="#10b981" fillOpacity="0.45" stroke="#059669" strokeWidth="0.9" />
+        </g>
+      );
+    case 'cavity':
+      return <rect x={x} y={y - 6} width="8" height="6" fill="#ffe4e6" stroke="#e11d48" strokeWidth="1" strokeDasharray="2 1" />;
+    case 'shotcrete':
+      return <rect x={x} y={y - 6} width="8" height="6" fill="#cbd5e1" stroke="#334155" strokeWidth="1" />;
+    case 'mesh':
+      return <line x1={x} y1={y - 3} x2={x + 8} y2={y - 3} stroke={fill} strokeWidth="2.2" strokeDasharray="3 1.5" />;
+    case 'lg':
+      return (
+        <g>
+          <line x1={x} y1={y - 3} x2={x + 8} y2={y - 3} stroke={fill} strokeWidth="1.8" />
+          <circle cx={x + 4} cy={y - 3} r="2" fill="#ffffff" stroke={fill} strokeWidth="1.2" />
+        </g>
+      );
+    case 'ismb':
+      return <line x1={x} y1={y - 3} x2={x + 8} y2={y - 3} stroke={fill} strokeWidth="3.2" />;
+    case 'spot':
+      return (
+        <g>
+          <line x1={x} y1={y - 3} x2={x + 8} y2={y - 3} stroke={fill} strokeWidth="2.2" strokeDasharray="3 1" />
+          <circle cx={x + 1.5} cy={y - 3} r="2" fill={fill} />
+        </g>
+      );
+    case 'junction':
+      return <polygon points={`${x + 4},${y - 6.5} ${x + 8},${y - 0.5} ${x},${y - 0.5}`} fill="#f59e0b" stroke={fill} strokeWidth="0.9" />;
+    case 'bolts':
+    default:
+      return (
+        <g>
+          <line x1={x} y1={y - 3} x2={x + 8} y2={y - 3} stroke={fill} strokeWidth="2" />
+          <circle cx={x + 1.5} cy={y - 3} r="2" fill={fill} />
+        </g>
+      );
+  }
+}
+
+function renderSupport2DMarginCallouts(
+  items: Support2DCalloutItem[],
+  side: 'left' | 'right',
+  startY: number,
+  rowStep: number
+) {
+  const boxW = 136;
+  const boxX = side === 'left' ? 10 : 550 - boxW;
+  return items.map((item, idx) => {
+    const cyItem = startY + idx * rowStep;
+    const anchorEdgeX = side === 'left' ? boxX + boxW : boxX;
+    const elbowX = side === 'left' ? anchorEdgeX + 10 : anchorEdgeX - 10;
+    const textX = side === 'left' ? boxX + 7 : boxX + boxW - 7;
+    const anchor = side === 'left' ? 'start' : 'end';
+    const accentX = side === 'left' ? boxX : boxX + boxW - 3.5;
+
+    return (
+      <g key={item.key}>
+        <polyline
+          points={`${anchorEdgeX},${cyItem} ${elbowX},${cyItem} ${item.targetX.toFixed(1)},${item.targetY.toFixed(1)}`}
+          fill="none"
+          stroke={item.color}
+          strokeWidth="1.25"
+          strokeOpacity="0.9"
+        />
+        <circle
+          cx={item.targetX}
+          cy={item.targetY}
+          r="3.1"
+          fill={item.color}
+          stroke="#ffffff"
+          strokeWidth="1.2"
+        />
+        <rect
+          x={boxX}
+          y={cyItem - 10}
+          width={boxW}
+          height="20"
+          rx="2.5"
+          fill="#ffffff"
+          fillOpacity="0.95"
+          stroke={item.color}
+          strokeWidth="0.95"
+        />
+        <rect x={accentX} y={cyItem - 10} width="3.5" height="20" rx="1" fill={item.color} />
+        <text
+          x={textX}
+          y={cyItem - 1.5}
+          textAnchor={anchor}
+          fontSize="7.1"
+          fontWeight="900"
+          fontFamily="IBM Plex Mono, monospace"
+          fill={item.color}
+        >
+          {item.title}
+        </text>
+        <text
+          x={textX}
+          y={cyItem + 7.2}
+          textAnchor={anchor}
+          fontSize="6.2"
+          fontWeight="700"
+          fontFamily="IBM Plex Mono, monospace"
+          fill="#334155"
+        >
+          {item.detail}
+        </text>
+      </g>
+    );
+  });
+}
+
 export const FieldSupportSystem2DDrawingSvg: React.FC<{
   svgId?: string;
   location: FieldTunnelLocationItem;
@@ -4283,6 +4682,18 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
     location.undergroundSubMode === 'vertical_shaft' ||
     round?.undergroundSubMode === 'vertical_shaft';
 
+  const preSupportActive = Boolean(
+    support.protectionSupportEnabled ||
+      support.forepolingEnabled ||
+      support.pipeRoofingEnabled ||
+      support.groutingEnabled
+  );
+  const cavityPocketActive = Boolean(
+    preSupportActive &&
+      (support.protectionSupportMode === 'Cavity Support' ||
+        support.protectionSupportMode === 'Protection & Cavity Support')
+  );
+
   // ==========================================================================
   // VERTICAL SHAFT 2D PLAN CROSS-SECTION (NATM & NMT 360° SHAFT SUPPORT RING)
   // ==========================================================================
@@ -4290,8 +4701,8 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
     const shaftDiaM = W;
     const shaftPerimM = Number((Math.PI * shaftDiaM).toFixed(1));
     const cxShaft = 280;
-    const cyShaft = 194;
-    const rShaftPx = 92; // Leaves room for radial rock bolts (up to ~48px) and labels
+    const cyShaft = 198;
+    const rShaftPx = 84; // Clean outer gutters for explicit leader callouts
     const pxPerMeter = (rShaftPx * 2) / shaftDiaM;
 
     const rawShaftApproach = String(round?.excavationApproach || '');
@@ -4329,7 +4740,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       if (!support.rockBoltsEnabled) return [];
       const spacingM = Math.max(0.6, support.rockBoltInPlaneSpacingM || 1.5);
       const boltLenM = Math.max(1.5, support.rockBoltLengthM || 4.0);
-      const boltLenPx = Math.min(48, Math.max(22, boltLenM * pxPerMeter * 0.55));
+      const boltLenPx = Math.min(44, Math.max(20, boltLenM * pxPerMeter * 0.52));
       const fullRing = support.rockBoltScope === 'crown_and_wall' || !isHalfShaft;
       const arcM = fullRing ? shaftPerimM : shaftPerimM * 0.5;
       const count = Math.max(4, Math.min(24, Math.round(arcM / spacingM)));
@@ -4364,15 +4775,162 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       return list;
     })();
 
-    // Given supports schedule for Vertical Shaft
-    const shaftSupportsList: { label: string; text: string; fill: string }[] = [];
+    const shotcreteThickPx = support.shotcreteEnabled
+      ? Math.max(7, Math.min(18, (support.shotcreteCrownThicknessMm || 100) * 0.08))
+      : 0;
+    const spileRadiusPx = rShaftPx + shotcreteThickPx + 5;
+    const micropileRadiusPx =
+      rShaftPx + shotcreteThickPx + (support.forepolingEnabled ? 15 : 8);
+
+    // Explicit Left & Right Callouts for Vertical Shaft
+    const shaftLeftCallouts: Support2DCalloutItem[] = [];
+    const shaftRightCallouts: Support2DCalloutItem[] = [];
+
+    if (preSupportActive && support.pipeRoofingEnabled) {
+      const ang = (310 * Math.PI) / 180;
+      shaftLeftCallouts.push({
+        key: 'shaft-pr',
+        title: 'PIPE ROOF / MICROPILES',
+        detail: `Ø${support.pipeRoofingDiameterMm ?? 114}mm L=${support.pipeRoofingLengthM ?? 12}m @${support.pipeRoofingSpacingCm ?? 40}cm`,
+        color: '#0369a1',
+        targetX: cxShaft + micropileRadiusPx * Math.sin(ang),
+        targetY: cyShaft - micropileRadiusPx * Math.cos(ang),
+      });
+    }
+    if (preSupportActive && support.forepolingEnabled) {
+      const ang = (285 * Math.PI) / 180;
+      shaftLeftCallouts.push({
+        key: 'shaft-fp',
+        title: 'FOREPOLING / SPILING RING',
+        detail: `Ø${support.forepolingDiameterMm ?? 25}mm L=${support.forepolingLengthM ?? 4}m @${support.forepolingSpacingCm ?? 30}cm`,
+        color: '#b45309',
+        targetX: cxShaft + spileRadiusPx * Math.sin(ang),
+        targetY: cyShaft - spileRadiusPx * Math.cos(ang),
+      });
+    }
+    if (preSupportActive && support.groutingEnabled) {
+      const ang = (242 * Math.PI) / 180;
+      shaftLeftCallouts.push({
+        key: 'shaft-grout',
+        title: 'ANNULUS GROUTING',
+        detail: `${support.groutingHoleCount ?? 8}H × L=${support.groutingHoleLengthM ?? 6}m @${support.groutingPressureBar ?? 10}bar`,
+        color: '#047857',
+        targetX: cxShaft + (rShaftPx + 34) * Math.sin(ang),
+        targetY: cyShaft - (rShaftPx + 34) * Math.cos(ang),
+      });
+    }
+    if (support.latticeGirderEnabled) {
+      const ang = (220 * Math.PI) / 180;
+      shaftLeftCallouts.push({
+        key: 'shaft-lg',
+        title: 'CIRCULAR LATTICE GIRDER',
+        detail: `${(support.latticeGirderSpec || '3-Bar LG').slice(0, 16)} @${support.latticeGirderSpacingM || 1.2}m c/c`,
+        color: '#7c3aed',
+        targetX: cxShaft + (rShaftPx - 10) * Math.sin(ang),
+        targetY: cyShaft - (rShaftPx - 10) * Math.cos(ang),
+      });
+    }
+    if (support.ismbEnabled) {
+      const ang = (202 * Math.PI) / 180;
+      shaftLeftCallouts.push({
+        key: 'shaft-ismb',
+        title: 'ISMB STEEL CURB RING',
+        detail: `${(support.ismbSpec || 'ISMB 150').slice(0, 16)} @${support.ismbSpacingM || 1.0}m c/c`,
+        color: '#92400e',
+        targetX: cxShaft + (rShaftPx - 15) * Math.sin(ang),
+        targetY: cyShaft - (rShaftPx - 15) * Math.cos(ang),
+      });
+    }
+
+    if (cavityPocketActive) {
+      const ang = (44 * Math.PI) / 180;
+      shaftRightCallouts.push({
+        key: 'shaft-cavity',
+        title: 'WALL CAVITY BACKFILL',
+        detail: `${support.cavityWidthM ?? 3.5}m W × ${support.cavityDepthM ?? 1.2}m D Seal`,
+        color: '#be123c',
+        targetX: cxShaft + (rShaftPx + 18) * Math.sin(ang),
+        targetY: cyShaft - (rShaftPx + 18) * Math.cos(ang),
+      });
+    }
+    if (support.shotcreteEnabled) {
+      const ang = (58 * Math.PI) / 180;
+      shaftRightCallouts.push({
+        key: 'shaft-sc',
+        title: `SHOTCRETE (${support.shotcreteType || 'SFRS'})`,
+        detail: `Ring ${support.shotcreteCrownThicknessMm || 100}mm${support.shotcreteScope === 'crown_and_wall' ? ` / ${support.shotcreteWallThicknessMm || 75}mm` : ''}`,
+        color: '#0f172a',
+        targetX: cxShaft + (rShaftPx + shotcreteThickPx) * Math.sin(ang),
+        targetY: cyShaft - (rShaftPx + shotcreteThickPx) * Math.cos(ang),
+      });
+    }
+    if (support.wireMeshEnabled) {
+      const ang = (74 * Math.PI) / 180;
+      shaftRightCallouts.push({
+        key: 'shaft-wm',
+        title: 'WIRE MESH RING',
+        detail: `${(support.wireMeshType || 'Welded Mesh').slice(0, 18)}`,
+        color: '#0f766e',
+        targetX: cxShaft + (rShaftPx - 5) * Math.sin(ang),
+        targetY: cyShaft - (rShaftPx - 5) * Math.cos(ang),
+      });
+    }
+    if (shaftPatternBolts.length > 0) {
+      const targetBolt =
+        shaftPatternBolts.find((b) => b.nx > 0.35 && b.ny > 0.15) ||
+        shaftPatternBolts[Math.min(shaftPatternBolts.length - 1, Math.floor(shaftPatternBolts.length * 0.35))];
+      shaftRightCallouts.push({
+        key: 'shaft-bolts',
+        title: 'RADIAL ROCK BOLTS',
+        detail: `${(support.rockBoltType || '25mm SN').slice(0, 11)} L=${support.rockBoltLengthM || 4.0}m @${support.rockBoltInPlaneSpacingM || 1.5}×${support.rockBoltLongitudinalSpacingM || 1.5}m`,
+        color: '#1d4ed8',
+        targetX: targetBolt.x1,
+        targetY: targetBolt.y1,
+      });
+    }
+
+    // Untruncated schedule for Vertical Shaft (each active support gets its own distinct row)
+    const shaftSupportsList: Support2DScheduleItem[] = [];
+    if (preSupportActive && support.pipeRoofingEnabled) {
+      shaftSupportsList.push({
+        label: 'Pipe Roofing / Micropile Ring',
+        text: `Ø${support.pipeRoofingDiameterMm ?? 114}mm, L=${support.pipeRoofingLengthM ?? 12}m (Overlap ${support.pipeRoofingOverlapM ?? 4}m) @ ${support.pipeRoofingSpacingCm ?? 40}cm c/c`,
+        fill: '#0369a1',
+        symbol: 'piperoof',
+      });
+    }
+    if (preSupportActive && support.forepolingEnabled) {
+      shaftSupportsList.push({
+        label: 'Forepoling / Shaft Spiling Ring',
+        text: `Ø${support.forepolingDiameterMm ?? 25}mm, L=${support.forepolingLengthM ?? 4}m @ ${support.forepolingSpacingCm ?? 30}cm c/c (∠${support.forepolingAngleDeg ?? 10}°)`,
+        fill: '#b45309',
+        symbol: 'forepole',
+      });
+    }
+    if (preSupportActive && support.groutingEnabled) {
+      shaftSupportsList.push({
+        label: 'Annulus Consolidation Grouting',
+        text: `${support.groutingHoleCount ?? 8} holes × L=${support.groutingHoleLengthM ?? 6}m @ ${support.groutingPressureBar ?? 10} bar`,
+        fill: '#047857',
+        symbol: 'grout',
+      });
+    }
+    if (cavityPocketActive) {
+      shaftSupportsList.push({
+        label: 'Wall Cavity Backfill',
+        text: `${support.cavityWidthM ?? 3.5}m W × ${support.cavityDepthM ?? 1.2}m D backfill & consolidation seal`,
+        fill: '#be123c',
+        symbol: 'cavity',
+      });
+    }
     if (support.rockBoltsEnabled) {
       shaftSupportsList.push({
         label: 'Radial Shaft Pattern Bolts',
         text: `${support.rockBoltType || '25mm SN Dowel'}, L=${support.rockBoltLengthM || 4.0}m @ ${support.rockBoltInPlaneSpacingM || 1.5}m (circumf.) × ${support.rockBoltLongitudinalSpacingM || 1.5}m (ring) (${
-          support.rockBoltScope === 'crown_and_wall' ? 'Full 360° Shaft Ring' : 'Active Quads'
+          support.rockBoltScope === 'crown_and_wall' ? 'Full 360° Ring' : 'Active Quads'
         })`,
         fill: '#1d4ed8',
+        symbol: 'bolts',
       });
     }
     if (support.shotcreteEnabled) {
@@ -4384,6 +4942,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
             : ' (Active Quads)'
         }`,
         fill: '#0f172a',
+        symbol: 'shotcrete',
       });
     }
     if (support.wireMeshEnabled) {
@@ -4393,6 +4952,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           support.wireMeshScope === 'crown_and_wall' ? 'Full 360° Shaft Wall Ring' : 'Active Quads'
         })`,
         fill: '#0f766e',
+        symbol: 'mesh',
       });
     }
     if (support.latticeGirderEnabled) {
@@ -4400,13 +4960,15 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         label: 'Circular Lattice Girder Ring',
         text: `${support.latticeGirderSpec || '3-Bar Circular LG Ring'} @ ${support.latticeGirderSpacingM || 1.2}m vertical c/c`,
         fill: '#7c3aed',
+        symbol: 'lg',
       });
     }
     if (support.ismbEnabled) {
       shaftSupportsList.push({
         label: 'Circular Steel Curb Ring',
         text: `${support.ismbSpec || 'ISMB 150 Curb Ring'} @ ${support.ismbSpacingM || 1.0}m vertical c/c (360° closed ring with splice plates)`,
-        fill: '#b45309',
+        fill: '#92400e',
+        symbol: 'ismb',
       });
     }
     if (support.spotBoltsEnabled && (support.spotBolts || []).length > 0) {
@@ -4419,45 +4981,36 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           )
           .join('; ')})`,
         fill: '#dc2626',
+        symbol: 'spot',
       });
     }
-    if (support.protectionSupportEnabled) {
-      const protParts: string[] = [];
-      if (support.forepolingEnabled) {
-        protParts.push(
-          `Shaft Spiling Ring Ø${support.forepolingDiameterMm ?? 25}mm L=${support.forepolingLengthM ?? 4}m @ ${support.forepolingSpacingCm ?? 30}cm`
-        );
-      }
-      if (support.pipeRoofingEnabled) {
-        protParts.push(
-          `Micropile Ring Ø${support.pipeRoofingDiameterMm ?? 114}mm L=${support.pipeRoofingLengthM ?? 12}m @ ${support.pipeRoofingSpacingCm ?? 40}cm`
-        );
-      }
-      if (support.groutingEnabled) {
-        protParts.push(
-          `Annulus Grouting ${support.groutingHoleCount ?? 8}H × L=${support.groutingHoleLengthM ?? 6}m @ ${support.groutingPressureBar ?? 10}bar`
-        );
-      }
-      if (protParts.length > 0) {
-        shaftSupportsList.push({
-          label: 'Shaft Pre-Support & Cavity',
-          text: protParts.join(' | '),
-          fill: '#be123c',
-        });
-      }
-    }
 
-    const shotcreteThickPx = Math.max(
-      7,
-      Math.min(18, (support.shotcreteCrownThicknessMm || 100) * 0.08)
-    );
+    const shaftScheduleRows: {
+      lines: string[];
+      fill: string;
+      symbol: Support2DScheduleItem['symbol'];
+    }[] = shaftSupportsList.map((item) => ({
+      lines: wrapSupport2DScheduleLines(item.label, item.text, 94),
+      fill: item.fill,
+      symbol: item.symbol,
+    }));
+    const totalShaftLegendLines = shaftScheduleRows.reduce((acc, r) => acc + r.lines.length, 0);
+    const shaftLegendHeaderH = 16;
+    const shaftLegendLineH = 12.5;
+    const shaftLegendBoxH =
+      shaftScheduleRows.length === 0
+        ? 44
+        : shaftLegendHeaderH + totalShaftLegendLines * shaftLegendLineH + 8;
+    const shaftSvgHeight = 336 + shaftLegendBoxH + 8;
+
+    let shaftLineCursorY = 336 + shaftLegendHeaderH + 9;
 
     return (
       <svg
         id={svgId}
-        viewBox="0 0 560 422"
-        className={`w-full ${
-          isCompact ? 'max-h-[305px]' : 'max-h-[395px]'
+        viewBox={`0 0 560 ${shaftSvgHeight}`}
+        className={`w-full h-auto ${
+          isCompact ? 'max-h-[370px]' : 'max-h-[520px]'
         } bg-white rounded border border-slate-900 block`}
       >
         <defs>
@@ -4477,16 +5030,16 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           x="8"
           y="8"
           width="544"
-          height="26"
+          height="24"
           fill="#f8fafc"
           stroke="#0f172a"
           strokeWidth="1.2"
         />
         <text
           x="280"
-          y="24"
+          y="23"
           textAnchor="middle"
-          fontSize="10"
+          fontSize="9.8"
           fontWeight="900"
           fontFamily="IBM Plex Mono, monospace"
           fill="#0f172a"
@@ -4494,32 +5047,33 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           2D VERTICAL SHAFT SUPPORT PLAN RING — Ø{shaftDiaM}m (PERIM {shaftPerimM}m | {support.supportClass.toUpperCase()})
         </text>
 
+        {/* Compact Shaft Metadata Strip */}
+        <rect x="8" y="34" width="544" height="16" fill="#f1f5f9" stroke="#cbd5e1" strokeWidth="0.9" />
+        <text
+          x="280"
+          y="45"
+          textAnchor="middle"
+          fontSize="7.5"
+          fontWeight="800"
+          fontFamily="IBM Plex Mono, monospace"
+          fill="#1e293b"
+        >
+          Shaft Ø = {shaftDiaM}m (R = {(shaftDiaM / 2).toFixed(2)}m) | Circumf. = {shaftPerimM}m (1m ticks from 0° N) | Approach: {shaftApproach}
+        </text>
+
         {/* 0. SHAFT PRE-SUPPORT: Annulus Grouting Fan, Spiling Ring, Micropiles & Overbreak Cavity */}
-        {support.protectionSupportEnabled && (
+        {preSupportActive && (
           <g>
             {/* Overbreak Cavity Pocket on Q1 NE Wall */}
-            {(support.protectionSupportMode === 'Cavity Support' ||
-              support.protectionSupportMode === 'Protection & Cavity Support') && (
-              <g>
-                <path
-                  d={`M ${(cxShaft + rShaftPx * Math.sin(0.35)).toFixed(1)} ${(cyShaft - rShaftPx * Math.cos(0.35)).toFixed(1)} Q ${(cxShaft + (rShaftPx + 26) * Math.sin(0.78)).toFixed(1)} ${(cyShaft - (rShaftPx + 26) * Math.cos(0.78)).toFixed(1)} ${(cxShaft + rShaftPx * Math.sin(1.2)).toFixed(1)} ${(cyShaft - rShaftPx * Math.cos(1.2)).toFixed(1)} Z`}
-                  fill="#ffe4e6"
-                  fillOpacity="0.7"
-                  stroke="#e11d48"
-                  strokeWidth="1.5"
-                  strokeDasharray="4 2"
-                />
-                <text
-                  x={cxShaft + (rShaftPx + 26) * Math.sin(0.78) + 8}
-                  y={cyShaft - (rShaftPx + 26) * Math.cos(0.78)}
-                  fontSize="7.8"
-                  fontWeight="900"
-                  fontFamily="IBM Plex Mono, monospace"
-                  fill="#be123c"
-                >
-                  WALL CAVITY BACKFILL ({support.cavityWidthM ?? 3.5}m×{support.cavityDepthM ?? 1.2}m)
-                </text>
-              </g>
+            {cavityPocketActive && (
+              <path
+                d={`M ${(cxShaft + rShaftPx * Math.sin(0.35)).toFixed(1)} ${(cyShaft - rShaftPx * Math.cos(0.35)).toFixed(1)} Q ${(cxShaft + (rShaftPx + 24) * Math.sin(0.78)).toFixed(1)} ${(cyShaft - (rShaftPx + 24) * Math.cos(0.78)).toFixed(1)} ${(cxShaft + rShaftPx * Math.sin(1.2)).toFixed(1)} ${(cyShaft - rShaftPx * Math.cos(1.2)).toFixed(1)} Z`}
+                fill="#ffe4e6"
+                fillOpacity="0.7"
+                stroke="#e11d48"
+                strokeWidth="1.5"
+                strokeDasharray="4 2"
+              />
             )}
 
             {/* Radial Annulus Curtain Grouting Boreholes & Bulbs */}
@@ -4533,7 +5087,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
                   const ny = -Math.cos(azRad);
                   const gx0 = cxShaft + rShaftPx * nx;
                   const gy0 = cyShaft + rShaftPx * ny;
-                  const gLen = 36;
+                  const gLen = 34;
                   const gx1 = gx0 + nx * gLen;
                   const gy1 = gy0 + ny * gLen;
                   return (
@@ -4565,8 +5119,8 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
             {support.forepolingEnabled &&
               Array.from({ length: 24 }, (_, i) => {
                 const azRad = (i / 24) * Math.PI * 2;
-                const sx = cxShaft + (rShaftPx + shotcreteThickPx + 5) * Math.sin(azRad);
-                const sy = cyShaft - (rShaftPx + shotcreteThickPx + 5) * Math.cos(azRad);
+                const sx = cxShaft + spileRadiusPx * Math.sin(azRad);
+                const sy = cyShaft - spileRadiusPx * Math.cos(azRad);
                 return (
                   <circle
                     key={`shaft-spile-${i}`}
@@ -4580,26 +5134,38 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
                 );
               })}
 
-            {/* Collar / Shaft Micropile Ring */}
-            {support.pipeRoofingEnabled &&
-              Array.from({ length: 16 }, (_, i) => {
-                const azRad = (i / 16) * Math.PI * 2 + 0.1;
-                const px = cxShaft + (rShaftPx + shotcreteThickPx + 12) * Math.sin(azRad);
-                const py = cyShaft - (rShaftPx + shotcreteThickPx + 12) * Math.cos(azRad);
-                return (
-                  <g key={`shaft-mpile-${i}`}>
-                    <circle
-                      cx={px}
-                      cy={py}
-                      r="4"
-                      fill="#bae6fd"
-                      stroke="#0369a1"
-                      strokeWidth="1.3"
-                    />
-                    <circle cx={px} cy={py} r="1.4" fill="#ffffff" />
-                  </g>
-                );
-              })}
+            {/* Collar / Shaft Pipe Roofing & Micropile Ring */}
+            {support.pipeRoofingEnabled && (
+              <g>
+                <circle
+                  cx={cxShaft}
+                  cy={cyShaft}
+                  r={micropileRadiusPx}
+                  fill="none"
+                  stroke="#0284c7"
+                  strokeWidth="1.2"
+                  strokeDasharray="4 2"
+                />
+                {Array.from({ length: 18 }, (_, i) => {
+                  const azRad = (i / 18) * Math.PI * 2 + 0.08;
+                  const px = cxShaft + micropileRadiusPx * Math.sin(azRad);
+                  const py = cyShaft - micropileRadiusPx * Math.cos(azRad);
+                  return (
+                    <g key={`shaft-mpile-${i}`}>
+                      <circle
+                        cx={px}
+                        cy={py}
+                        r="4.2"
+                        fill="#bae6fd"
+                        stroke="#0369a1"
+                        strokeWidth="1.4"
+                      />
+                      <circle cx={px} cy={py} r="1.5" fill="#ffffff" />
+                    </g>
+                  );
+                })}
+              </g>
+            )}
           </g>
         )}
 
@@ -4658,10 +5224,10 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
               strokeDasharray={medianDivisionCondition === 'closed' ? undefined : '5 3'}
             />
             <text
-              x={cxShaft + (activeHalfIsEast ? -44 : 44)}
+              x={cxShaft + (activeHalfIsEast ? -40 : 40)}
               y={cyShaft}
               textAnchor="middle"
-              fontSize="7.5"
+              fontSize="7.2"
               fontWeight="900"
               fontFamily="IBM Plex Mono, monospace"
               fill="#475569"
@@ -4707,7 +5273,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
                 x={tk.tx}
                 y={tk.ty + 2.5}
                 textAnchor="middle"
-                fontSize="6.5"
+                fontSize="6.2"
                 fontWeight="800"
                 fontFamily="IBM Plex Mono, monospace"
                 fill="#475569"
@@ -4723,7 +5289,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           x={cxShaft}
           y={cyShaft - rShaftPx - 20}
           textAnchor="middle"
-          fontSize="9"
+          fontSize="8.8"
           fontWeight="900"
           fontFamily="IBM Plex Mono, monospace"
           fill="#dc2626"
@@ -4731,10 +5297,10 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           ▲ 0° NORTH (0m Ref)
         </text>
         <text
-          x={cxShaft + rShaftPx + 20}
+          x={cxShaft + rShaftPx + 16}
           y={cyShaft + 3}
           textAnchor="start"
-          fontSize="8.5"
+          fontSize="8"
           fontWeight="900"
           fontFamily="IBM Plex Mono, monospace"
           fill="#0284c7"
@@ -4743,9 +5309,9 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         </text>
         <text
           x={cxShaft}
-          y={cyShaft + rShaftPx + 27}
+          y={cyShaft + rShaftPx + 26}
           textAnchor="middle"
-          fontSize="8.5"
+          fontSize="8.2"
           fontWeight="900"
           fontFamily="IBM Plex Mono, monospace"
           fill="#0f172a"
@@ -4753,10 +5319,10 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           180° SOUTH
         </text>
         <text
-          x={cxShaft - rShaftPx - 20}
+          x={cxShaft - rShaftPx - 16}
           y={cyShaft + 3}
           textAnchor="end"
-          fontSize="8.5"
+          fontSize="8"
           fontWeight="900"
           fontFamily="IBM Plex Mono, monospace"
           fill="#7c3aed"
@@ -4765,64 +5331,30 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         </text>
 
         {/* 4 Quadrant Callout Labels */}
-        <text
-          x={cxShaft + 42}
-          y={cyShaft - 38}
-          textAnchor="middle"
-          fontSize="8"
-          fontWeight="900"
-          fontFamily="IBM Plex Mono, monospace"
-          fill="#0369a1"
-        >
+        <text x={cxShaft + 38} y={cyShaft - 34} textAnchor="middle" fontSize="7.4" fontWeight="900" fontFamily="IBM Plex Mono, monospace" fill="#0369a1">
           Q1 NE (0°–90°)
         </text>
-        <text
-          x={cxShaft + 42}
-          y={cyShaft + 44}
-          textAnchor="middle"
-          fontSize="8"
-          fontWeight="900"
-          fontFamily="IBM Plex Mono, monospace"
-          fill="#0f766e"
-        >
+        <text x={cxShaft + 38} y={cyShaft + 40} textAnchor="middle" fontSize="7.4" fontWeight="900" fontFamily="IBM Plex Mono, monospace" fill="#0f766e">
           Q2 ES (90°–180°)
         </text>
-        <text
-          x={cxShaft - 42}
-          y={cyShaft + 44}
-          textAnchor="middle"
-          fontSize="8"
-          fontWeight="900"
-          fontFamily="IBM Plex Mono, monospace"
-          fill="#b45309"
-        >
+        <text x={cxShaft - 38} y={cyShaft + 40} textAnchor="middle" fontSize="7.4" fontWeight="900" fontFamily="IBM Plex Mono, monospace" fill="#b45309">
           Q3 SW (180°–270°)
         </text>
-        <text
-          x={cxShaft - 42}
-          y={cyShaft - 38}
-          textAnchor="middle"
-          fontSize="8"
-          fontWeight="900"
-          fontFamily="IBM Plex Mono, monospace"
-          fill="#6d28d9"
-        >
+        <text x={cxShaft - 38} y={cyShaft - 34} textAnchor="middle" fontSize="7.4" fontWeight="900" fontFamily="IBM Plex Mono, monospace" fill="#6d28d9">
           Q4 WN (270°–360°)
         </text>
 
         {/* 3. Wire Mesh Inner Ring */}
         {support.wireMeshEnabled && (
-          <g>
-            <circle
-              cx={cxShaft}
-              cy={cyShaft}
-              r={rShaftPx - 5}
-              fill="none"
-              stroke="#0f766e"
-              strokeWidth="2"
-              strokeDasharray="5 2.5"
-            />
-          </g>
+          <circle
+            cx={cxShaft}
+            cy={cyShaft}
+            r={rShaftPx - 5}
+            fill="none"
+            stroke="#0f766e"
+            strokeWidth="2"
+            strokeDasharray="5 2.5"
+          />
         )}
 
         {/* 4. Circular Lattice Girder Ring (LG) */}
@@ -4853,7 +5385,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           </g>
         )}
 
-        {/* 5. Circular ISMB Steel Curb Ring (Closed 360° Ring with 4 Quadrant Bolted Splice Plates) */}
+        {/* 5. Circular ISMB Steel Curb Ring */}
         {support.ismbEnabled && (
           <g>
             <circle
@@ -4887,22 +5419,8 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         {/* 6. Radial Systematic Shaft Pattern Rock Bolts */}
         {shaftPatternBolts.map((b, idx) => (
           <g key={`shaft-sys-bolt-${idx}`}>
-            <line
-              x1={b.x0}
-              y1={b.y0}
-              x2={b.x1}
-              y2={b.y1}
-              stroke="#1d4ed8"
-              strokeWidth="2.1"
-            />
-            <circle
-              cx={b.x0}
-              cy={b.y0}
-              r="3.1"
-              fill="#1d4ed8"
-              stroke="#ffffff"
-              strokeWidth="1"
-            />
+            <line x1={b.x0} y1={b.y0} x2={b.x1} y2={b.y1} stroke="#1d4ed8" strokeWidth="2.1" />
+            <circle cx={b.x0} cy={b.y0} r="3.1" fill="#1d4ed8" stroke="#ffffff" strokeWidth="1" />
             <circle cx={b.x1} cy={b.y1} r="2" fill="#1d4ed8" />
           </g>
         ))}
@@ -4913,53 +5431,32 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
             let azDeg = sb.azimuthDeg;
             if (azDeg === undefined) {
               const uNorm = Math.max(0.08, Math.min(0.92, Number.isFinite(sb.u) ? sb.u : 0.5));
-              if (sb.panel === 'left_wall') {
-                azDeg = uNorm * 90; // Q1 NE (0°–90°)
-              } else if (sb.panel === 'crown') {
-                azDeg = 90 + uNorm * 90; // Q2 ES (90°–180°)
-              } else if (sb.panel === 'right_wall') {
-                azDeg = 180 + uNorm * 90; // Q3 SW (180°–270°)
-              } else if (sb.panel === 'shaft_sn') {
-                azDeg = 270 + uNorm * 90; // Q4 WN (270°–360°)
-              } else if (sb.xMeters || sb.yMeters) {
+              if (sb.panel === 'left_wall') azDeg = uNorm * 90;
+              else if (sb.panel === 'crown') azDeg = 90 + uNorm * 90;
+              else if (sb.panel === 'right_wall') azDeg = 180 + uNorm * 90;
+              else if (sb.panel === 'shaft_sn') azDeg = 270 + uNorm * 90;
+              else if (sb.xMeters || sb.yMeters) {
                 azDeg = ((Math.atan2(sb.xMeters, sb.yMeters || 0.01) * 180) / Math.PI + 360) % 360;
-              } else {
-                azDeg = 45;
-              }
+              } else azDeg = 45;
             }
             const azRad = (azDeg * Math.PI) / 180;
             const nx = Math.sin(azRad);
             const ny = -Math.cos(azRad);
             const bx0 = cxShaft + rShaftPx * nx;
             const by0 = cyShaft + rShaftPx * ny;
-            const boltLenPx = Math.min(54, Math.max(26, (sb.lengthM || 4) * pxPerMeter * 0.62));
+            const boltLenPx = Math.min(50, Math.max(24, (sb.lengthM || 4) * pxPerMeter * 0.58));
             const bx1 = bx0 + nx * boltLenPx;
             const by1 = by0 + ny * boltLenPx;
 
             return (
               <g key={sb.id || idx}>
-                <line
-                  x1={bx0}
-                  y1={by0}
-                  x2={bx1}
-                  y2={by1}
-                  stroke="#dc2626"
-                  strokeWidth="3"
-                  strokeDasharray="5 2"
-                />
-                <circle
-                  cx={bx0}
-                  cy={by0}
-                  r="4.5"
-                  fill="#dc2626"
-                  stroke="#ffffff"
-                  strokeWidth="1.5"
-                />
+                <line x1={bx0} y1={by0} x2={bx1} y2={by1} stroke="#dc2626" strokeWidth="3" strokeDasharray="5 2" />
+                <circle cx={bx0} cy={by0} r="4.5" fill="#dc2626" stroke="#ffffff" strokeWidth="1.5" />
                 <text
                   x={bx1 + (nx >= 0 ? 5 : -5)}
                   y={by1 + (ny >= 0 ? 8 : -3)}
                   textAnchor={nx >= 0 ? 'start' : 'end'}
-                  fontSize="8"
+                  fontSize="7.6"
                   fontWeight="900"
                   fontFamily="IBM Plex Mono, monospace"
                   fill="#dc2626"
@@ -4967,60 +5464,43 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
                   strokeWidth="2.2"
                   paintOrder="stroke"
                 >
-                  {sb.label} ({formatSpotBoltPanelLabel(sb.panel, true).split(' ')[0]} {formatSpotBoltPanelLabel(sb.panel, true).split(' ')[2] || ''} | Pull {sb.pullMeter}m | ∠{sb.angleDeg}°)
+                  {sb.label} (Pull {sb.pullMeter}m | ∠{sb.angleDeg}°)
                 </text>
               </g>
             );
           })}
 
-        {/* Shaft Dimension & Sump Callout */}
-        <text
-          x="16"
-          y="50"
-          fontSize="8.2"
-          fontWeight="900"
-          fontFamily="IBM Plex Mono, monospace"
-          fill="#0f172a"
-        >
-          • Shaft Ø = {shaftDiaM}m (R = {(shaftDiaM / 2).toFixed(2)}m)
-        </text>
-        <text
-          x="16"
-          y="62"
-          fontSize="8"
-          fontWeight="800"
-          fontFamily="IBM Plex Mono, monospace"
-          fill="#334155"
-        >
-          • Circumference = {shaftPerimM}m (1m ticks from 0° N)
-        </text>
-        <text
-          x="16"
-          y="74"
-          fontSize="8"
-          fontWeight="800"
-          fontFamily="IBM Plex Mono, monospace"
-          fill="#0369a1"
-        >
-          • Approach: {shaftApproach}
-        </text>
+        {/* Explicit Left & Right Margin Leader-Line Callouts for Shaft Support Elements */}
+        {renderSupport2DMarginCallouts(shaftLeftCallouts, 'left', 68, 25)}
+        {renderSupport2DMarginCallouts(shaftRightCallouts, 'right', 68, 25)}
 
-        {/* Bottom Legend & Support Summary Schedule inside 2D Drawing */}
+        {/* Untruncated Bottom Legend & Support Summary Schedule inside 2D Drawing */}
         <rect
           x="8"
-          y="340"
+          y="336"
           width="544"
-          height="74"
+          height={shaftLegendBoxH}
           fill="#f8fafc"
           stroke="#0f172a"
           strokeWidth="1.2"
         />
-        {shaftSupportsList.length === 0 ? (
+        <rect x="8" y="336" width="544" height="14" fill="#e2e8f0" stroke="#0f172a" strokeWidth="0.9" />
+        <text
+          x="14"
+          y="346"
+          fontSize="7.5"
+          fontWeight="900"
+          fontFamily="IBM Plex Mono, monospace"
+          fill="#0f172a"
+        >
+          ACTIVE SHAFT SUPPORT SCHEDULE &amp; DRAWING LEGEND ({shaftSupportsList.length} SYSTEM{shaftSupportsList.length === 1 ? '' : 'S'})
+        </text>
+        {shaftScheduleRows.length === 0 ? (
           <text
             x="280"
-            y="380"
+            y="366"
             textAnchor="middle"
-            fontSize="9.5"
+            fontSize="8.8"
             fontWeight="900"
             fontFamily="IBM Plex Mono, monospace"
             fill="#64748b"
@@ -5028,28 +5508,43 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
             • GIVEN SHAFT SUPPORTS: NONE (Unsupported / Self-supporting shaft rock mass)
           </text>
         ) : (
-          shaftSupportsList.slice(0, 5).map((item, idx) => (
-            <text
-              key={item.label}
-              x="16"
-              y={355 + idx * 14}
-              fontSize={shaftSupportsList.length > 4 ? '7.9' : '8.5'}
-              fontWeight="900"
-              fontFamily="IBM Plex Mono, monospace"
-              fill={item.fill}
-            >
-              • {item.label}: {item.text}
-            </text>
-          ))
+          shaftScheduleRows.map((row, rIdx) => {
+            const firstLineY = shaftLineCursorY;
+            const renderedLines = row.lines.map((lineText, lIdx) => {
+              const ly = shaftLineCursorY;
+              shaftLineCursorY += shaftLegendLineH;
+              return (
+                <text
+                  key={`shaft-sched-${rIdx}-${lIdx}`}
+                  x="27"
+                  y={ly}
+                  fontSize="7.7"
+                  fontWeight="800"
+                  fontFamily="IBM Plex Mono, monospace"
+                  fill={row.fill}
+                >
+                  {lineText}
+                </text>
+              );
+            });
+            return (
+              <g key={`shaft-sched-grp-${rIdx}`}>
+                {renderSupport2DScheduleSymbol(row.symbol, 14, firstLineY, row.fill)}
+                {renderedLines}
+              </g>
+            );
+          })
         )}
       </svg>
     );
   }
 
-  // Build exact 1:1 isotropic design tunnel profile in SVG (viewBox 0 0 560 422)
+  // ==========================================================================
+  // TUNNEL 2D CROSS-SECTION (ISOTROPIC PROFILE + EXPLICIT CALLOUTS + SCHEDULE)
+  // ==========================================================================
   const cx = 280;
-  const baseInvertY = 324;
-  const scale = Math.min(336 / W, 222 / H);
+  const baseInvertY = 316;
+  const scale = Math.min(244 / W, 192 / H);
   const boxW = W * scale;
   const boxH = H * scale;
   const boxX = cx - boxW / 2;
@@ -5065,7 +5560,6 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
     ? faceDetails.springY
     : faceDetails.leftSplPt?.y ?? boxY + boxH * 0.45;
   const topCrownY = faceDetails.crownPeakPt ? faceDetails.crownPeakPt.y : boxY;
-  const archRpx = Math.max(12, splY - topCrownY);
   const leftSplPt = faceDetails.leftSplPt || { x: boxX, y: splY };
   const rightSplPt = faceDetails.rightSplPt || { x: boxX + boxW, y: splY };
   const leftInvertPt =
@@ -5105,7 +5599,6 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         const dx = pNext.x - pPrev.x;
         const dy = pNext.y - pPrev.y;
         const len = Math.hypot(dx, dy) || 1;
-        // Clockwise tangent (dx, dy) rotated 90° outward is (dy, -dx)
         let nx = dy / len;
         let ny = -dx / len;
         if (nx * (dense[i].x - centerRefX) + ny * (dense[i].y - centerRefY) < 0) {
@@ -5127,13 +5620,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       appendPolyWithNormals(faceDetails.leftWallPoly, 14, false, 'left_wall', false);
     }
     if (surf.hasCrown && faceDetails.crownPoly.length >= 2) {
-      appendPolyWithNormals(
-        faceDetails.crownPoly,
-        32,
-        true,
-        'crown',
-        pts.length > 0
-      );
+      appendPolyWithNormals(faceDetails.crownPoly, 32, true, 'crown', pts.length > 0);
     }
     if (surf.hasRightWall && faceDetails.rightWallPoly.length >= 2) {
       appendPolyWithNormals(
@@ -5164,13 +5651,19 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
     return loopPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
   }, [profilePts, surf.hasInvert, faceDetails.invertPoly, cx, halfWpx, baseInvertY, splY]);
 
+  const shotcreteCrownOffPx = support.shotcreteEnabled
+    ? Math.max(8, Math.min(24, (support.shotcreteCrownThicknessMm || 100) * 0.09))
+    : 0;
+  const forepoleBaseOffPx = shotcreteCrownOffPx + 7;
+  const pipeRoofOffPx = shotcreteCrownOffPx + (support.forepolingEnabled ? 20 : 12);
+
   // Shotcrete Outer Offset Polygon
   const shotcreteBandPts = useMemo(() => {
     if (!support.shotcreteEnabled) return null;
-    const crownOffPx = Math.max(8, Math.min(26, (support.shotcreteCrownThicknessMm || 100) * 0.09));
+    const crownOffPx = shotcreteCrownOffPx;
     const wallOffPx =
       support.shotcreteScope === 'crown_and_wall'
-        ? Math.max(6, Math.min(24, (support.shotcreteWallThicknessMm || 100) * 0.09))
+        ? Math.max(6, Math.min(22, (support.shotcreteWallThicknessMm || 100) * 0.09))
         : 0;
 
     const filtered = profilePts.filter(
@@ -5188,7 +5681,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
     return [...outer, ...innerRev]
       .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
       .join(' ');
-  }, [support, profilePts]);
+  }, [support.shotcreteEnabled, support.shotcreteScope, support.shotcreteWallThicknessMm, shotcreteCrownOffPx, profilePts]);
 
   // Wire Mesh Offset Path
   const wireMeshPathD = useMemo(() => {
@@ -5210,14 +5703,13 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
   const systematicBolts = useMemo(() => {
     if (!support.rockBoltsEnabled) return [];
     const boltLenM = Math.max(1.5, support.rockBoltLengthM || 4.0);
-    const boltLenPx = Math.min(82, boltLenM * scale * 0.85);
+    const boltLenPx = Math.min(62, Math.max(24, boltLenM * scale * 0.82));
     const spacingM = Math.max(0.6, support.rockBoltInPlaneSpacingM || 1.5);
     const filtered = profilePts.filter(
       (p) => support.rockBoltScope === 'crown_and_wall' || p.isCrown
     );
     if (filtered.length < 2) return [];
 
-    // Compute arc length in meters
     const cumM: number[] = [0];
     for (let i = 1; i < filtered.length; i++) {
       const dPx = Math.hypot(
@@ -5239,7 +5731,6 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
 
     for (let b = 0; b <= count; b++) {
       const targetM = (b / count) * totalM;
-      // Avoid very bottom invert tips
       if (targetM < 0.35 || targetM > totalM - 0.35) continue;
       let seg = 0;
       while (seg < cumM.length - 2 && cumM[seg + 1] < targetM) seg++;
@@ -5285,8 +5776,294 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
     );
   };
 
+  // Pre-compute Pre-Support geometry for both drawing & exact leader targets
+  const cavWpx = Math.min(halfWpx * 1.35, Math.max(36, (support.cavityWidthM || 3.5) * scale * 0.7));
+  const cavDpx = Math.min(40, Math.max(16, (support.cavityDepthM || 1.2) * scale * 0.58));
+
+  const groutNodes = useMemo(() => {
+    if (!preSupportActive || !support.groutingEnabled) return [];
+    const holeCount = Math.max(3, Math.min(15, support.groutingHoleCount || 8));
+    const groutPts = filterCrownSectorPts('Crown Arch (120°)');
+    const groutLenPx = Math.min(
+      62,
+      Math.max(pipeRoofOffPx + 14, (support.groutingHoleLengthM || 6) * scale * 0.4)
+    );
+    return Array.from({ length: holeCount }, (_, i) => {
+      const idx = Math.min(
+        groutPts.length - 1,
+        Math.floor((i / Math.max(1, holeCount - 1)) * (groutPts.length - 1))
+      );
+      const gp = groutPts[idx];
+      if (!gp) return null;
+      return {
+        x0: gp.x,
+        y0: gp.y,
+        midX: gp.x + gp.nx * (groutLenPx * 0.58),
+        midY: gp.y + gp.ny * (groutLenPx * 0.58),
+        x1: gp.x + gp.nx * groutLenPx,
+        y1: gp.y + gp.ny * groutLenPx,
+      };
+    }).filter((n): n is NonNullable<typeof n> => Boolean(n));
+  }, [preSupportActive, support.groutingEnabled, support.groutingHoleCount, support.groutingHoleLengthM, pipeRoofOffPx, scale, profilePts]);
+
+  const forepoleSpiles = useMemo(() => {
+    if (!preSupportActive || !support.forepolingEnabled) return [];
+    const fpPts = filterCrownSectorPts(support.forepolingSector);
+    return fpPts.map((p) => ({
+      sx: p.x + p.nx * forepoleBaseOffPx,
+      sy: p.y + p.ny * forepoleBaseOffPx,
+      tx: p.x + p.nx * (forepoleBaseOffPx + 11),
+      ty: p.y + p.ny * (forepoleBaseOffPx + 11),
+    }));
+  }, [preSupportActive, support.forepolingEnabled, support.forepolingSector, forepoleBaseOffPx, profilePts]);
+
+  const pipeRoofPipes = useMemo(() => {
+    if (!preSupportActive || !support.pipeRoofingEnabled) return [];
+    const prPts = filterCrownSectorPts(support.pipeRoofingSector).filter(
+      (_, idx) => idx % 2 === 0
+    );
+    return prPts.map((p) => ({
+      px: p.x + p.nx * pipeRoofOffPx,
+      py: p.y + p.ny * pipeRoofOffPx,
+    }));
+  }, [preSupportActive, support.pipeRoofingEnabled, support.pipeRoofingSector, pipeRoofOffPx, profilePts]);
+
+  // Resolved Spot Bolts coordinates (for drawing + leader target)
+  const resolvedSpotBolts = useMemo(() => {
+    if (!support.spotBoltsEnabled) return [];
+    const benchCfg = getExcavationBenchConfig(round, location);
+    return (support.spotBolts || [])
+      .map((sb, idx) => {
+        if (benchCfg.hasBenchDivision) {
+          if (benchCfg.hatchZone === 'bench_bottom' && sb.yMeters < benchCfg.benchHeightM - 0.05) {
+            return null;
+          }
+          if (
+            benchCfg.hatchZone === 'heading_top' &&
+            (sb.panel === 'crown' || sb.yMeters > benchCfg.benchHeightM + 0.05)
+          ) {
+            return null;
+          }
+        }
+        const clampedXM = Math.max(-W / 2, Math.min(W / 2, sb.xMeters));
+        const clampedYM = Math.max(0, Math.min(H, sb.yMeters));
+        let bx0 = cx + clampedXM * scale;
+        let by0 = baseInvertY - clampedYM * scale;
+        let nx = clampedXM >= 0 ? 0.65 : -0.65;
+        let ny = -0.75;
+
+        if (sb.panel !== 'face' && profilePts.length > 0) {
+          const zoneCandidates = profilePts.filter((p) => p.zone === sb.panel);
+          const searchList = zoneCandidates.length > 0 ? zoneCandidates : profilePts;
+          let bestPt = searchList[0];
+          let bestDist = Infinity;
+          for (const cand of searchList) {
+            const d = Math.hypot(cand.x - bx0, cand.y - by0);
+            if (d < bestDist) {
+              bestDist = d;
+              bestPt = cand;
+            }
+          }
+          if (bestPt) {
+            bx0 = bestPt.x;
+            by0 = bestPt.y;
+            nx = bestPt.nx;
+            ny = bestPt.ny;
+          }
+        }
+
+        const boltLenPx = Math.min(72, (sb.lengthM || 4) * scale * 0.85);
+        const rad = ((sb.angleDeg || 60) * Math.PI) / 180;
+        const dirSignX =
+          sb.panel === 'left_wall'
+            ? -1
+            : sb.panel === 'right_wall'
+            ? 1
+            : nx >= 0
+            ? 1
+            : -1;
+        const bx1 =
+          sb.panel === 'face'
+            ? bx0 + dirSignX * Math.cos(rad * 0.5) * boltLenPx
+            : bx0 + (nx * Math.sin(rad) + dirSignX * Math.cos(rad) * 0.35) * boltLenPx;
+        const by1 =
+          sb.panel === 'face'
+            ? by0 - Math.sin(rad) * boltLenPx
+            : by0 + (ny * Math.sin(rad) - Math.cos(rad) * 0.35) * boltLenPx;
+
+        return { sb, idx, bx0, by0, bx1, by1, dirSignX };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  }, [support.spotBoltsEnabled, support.spotBolts, round, location, W, H, cx, baseInvertY, scale, profilePts]);
+
+  // Build explicit Left & Right Margin Leader-Line Callouts so every active support is labeled clearly
+  const leftCallouts: Support2DCalloutItem[] = [];
+  const rightCallouts: Support2DCalloutItem[] = [];
+
+  if (pipeRoofPipes.length > 0) {
+    const tgt = pipeRoofPipes[Math.min(pipeRoofPipes.length - 1, Math.floor(pipeRoofPipes.length * 0.15))];
+    leftCallouts.push({
+      key: 'co-piperoof',
+      title: 'PIPE ROOFING',
+      detail: `Ø${support.pipeRoofingDiameterMm ?? 114}mm L=${support.pipeRoofingLengthM ?? 12}m Ovlp ${support.pipeRoofingOverlapM ?? 4}m @${support.pipeRoofingSpacingCm ?? 40}cm`,
+      color: '#0369a1',
+      targetX: tgt.px,
+      targetY: tgt.py,
+    });
+  }
+  if (forepoleSpiles.length > 0) {
+    const tgt = forepoleSpiles[Math.min(forepoleSpiles.length - 1, Math.floor(forepoleSpiles.length * 0.22))];
+    leftCallouts.push({
+      key: 'co-forepoling',
+      title: 'FOREPOLING SPILES',
+      detail: `Ø${support.forepolingDiameterMm ?? 25}mm L=${support.forepolingLengthM ?? 4}m @${support.forepolingSpacingCm ?? 30}cm ∠${support.forepolingAngleDeg ?? 10}°`,
+      color: '#b45309',
+      targetX: tgt.tx,
+      targetY: tgt.ty,
+    });
+  }
+  if (groutNodes.length > 0) {
+    const tgt = groutNodes[0];
+    leftCallouts.push({
+      key: 'co-grouting',
+      title: 'CONSOLIDATION GROUTING',
+      detail: `${support.groutingHoleCount ?? 8}H × L=${support.groutingHoleLengthM ?? 6}m @${support.groutingPressureBar ?? 10}bar`,
+      color: '#047857',
+      targetX: tgt.x1,
+      targetY: tgt.y1,
+    });
+  }
+  if (cavityPocketActive) {
+    leftCallouts.push({
+      key: 'co-cavity',
+      title: 'CAVITY BACKFILL',
+      detail: `${support.cavityWidthM ?? 3.5}m W × ${support.cavityDepthM ?? 1.2}m D Seal`,
+      color: '#be123c',
+      targetX: cx - cavWpx * 0.32,
+      targetY: topCrownY - cavDpx * 0.55,
+    });
+  }
+  if (support.latticeGirderEnabled && profilePts.length > 1) {
+    const pLg = profilePts[Math.max(0, Math.floor(profilePts.length * 0.18))];
+    leftCallouts.push({
+      key: 'co-lg',
+      title: 'LATTICE GIRDER',
+      detail: `${(support.latticeGirderSpec || '3-Bar LG').slice(0, 18)} @${support.latticeGirderSpacingM || 1.2}m c/c`,
+      color: '#7c3aed',
+      targetX: pLg.x - pLg.nx * 10,
+      targetY: pLg.y - pLg.ny * 10,
+    });
+  }
+  if (support.ismbEnabled && profilePts.length > 1) {
+    const pIsmb = profilePts[Math.max(0, Math.floor(profilePts.length * 0.08))];
+    leftCallouts.push({
+      key: 'co-ismb',
+      title: 'ISMB STEEL RIB',
+      detail: `${(support.ismbSpec || 'ISMB 150').slice(0, 18)} @${support.ismbSpacingM || 1.0}m c/c`,
+      color: '#92400e',
+      targetX: pIsmb.x - pIsmb.nx * 15,
+      targetY: pIsmb.y - pIsmb.ny * 15,
+    });
+  }
+
+  if (shotcreteBandPts) {
+    const crownPts = profilePts.filter((p) => p.isCrown);
+    const tgtList = crownPts.length > 0 ? crownPts : profilePts;
+    const pSc = tgtList[Math.min(tgtList.length - 1, Math.floor(tgtList.length * 0.84))];
+    if (pSc) {
+      rightCallouts.push({
+        key: 'co-shotcrete',
+        title: `SHOTCRETE (${support.shotcreteType || 'SFRS'})`,
+        detail: `Crn ${support.shotcreteCrownThicknessMm || 100}mm${
+          support.shotcreteScope === 'crown_and_wall'
+            ? ` / Wall ${support.shotcreteWallThicknessMm || 75}mm`
+            : ' (Crown)'
+        }`,
+        color: '#0f172a',
+        targetX: pSc.x + pSc.nx * shotcreteCrownOffPx,
+        targetY: pSc.y + pSc.ny * shotcreteCrownOffPx,
+      });
+    }
+  }
+  if (support.wireMeshEnabled && wireMeshPathD) {
+    const wmPts = profilePts.filter(
+      (p) => support.wireMeshScope === 'crown_and_wall' || p.isCrown
+    );
+    const pWm = wmPts[Math.min(wmPts.length - 1, Math.floor(wmPts.length * 0.82))];
+    if (pWm) {
+      rightCallouts.push({
+        key: 'co-wiremesh',
+        title: 'WIRE MESH',
+        detail: `${(support.wireMeshType || 'Welded Mesh').slice(0, 18)} (${
+          support.wireMeshScope === 'crown_and_wall' ? 'C+W' : 'Crown'
+        })`,
+        color: '#0f766e',
+        targetX: pWm.x - pWm.nx * 5,
+        targetY: pWm.y - pWm.ny * 5,
+      });
+    }
+  }
+  if (systematicBolts.length > 0) {
+    const pBolt =
+      systematicBolts[Math.max(0, Math.min(systematicBolts.length - 1, Math.floor(systematicBolts.length * 0.82)))];
+    rightCallouts.push({
+      key: 'co-rockbolts',
+      title: 'ROCK BOLTS',
+      detail: `${(support.rockBoltType || '25mm SN').slice(0, 11)} L=${support.rockBoltLengthM || 4.0}m @${support.rockBoltInPlaneSpacingM || 1.5}×${support.rockBoltLongitudinalSpacingM || 1.5}m`,
+      color: '#1d4ed8',
+      targetX: pBolt.x1,
+      targetY: pBolt.y1,
+    });
+  }
+  if (resolvedSpotBolts.length > 0) {
+    const rightSideSpot =
+      resolvedSpotBolts.find((r) => r.bx1 >= cx) || resolvedSpotBolts[0];
+    rightCallouts.push({
+      key: 'co-spotbolts',
+      title: `SPOT BOLTS (${resolvedSpotBolts.length} NOS)`,
+      detail: `Localized wedge/joint anchors`,
+      color: '#dc2626',
+      targetX: rightSideSpot.bx0,
+      targetY: rightSideSpot.by0,
+    });
+  }
+
+  // Build Complete Untruncated Bottom Legend & Schedule
   const givenSupportsList = useMemo(() => {
-    const list: { label: string; text: string; fill: string }[] = [];
+    const list: Support2DScheduleItem[] = [];
+
+    if (preSupportActive && support.pipeRoofingEnabled) {
+      list.push({
+        label: 'Pipe Roofing',
+        text: `Ø${support.pipeRoofingDiameterMm ?? 114}mm, L=${support.pipeRoofingLengthM ?? 12}m (Overlap ${support.pipeRoofingOverlapM ?? 4}m) @ ${support.pipeRoofingSpacingCm ?? 40}cm c/c [${support.pipeRoofingSector || 'Crown Arch (120°)'}]`,
+        fill: '#0369a1',
+        symbol: 'piperoof',
+      });
+    }
+    if (preSupportActive && support.forepolingEnabled) {
+      list.push({
+        label: 'Forepoling',
+        text: `Ø${support.forepolingDiameterMm ?? 25}mm spiles, L=${support.forepolingLengthM ?? 4}m @ ${support.forepolingSpacingCm ?? 30}cm (∠${support.forepolingAngleDeg ?? 10}°) [${support.forepolingSector || 'Crown Arch (120°)'}]`,
+        fill: '#b45309',
+        symbol: 'forepole',
+      });
+    }
+    if (preSupportActive && support.groutingEnabled) {
+      list.push({
+        label: 'Consolidation Grouting',
+        text: `${support.groutingHoleCount ?? 8} holes × L=${support.groutingHoleLengthM ?? 6}m @ ${support.groutingPressureBar ?? 10} bar`,
+        fill: '#047857',
+        symbol: 'grout',
+      });
+    }
+    if (cavityPocketActive) {
+      list.push({
+        label: 'Cavity Backfill',
+        text: `${support.cavityWidthM ?? 3.5}m W × ${support.cavityDepthM ?? 1.2}m D backfill & seal`,
+        fill: '#be123c',
+        symbol: 'cavity',
+      });
+    }
 
     if (support.rockBoltsEnabled) {
       list.push({
@@ -5295,6 +6072,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           support.rockBoltScope === 'crown_and_wall' ? 'Crown+Wall' : 'Crown Only'
         })`,
         fill: '#1d4ed8',
+        symbol: 'bolts',
       });
     }
 
@@ -5307,6 +6085,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
             : ' (Crown Only)'
         }`,
         fill: '#0f172a',
+        symbol: 'shotcrete',
       });
     }
 
@@ -5317,6 +6096,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           support.wireMeshScope === 'crown_and_wall' ? 'Crown+Wall' : 'Crown Only'
         })`,
         fill: '#0f766e',
+        symbol: 'mesh',
       });
     }
 
@@ -5325,6 +6105,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         label: 'Lattice Girder',
         text: `${support.latticeGirderSpec || '3-Bar LG'} @ ${support.latticeGirderSpacingM || 1.2}m c/c`,
         fill: '#7c3aed',
+        symbol: 'lg',
       });
     }
 
@@ -5332,7 +6113,8 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       list.push({
         label: 'ISMB Steel Rib',
         text: `${support.ismbSpec || 'ISMB 150'} @ ${support.ismbSpacingM || 1.0}m c/c with invert baseplates`,
-        fill: '#b45309',
+        fill: '#92400e',
+        symbol: 'ismb',
       });
     }
 
@@ -5346,36 +6128,8 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           )
           .join('; ')})`,
         fill: '#dc2626',
+        symbol: 'spot',
       });
-    }
-
-    if (support.protectionSupportEnabled) {
-      const protParts: string[] = [];
-      if (support.forepolingEnabled) {
-        protParts.push(
-          `Forepoling Ø${support.forepolingDiameterMm ?? 25}mm L=${support.forepolingLengthM ?? 4}m @ ${support.forepolingSpacingCm ?? 30}cm (∠${support.forepolingAngleDeg ?? 10}°)`
-        );
-      }
-      if (support.pipeRoofingEnabled) {
-        protParts.push(
-          `Pipe Roof Ø${support.pipeRoofingDiameterMm ?? 114}mm L=${support.pipeRoofingLengthM ?? 12}m @ ${support.pipeRoofingSpacingCm ?? 40}cm`
-        );
-      }
-      if (support.groutingEnabled) {
-        protParts.push(
-          `Grouting ${support.groutingHoleCount ?? 8}H × L=${support.groutingHoleLengthM ?? 6}m @ ${support.groutingPressureBar ?? 10}bar`
-        );
-      }
-      if ((support.cavityWidthM || 0) > 0 && (support.cavityDepthM || 0) > 0) {
-        protParts.push(`Cavity Backfill (${support.cavityWidthM}m W × ${support.cavityDepthM}m D)`);
-      }
-      if (protParts.length > 0) {
-        list.push({
-          label: support.protectionSupportMode || 'Protection Pre-Support',
-          text: protParts.join(' | '),
-          fill: '#be123c',
-        });
-      }
     }
 
     if (support.junctionFactorEnabled) {
@@ -5384,20 +6138,37 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         label: `Junction Factor (${support.junctionTypeLabel || 'Intersection'})`,
         text: `Jf=${jAdj.effectiveMultiplier}x, ∠${jAdj.junctionAngleDeg}°, Adv Factor ${jAdj.junctionAdvanceFactor}x (Rec. Pull: ${jAdj.recommendedAdvancePullM}m) | Q: ${jAdj.baselineQ}→${jAdj.adjustedQ}, RMR: ${jAdj.baselineRmr}→${jAdj.adjustedRmr}`,
         fill: '#b45309',
+        symbol: 'junction',
       });
     }
 
     return list;
-  }, [support, round]);
+  }, [support, round, preSupportActive, cavityPocketActive]);
 
   const shapeLabel = (location.shape || 'd_shaped').replace(/_/g, ' ').toUpperCase();
+  const calloutStartY = support.junctionFactorEnabled ? 68 : 48;
+
+  const tunnelScheduleRows = givenSupportsList.map((item) => ({
+    lines: wrapSupport2DScheduleLines(item.label, item.text, 94),
+    fill: item.fill,
+    symbol: item.symbol,
+  }));
+  const totalTunnelLegendLines = tunnelScheduleRows.reduce((acc, r) => acc + r.lines.length, 0);
+  const tunnelLegendHeaderH = 16;
+  const tunnelLegendLineH = 12.5;
+  const tunnelLegendBoxH =
+    tunnelScheduleRows.length === 0
+      ? 44
+      : tunnelLegendHeaderH + totalTunnelLegendLines * tunnelLegendLineH + 8;
+  const tunnelSvgHeight = 338 + tunnelLegendBoxH + 8;
+  let tunnelLineCursorY = 338 + tunnelLegendHeaderH + 9;
 
   return (
     <svg
       id={svgId}
-      viewBox="0 0 560 422"
-      className={`w-full ${
-        isCompact ? 'max-h-[305px]' : 'max-h-[395px]'
+      viewBox={`0 0 560 ${tunnelSvgHeight}`}
+      className={`w-full h-auto ${
+        isCompact ? 'max-h-[370px]' : 'max-h-[520px]'
       } bg-white rounded border border-slate-900 block`}
     >
       {/* Title Banner Inside Drawing */}
@@ -5405,16 +6176,16 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         x="8"
         y="8"
         width="544"
-        height="26"
+        height="24"
         fill="#f8fafc"
         stroke="#0f172a"
         strokeWidth="1.2"
       />
       <text
         x="280"
-        y="24"
+        y="23"
         textAnchor="middle"
-        fontSize="10.2"
+        fontSize="10"
         fontWeight="900"
         fontFamily="IBM Plex Mono, monospace"
         fill="#0f172a"
@@ -5426,7 +6197,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       {support.junctionFactorEnabled && (() => {
         const jAdj = computeJunctionGeotechnicalAdjustments(support, round);
         return (
-          <g transform="translate(8, 36)">
+          <g transform="translate(8, 34)">
             <rect
               x="0"
               y="0"
@@ -5452,239 +6223,117 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       })()}
 
       {/* 0. PROTECTION / CAVITY SUPPORT: Cavity Pocket, Grouting Fan, Forepoling & Pipe Roofing */}
-      {support.protectionSupportEnabled && (
+      {preSupportActive && (
         <g>
           {/* 0A. Crown Cavity Pocket & Backfill Zone */}
-          {(support.protectionSupportMode === 'Cavity Support' ||
-            support.protectionSupportMode === 'Protection & Cavity Support') &&
-            (() => {
-              const cavWpx = Math.min(halfWpx * 1.4, Math.max(36, (support.cavityWidthM || 3.5) * scale * 0.7));
-              const cavDpx = Math.min(44, Math.max(16, (support.cavityDepthM || 1.2) * scale * 0.6));
-              const cavPath = `M ${(cx - cavWpx / 2).toFixed(1)} ${(topCrownY + 8).toFixed(1)} Q ${(cx - cavWpx * 0.35).toFixed(1)} ${(topCrownY - cavDpx).toFixed(1)} ${cx.toFixed(1)} ${(topCrownY - cavDpx - 6).toFixed(1)} Q ${(cx + cavWpx * 0.35).toFixed(1)} ${(topCrownY - cavDpx).toFixed(1)} ${(cx + cavWpx / 2).toFixed(1)} ${(topCrownY + 8).toFixed(1)} Z`;
-              return (
-                <g>
-                  <path
-                    d={cavPath}
-                    fill="#ffe4e6"
-                    fillOpacity="0.65"
-                    stroke="#e11d48"
-                    strokeWidth="1.5"
-                    strokeDasharray="4 2"
-                  />
-                  <text
-                    x={cx}
-                    y={Math.max(46, topCrownY - cavDpx - 8)}
-                    textAnchor="middle"
-                    fontSize="8.2"
-                    fontWeight="900"
-                    fontFamily="IBM Plex Mono, monospace"
-                    fill="#be123c"
-                  >
-                    CAVITY SUPPORT ({support.cavityWidthM ?? 3.5}m W × {support.cavityDepthM ?? 1.2}m D — Backfill &amp; Seal)
-                  </text>
-                </g>
-              );
-            })()}
+          {cavityPocketActive && (
+            <path
+              d={`M ${(cx - cavWpx / 2).toFixed(1)} ${(topCrownY + 8).toFixed(1)} Q ${(cx - cavWpx * 0.35).toFixed(1)} ${(topCrownY - cavDpx).toFixed(1)} ${cx.toFixed(1)} ${(topCrownY - cavDpx - 6).toFixed(1)} Q ${(cx + cavWpx * 0.35).toFixed(1)} ${(topCrownY - cavDpx).toFixed(1)} ${(cx + cavWpx / 2).toFixed(1)} ${(topCrownY + 8).toFixed(1)} Z`}
+              fill="#ffe4e6"
+              fillOpacity="0.68"
+              stroke="#e11d48"
+              strokeWidth="1.5"
+              strokeDasharray="4 2"
+            />
+          )}
 
           {/* 0B. Radial Consolidation / Cavity Grouting Boreholes & Injection Bulbs */}
-          {support.groutingEnabled &&
-            (() => {
-              const holeCount = Math.max(3, Math.min(15, support.groutingHoleCount || 8));
-              const groutPts = filterCrownSectorPts('Crown Arch (120°)');
-              const groutLenPx = Math.min(64, Math.max(26, (support.groutingHoleLengthM || 6) * scale * 0.42));
-              const selectedGroutNodes = Array.from({ length: holeCount }, (_, i) => {
-                const idx = Math.min(
-                  groutPts.length - 1,
-                  Math.floor((i / Math.max(1, holeCount - 1)) * (groutPts.length - 1))
-                );
-                return groutPts[idx];
-              }).filter(Boolean);
-
-              return (
-                <g>
-                  {selectedGroutNodes.map((gp, idx) => {
-                    const gx1 = gp.x + gp.nx * groutLenPx;
-                    const gy1 = gp.y + gp.ny * groutLenPx;
-                    const gMidX = gp.x + gp.nx * (groutLenPx * 0.58);
-                    const gMidY = gp.y + gp.ny * (groutLenPx * 0.58);
-                    return (
-                      <g key={`grout-hole-${idx}`}>
-                        <line
-                          x1={gp.x}
-                          y1={gp.y}
-                          x2={gx1}
-                          y2={gy1}
-                          stroke="#059669"
-                          strokeWidth="1.8"
-                          strokeDasharray="3 2"
-                        />
-                        <circle
-                          cx={gMidX}
-                          cy={gMidY}
-                          r="4.5"
-                          fill="#10b981"
-                          fillOpacity="0.28"
-                          stroke="#059669"
-                          strokeWidth="1"
-                        />
-                        <circle
-                          cx={gx1}
-                          cy={gy1}
-                          r="5.5"
-                          fill="#10b981"
-                          fillOpacity="0.32"
-                          stroke="#059669"
-                          strokeWidth="1.2"
-                        />
-                      </g>
-                    );
-                  })}
-                  <text
-                    x="16"
-                    y="48"
-                    fontSize="8.2"
-                    fontWeight="900"
-                    fontFamily="IBM Plex Mono, monospace"
-                    fill="#047857"
-                  >
-                    • Grouting: {support.groutingHoleCount ?? 8}H × L={support.groutingHoleLengthM ?? 6}m @{' '}
-                    {support.groutingPressureBar ?? 10}bar
-                  </text>
+          {groutNodes.length > 0 && (
+            <g>
+              {groutNodes.map((gp, idx) => (
+                <g key={`grout-hole-${idx}`}>
+                  <line
+                    x1={gp.x0}
+                    y1={gp.y0}
+                    x2={gp.x1}
+                    y2={gp.y1}
+                    stroke="#059669"
+                    strokeWidth="1.8"
+                    strokeDasharray="3 2"
+                  />
+                  <circle
+                    cx={gp.midX}
+                    cy={gp.midY}
+                    r="4.2"
+                    fill="#10b981"
+                    fillOpacity="0.28"
+                    stroke="#059669"
+                    strokeWidth="1"
+                  />
+                  <circle
+                    cx={gp.x1}
+                    cy={gp.y1}
+                    r="5.2"
+                    fill="#10b981"
+                    fillOpacity="0.34"
+                    stroke="#059669"
+                    strokeWidth="1.2"
+                  />
                 </g>
-              );
-            })()}
+              ))}
+            </g>
+          )}
 
           {/* 0C. Forepoling Spile Canopy Arch */}
-          {support.forepolingEnabled &&
-            (() => {
-              const fpPts = filterCrownSectorPts(support.forepolingSector);
-              return (
-                <g>
-                  {fpPts.map((p, idx) => {
-                    const sx = p.x + p.nx * 14;
-                    const sy = p.y + p.ny * 14;
-                    const tx = p.x + p.nx * 24;
-                    const ty = p.y + p.ny * 24;
-                    return (
-                      <g key={`fp-spile-${idx}`}>
-                        <line
-                          x1={sx}
-                          y1={sy}
-                          x2={tx}
-                          y2={ty}
-                          stroke="#d97706"
-                          strokeWidth="1.8"
-                        />
-                        <circle
-                          cx={sx}
-                          cy={sy}
-                          r="2.6"
-                          fill="#f59e0b"
-                          stroke="#78350f"
-                          strokeWidth="1"
-                        />
-                      </g>
-                    );
-                  })}
-                  <text
-                    x="544"
-                    y="48"
-                    textAnchor="end"
-                    fontSize="8.2"
-                    fontWeight="900"
-                    fontFamily="IBM Plex Mono, monospace"
-                    fill="#b45309"
-                  >
-                    • Forepoling: Ø{support.forepolingDiameterMm ?? 25}mm, L={support.forepolingLengthM ?? 4}m @{' '}
-                    {support.forepolingSpacingCm ?? 30}cm (∠{support.forepolingAngleDeg ?? 10}°)
-                  </text>
+          {forepoleSpiles.length > 0 && (
+            <g>
+              {forepoleSpiles.map((sp, idx) => (
+                <g key={`fp-spile-${idx}`}>
+                  <line x1={sp.sx} y1={sp.sy} x2={sp.tx} y2={sp.ty} stroke="#d97706" strokeWidth="1.8" />
+                  <circle
+                    cx={sp.sx}
+                    cy={sp.sy}
+                    r="2.6"
+                    fill="#f59e0b"
+                    stroke="#78350f"
+                    strokeWidth="1"
+                  />
                 </g>
-              );
-            })()}
+              ))}
+            </g>
+          )}
 
-          {/* 0D. Pipe Roofing Umbrella Arch */}
-          {support.pipeRoofingEnabled &&
-            (() => {
-              const prPts = filterCrownSectorPts(support.pipeRoofingSector).filter(
-                (_, idx) => idx % 2 === 0
-              );
-              return (
-                <g>
-                  {prPts.length >= 2 && (
-                    <path
-                      d={prPts
-                        .map((p, idx) => {
-                          const px = p.x + p.nx * 24;
-                          const py = p.y + p.ny * 24;
-                          return `${idx === 0 ? 'M' : 'L'} ${px.toFixed(1)} ${py.toFixed(1)}`;
-                        })
-                        .join(' ')}
-                      fill="none"
-                      stroke="#0284c7"
-                      strokeWidth="1.5"
-                      strokeDasharray="4 2"
-                    />
-                  )}
-                  {prPts.map((p, idx) => {
-                    const px = p.x + p.nx * 24;
-                    const py = p.y + p.ny * 24;
-                    return (
-                      <g key={`pipe-roof-${idx}`}>
-                        <circle
-                          cx={px}
-                          cy={py}
-                          r="4.5"
-                          fill="#bae6fd"
-                          stroke="#0369a1"
-                          strokeWidth="1.5"
-                        />
-                        <circle cx={px} cy={py} r="1.7" fill="#ffffff" />
-                      </g>
-                    );
-                  })}
-                  <text
-                    x="544"
-                    y="60"
-                    textAnchor="end"
-                    fontSize="8.2"
-                    fontWeight="900"
-                    fontFamily="IBM Plex Mono, monospace"
-                    fill="#0369a1"
-                  >
-                    • Pipe Roof: Ø{support.pipeRoofingDiameterMm ?? 114}mm, L={support.pipeRoofingLengthM ?? 12}m (Ovlp{' '}
-                    {support.pipeRoofingOverlapM ?? 4}m) @ {support.pipeRoofingSpacingCm ?? 40}cm
-                  </text>
+          {/* 0D. Pipe Roofing Umbrella Arch (Positioned outside Shotcrete & Forepoling) */}
+          {pipeRoofPipes.length > 0 && (
+            <g>
+              {pipeRoofPipes.length >= 2 && (
+                <path
+                  d={pipeRoofPipes
+                    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.px.toFixed(1)} ${p.py.toFixed(1)}`)
+                    .join(' ')}
+                  fill="none"
+                  stroke="#0284c7"
+                  strokeWidth="1.8"
+                  strokeDasharray="5 2.5"
+                />
+              )}
+              {pipeRoofPipes.map((p, idx) => (
+                <g key={`pipe-roof-${idx}`}>
+                  <circle
+                    cx={p.px}
+                    cy={p.py}
+                    r="4.8"
+                    fill="#bae6fd"
+                    stroke="#0369a1"
+                    strokeWidth="1.6"
+                  />
+                  <circle cx={p.px} cy={p.py} r="1.8" fill="#ffffff" />
                 </g>
-              );
-            })()}
+              ))}
+            </g>
+          )}
         </g>
       )}
 
       {/* 1. Shotcrete Layer (Crown Only or Crown + Wall) */}
       {shotcreteBandPts && (
-        <g>
-          <polygon
-            points={shotcreteBandPts}
-            fill="#cbd5e1"
-            stroke="#334155"
-            strokeWidth="1.2"
-            strokeDasharray="3 1"
-          />
-          <text
-            x={cx}
-            y={Math.max(46, topCrownY - (support.protectionSupportEnabled ? 28 : 20))}
-            textAnchor="middle"
-            fontSize="9.2"
-            fontWeight="800"
-            fontFamily="IBM Plex Mono, monospace"
-            fill="#0f172a"
-          >
-            {support.shotcreteType} Shotcrete: Crown {support.shotcreteCrownThicknessMm}mm
-            {support.shotcreteScope === 'crown_and_wall'
-              ? ` / Wall ${support.shotcreteWallThicknessMm}mm`
-              : ' (Crown Only)'}
-          </text>
-        </g>
+        <polygon
+          points={shotcreteBandPts}
+          fill="#cbd5e1"
+          stroke="#334155"
+          strokeWidth="1.2"
+          strokeDasharray="3 1"
+        />
       )}
 
       {/* 2. Main Tunnel Excavation Outline (Exact Tunnel Shape & Size) */}
@@ -5703,7 +6352,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         />
       )}
 
-      {/* 2B. Dotted Bench Line & Hatched Bench / Top Portion for Top Heading & Benching / Top Heading / Benching */}
+      {/* 2B. Dotted Bench Line & Hatched Bench / Top Portion */}
       <FieldTunnelBenchHatchAndLineSvg
         location={location}
         round={round}
@@ -5712,15 +6361,15 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         boxW={boxW}
         boxH={boxH}
         clipPathD={faceDetails.closedFillPathD}
-        idSuffix={`support-2d-${round.id}`}
+        idSuffix={`support-2d-${round?.id || 'default'}`}
       />
 
-      {/* Centerline & SPL Reference Dashed Lines */}
+      {/* Centerline & SPL Reference Dashed Lines (Clean Interior SPL labels) */}
       <line
         x1={cx}
-        y1={topCrownY - 10}
+        y1={topCrownY - 8}
         x2={cx}
-        y2={baseInvertY + 10}
+        y2={baseInvertY + 8}
         stroke="#64748b"
         strokeWidth="1"
         strokeDasharray="5 3"
@@ -5728,19 +6377,19 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       {location.shape !== 'rectangular' && (
         <g>
           <line
-            x1={leftSplPt.x - 12}
+            x1={leftSplPt.x - 8}
             y1={leftSplPt.y}
-            x2={rightSplPt.x + 12}
+            x2={rightSplPt.x + 8}
             y2={rightSplPt.y}
             stroke="#0284c7"
             strokeWidth="1.1"
             strokeDasharray="4 3"
           />
           <text
-            x={leftSplPt.x - 15}
-            y={leftSplPt.y + 3}
-            textAnchor="end"
-            fontSize="8.2"
+            x={leftSplPt.x + 5}
+            y={leftSplPt.y - 3.5}
+            textAnchor="start"
+            fontSize="7.3"
             fontWeight="800"
             fontFamily="IBM Plex Mono, monospace"
             fill="#0284c7"
@@ -5748,10 +6397,10 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
             L-SPL ({surf.splHeightM}m)
           </text>
           <text
-            x={rightSplPt.x + 15}
-            y={rightSplPt.y + 3}
-            textAnchor="start"
-            fontSize="8.2"
+            x={rightSplPt.x - 5}
+            y={rightSplPt.y - 3.5}
+            textAnchor="end"
+            fontSize="7.3"
             fontWeight="800"
             fontFamily="IBM Plex Mono, monospace"
             fill="#0284c7"
@@ -5766,7 +6415,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         x={cx}
         y={baseInvertY + 13}
         textAnchor="middle"
-        fontSize="8.4"
+        fontSize="8.2"
         fontWeight="900"
         fontFamily="IBM Plex Mono, monospace"
         fill="#334155"
@@ -5774,7 +6423,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         Span W = {W}m | Total Height H = {H}m | Crown Arc = {surf.crownLengthM}m
       </text>
 
-      {/* 3. Wire Mesh Layer (Dashed Green/Slate Inner Arc with Mesh Nodes) */}
+      {/* 3. Wire Mesh Layer */}
       {support.wireMeshEnabled && wireMeshPathD && (
         <g>
           <path
@@ -5802,7 +6451,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         </g>
       )}
 
-      {/* 4. Lattice Girder (Truss Arch Symbol Inside Profile) */}
+      {/* 4. Lattice Girder */}
       {support.latticeGirderEnabled && (
         <g>
           <path
@@ -5833,7 +6482,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         </g>
       )}
 
-      {/* 5. ISMB Steel Rib Support (Double Flange Steel Rib + Invert Baseplates) */}
+      {/* 5. ISMB Steel Rib Support */}
       {support.ismbEnabled && (
         <g>
           <path
@@ -5848,164 +6497,73 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
             stroke="#b45309"
             strokeWidth="3.2"
           />
-          {/* Left & Right Invert Baseplates */}
-          <rect
-            x={leftInvertPt.x - 4}
-            y={leftInvertPt.y - 4}
-            width="18"
-            height="6"
-            fill="#b45309"
-          />
-          <rect
-            x={rightInvertPt.x - 14}
-            y={rightInvertPt.y - 4}
-            width="18"
-            height="6"
-            fill="#b45309"
-          />
+          <rect x={leftInvertPt.x - 4} y={leftInvertPt.y - 4} width="18" height="6" fill="#b45309" />
+          <rect x={rightInvertPt.x - 14} y={rightInvertPt.y - 4} width="18" height="6" fill="#b45309" />
         </g>
       )}
 
       {/* 6. Systematic Rock Bolts */}
       {systematicBolts.map((b, idx) => (
         <g key={`sys-bolt-${idx}`}>
-          <line
-            x1={b.x0}
-            y1={b.y0}
-            x2={b.x1}
-            y2={b.y1}
-            stroke="#1d4ed8"
-            strokeWidth="2.1"
-          />
-          {/* Bearing Plate at Collar */}
-          <circle
-            cx={b.x0}
-            cy={b.y0}
-            r="3.2"
-            fill="#1d4ed8"
-            stroke="#ffffff"
-            strokeWidth="1"
-          />
-          {/* Anchor Head */}
+          <line x1={b.x0} y1={b.y0} x2={b.x1} y2={b.y1} stroke="#1d4ed8" strokeWidth="2.1" />
+          <circle cx={b.x0} cy={b.y0} r="3.2" fill="#1d4ed8" stroke="#ffffff" strokeWidth="1" />
           <circle cx={b.x1} cy={b.y1} r="2" fill="#1d4ed8" />
         </g>
       ))}
 
-      {/* 7. Spot Bolts (with exact X, Y, Pull & Angle Callout on Exact Tunnel Profile) */}
-      {support.spotBoltsEnabled &&
-        (support.spotBolts || []).map((sb, idx) => {
-          const benchCfg = getExcavationBenchConfig(round, location);
-          if (benchCfg.hasBenchDivision) {
-            if (benchCfg.hatchZone === 'bench_bottom' && sb.yMeters < benchCfg.benchHeightM - 0.05) {
-              return null;
-            }
-            if (
-              benchCfg.hatchZone === 'heading_top' &&
-              (sb.panel === 'crown' || sb.yMeters > benchCfg.benchHeightM + 0.05)
-            ) {
-              return null;
-            }
-          }
-          const clampedXM = Math.max(-W / 2, Math.min(W / 2, sb.xMeters));
-          const clampedYM = Math.max(0, Math.min(H, sb.yMeters));
-          let bx0 = cx + clampedXM * scale;
-          let by0 = baseInvertY - clampedYM * scale;
-          let nx = clampedXM >= 0 ? 0.65 : -0.65;
-          let ny = -0.75;
+      {/* 7. Spot Bolts */}
+      {resolvedSpotBolts.map(({ sb, idx, bx0, by0, bx1, by1, dirSignX }) => (
+        <g key={sb.id || idx}>
+          <line x1={bx0} y1={by0} x2={bx1} y2={by1} stroke="#dc2626" strokeWidth="3" strokeDasharray="5 2" />
+          <circle cx={bx0} cy={by0} r="4.5" fill="#dc2626" stroke="#ffffff" strokeWidth="1.5" />
+          <text
+            x={bx1 + (dirSignX >= 0 ? 5 : -5)}
+            y={by1 - 2}
+            textAnchor={dirSignX >= 0 ? 'start' : 'end'}
+            fontSize="7.8"
+            fontWeight="900"
+            fontFamily="IBM Plex Mono, monospace"
+            fill="#dc2626"
+            stroke="#ffffff"
+            strokeWidth="2.2"
+            paintOrder="stroke"
+          >
+            {sb.label} (Pull {sb.pullMeter}m | X:{sb.xMeters}m, Y:{sb.yMeters}m | ∠{sb.angleDeg}°)
+          </text>
+        </g>
+      ))}
 
-          if (sb.panel !== 'face' && profilePts.length > 0) {
-            // Snap collar to nearest point on the corresponding zone (left_wall, crown, right_wall)
-            const zoneCandidates = profilePts.filter((p) => p.zone === sb.panel);
-            const searchList = zoneCandidates.length > 0 ? zoneCandidates : profilePts;
-            let bestPt = searchList[0];
-            let bestDist = Infinity;
-            for (const cand of searchList) {
-              const d = Math.hypot(cand.x - bx0, cand.y - by0);
-              if (d < bestDist) {
-                bestDist = d;
-                bestPt = cand;
-              }
-            }
-            if (bestPt) {
-              bx0 = bestPt.x;
-              by0 = bestPt.y;
-              nx = bestPt.nx;
-              ny = bestPt.ny;
-            }
-          }
+      {/* 8. Explicit Left & Right Margin Leader-Line Callouts for EVERY Active Support Element */}
+      {renderSupport2DMarginCallouts(leftCallouts, 'left', calloutStartY, 24)}
+      {renderSupport2DMarginCallouts(rightCallouts, 'right', calloutStartY, 24)}
 
-          const boltLenPx = Math.min(86, (sb.lengthM || 4) * scale * 0.88);
-          const rad = ((sb.angleDeg || 60) * Math.PI) / 180;
-          const dirSignX =
-            sb.panel === 'left_wall'
-              ? -1
-              : sb.panel === 'right_wall'
-              ? 1
-              : nx >= 0
-              ? 1
-              : -1;
-          const bx1 =
-            sb.panel === 'face'
-              ? bx0 + dirSignX * Math.cos(rad * 0.5) * boltLenPx
-              : bx0 + (nx * Math.sin(rad) + dirSignX * Math.cos(rad) * 0.35) * boltLenPx;
-          const by1 =
-            sb.panel === 'face'
-              ? by0 - Math.sin(rad) * boltLenPx
-              : by0 + (ny * Math.sin(rad) - Math.cos(rad) * 0.35) * boltLenPx;
-
-          return (
-            <g key={sb.id || idx}>
-              <line
-                x1={bx0}
-                y1={by0}
-                x2={bx1}
-                y2={by1}
-                stroke="#dc2626"
-                strokeWidth="3"
-                strokeDasharray="5 2"
-              />
-              <circle
-                cx={bx0}
-                cy={by0}
-                r="4.5"
-                fill="#dc2626"
-                stroke="#ffffff"
-                strokeWidth="1.5"
-              />
-              <text
-                x={bx1 + (dirSignX >= 0 ? 5 : -5)}
-                y={by1 - 2}
-                textAnchor={dirSignX >= 0 ? 'start' : 'end'}
-                fontSize="8.5"
-                fontWeight="900"
-                fontFamily="IBM Plex Mono, monospace"
-                fill="#dc2626"
-                stroke="#ffffff"
-                strokeWidth="2.2"
-                paintOrder="stroke"
-              >
-                {sb.label} (Pull {sb.pullMeter}m | X:{sb.xMeters}m, Y:{sb.yMeters}m | ∠{sb.angleDeg}°)
-              </text>
-            </g>
-          );
-        })}
-
-      {/* Bottom Legend & Support Summary Schedule inside 2D Drawing — ONLY GIVEN SUPPORTS */}
+      {/* 9. Untruncated Dynamic Bottom Legend & Support Summary Schedule */}
       <rect
         x="8"
-        y="340"
+        y="338"
         width="544"
-        height="74"
+        height={tunnelLegendBoxH}
         fill="#f8fafc"
         stroke="#0f172a"
         strokeWidth="1.2"
       />
-      {givenSupportsList.length === 0 ? (
+      <rect x="8" y="338" width="544" height="14" fill="#e2e8f0" stroke="#0f172a" strokeWidth="0.9" />
+      <text
+        x="14"
+        y="348"
+        fontSize="7.5"
+        fontWeight="900"
+        fontFamily="IBM Plex Mono, monospace"
+        fill="#0f172a"
+      >
+        ACTIVE SUPPORT SYSTEM SCHEDULE &amp; DRAWING LEGEND ({givenSupportsList.length} ELEMENT{givenSupportsList.length === 1 ? '' : 'S'})
+      </text>
+      {tunnelScheduleRows.length === 0 ? (
         <text
           x="280"
-          y="380"
+          y="368"
           textAnchor="middle"
-          fontSize="9.5"
+          fontSize="9"
           fontWeight="900"
           fontFamily="IBM Plex Mono, monospace"
           fill="#64748b"
@@ -6013,19 +6571,32 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           • GIVEN SUPPORTS: NONE (Unsupported / Self-supporting rock mass)
         </text>
       ) : (
-        givenSupportsList.slice(0, 5).map((item, idx) => (
-          <text
-            key={item.label}
-            x="16"
-            y={355 + idx * 14}
-            fontSize={givenSupportsList.length > 4 ? '7.9' : '8.6'}
-            fontWeight="900"
-            fontFamily="IBM Plex Mono, monospace"
-            fill={item.fill}
-          >
-            • {item.label}: {item.text}
-          </text>
-        ))
+        tunnelScheduleRows.map((row, rIdx) => {
+          const firstLineY = tunnelLineCursorY;
+          const renderedLines = row.lines.map((lineText, lIdx) => {
+            const ly = tunnelLineCursorY;
+            tunnelLineCursorY += tunnelLegendLineH;
+            return (
+              <text
+                key={`tun-sched-${rIdx}-${lIdx}`}
+                x="27"
+                y={ly}
+                fontSize="7.7"
+                fontWeight="800"
+                fontFamily="IBM Plex Mono, monospace"
+                fill={row.fill}
+              >
+                {lineText}
+              </text>
+            );
+          });
+          return (
+            <g key={`tun-sched-grp-${rIdx}`}>
+              {renderSupport2DScheduleSymbol(row.symbol, 14, firstLineY, row.fill)}
+              {renderedLines}
+            </g>
+          );
+        })
       )}
     </svg>
   );
@@ -6187,46 +6758,82 @@ export const FieldSupportSystemStage: React.FC<{
     [activeRound.rmrSystem]
   );
 
+  const selPrimary = selClass.primarySystem;
   const isNmtMode =
-    Boolean(activeRound.qSystem?.nmtModeEnabled) || support.supportBasis === 'nmt';
+    Boolean(activeRound.qSystem?.nmtModeEnabled) ||
+    support.supportBasis === 'nmt' ||
+    selPrimary === 'nmt';
 
   const isISystemMode =
     !isNmtMode &&
     (support.supportBasis === 'i_system' ||
-      (support.supportBasis !== 'q_rmr' &&
+      selPrimary === 'i_system' ||
+      (support.supportBasis !== 'q' &&
+        support.supportBasis !== 'rmr' &&
+        support.supportBasis !== 'q_rmr' &&
         Boolean(selClass.iSystem) &&
         ((!selClass.q && !selClass.rmr) ||
           (iSysRes.isComplete &&
             (isSurface ? rmrRes.totalRmr === null : rmrRes.totalRmr === null && qRes.qValue === null)))));
 
+  const isQMode =
+    !isNmtMode &&
+    !isISystemMode &&
+    (support.supportBasis === 'q' ||
+      (support.supportBasis !== 'rmr' &&
+        (selPrimary === 'q' || (qRes.qValue !== null && rmrRes.totalRmr === null))));
+
+  const isRmrMode = !isNmtMode && !isISystemMode && !isQMode;
+
   const handleToggleNmtWorkflow = (enableNmt: boolean) => {
-    onUpdateRound((r) => {
-      const curr = r.supportSystem || createDefaultSupportSystem();
-      return {
-        ...r,
-        qSystem: {
-          ...r.qSystem,
-          nmtModeEnabled: enableNmt,
-        },
-        supportSystem: {
-          ...curr,
-          supportBasis: enableNmt ? 'nmt' : 'q_rmr',
-        },
-      };
-    });
+    handleSelectSupportBasis(enableNmt ? 'nmt' : 'q');
   };
 
-  const handleSelectSupportBasis = (basis: 'q_rmr' | 'nmt' | 'i_system') => {
+  const handleSelectSupportBasis = (basis: 'q' | 'rmr' | 'q_rmr' | 'nmt' | 'i_system') => {
     if (basis === 'nmt') {
-      handleToggleNmtWorkflow(true);
+      onUpdateRound((r) => {
+        const curr = r.supportSystem || createDefaultSupportSystem();
+        const prevSel = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
+        const qCalc = computeFieldQValue(r.qSystem);
+        const nextSupport =
+          qCalc.qValue !== null
+            ? buildBartonQSystemSupportConfig(curr, {
+                qValue: qCalc.qValue,
+                spanM: activeLocation.widthM || 8,
+                esr: r.qSystem?.esrValue || 1.0,
+                mode: 'nmt',
+                isVerticalShaft,
+                userConfigured: false,
+              })
+            : {
+                ...curr,
+                supportBasis: 'nmt' as const,
+                userConfiguredSupport: false,
+              };
+        const updatedRound: FieldExcavationRound = {
+          ...r,
+          selectedClassifications: { ...prevSel, q: true, gsi: true, primarySystem: 'nmt' },
+          qSystem: { ...r.qSystem, nmtModeEnabled: true },
+          supportSystem: nextSupport,
+        };
+        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+          nextSupport,
+          updatedRound,
+          activeLocation
+        );
+        return updatedRound;
+      });
       return;
     }
+
     if (basis === 'i_system') {
       onUpdateRound((r) => {
         const curr = r.supportSystem || createDefaultSupportSystem();
         const nextSel = {
           ...(r.selectedClassifications || { q: true, rmr: true, gsi: true }),
           iSystem: true,
+          gsi: true,
+          primarySystem: 'i_system' as const,
         };
         if (iSysRx) {
           const nextSupport = applyISystemPrescriptionToSupportConfig(curr, iSysRx, false);
@@ -6258,16 +6865,71 @@ export const FieldSupportSystemStage: React.FC<{
       return;
     }
 
+    if (basis === 'q') {
+      onUpdateRound((r) => {
+        const curr = r.supportSystem || createDefaultSupportSystem();
+        const prevSel = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
+        const qCalc = computeFieldQValue(r.qSystem);
+        const nextSupport =
+          qCalc.qValue !== null
+            ? buildBartonQSystemSupportConfig(curr, {
+                qValue: qCalc.qValue,
+                spanM: activeLocation.widthM || 8,
+                esr: r.qSystem?.esrValue || 1.0,
+                mode: 'q',
+                isVerticalShaft,
+                userConfigured: false,
+              })
+            : {
+                ...curr,
+                supportBasis: 'q' as const,
+                userConfiguredSupport: false,
+              };
+        const updatedRound: FieldExcavationRound = {
+          ...r,
+          selectedClassifications: { ...prevSel, q: true, gsi: true, primarySystem: 'q' },
+          qSystem: { ...r.qSystem, nmtModeEnabled: false },
+          supportSystem: nextSupport,
+        };
+        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+          nextSupport,
+          updatedRound,
+          activeLocation
+        );
+        return updatedRound;
+      });
+      return;
+    }
+
+    // basis === 'rmr'
     onUpdateRound((r) => {
       const curr = r.supportSystem || createDefaultSupportSystem();
-      return {
+      const prevSel = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
+      const rmrCalc = computeFieldRmrValue(r.rmrSystem);
+      const nextSupport =
+        rmrCalc.totalRmr !== null
+          ? buildRmr89SupportConfig(curr, {
+              rmrTotal: rmrCalc.totalRmr,
+              isVerticalShaft,
+              userConfigured: false,
+            })
+          : {
+              ...curr,
+              supportBasis: 'rmr' as const,
+              userConfiguredSupport: false,
+            };
+      const updatedRound: FieldExcavationRound = {
         ...r,
+        selectedClassifications: { ...prevSel, rmr: true, gsi: true, primarySystem: 'rmr' },
         qSystem: { ...r.qSystem, nmtModeEnabled: false },
-        supportSystem: {
-          ...curr,
-          supportBasis: 'q_rmr',
-        },
+        supportSystem: nextSupport,
       };
+      updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+        nextSupport,
+        updatedRound,
+        activeLocation
+      );
+      return updatedRound;
     });
   };
 
@@ -6297,6 +6959,83 @@ export const FieldSupportSystemStage: React.FC<{
   }, [
     isISystemMode,
     iSysRx,
+    support.userConfiguredSupport,
+    support.supportBasis,
+    support.supportClass,
+  ]);
+
+  // Auto-populate strict support prescription for Q-System, RMR89, or NMT when not manually customized
+  useEffect(() => {
+    if (support.userConfiguredSupport) return;
+
+    if (isRmrMode && rmrRes.totalRmr !== null) {
+      const targetClass = getRmrClassFromScore(rmrRes.totalRmr);
+      if (support.supportBasis === 'rmr' && support.supportClass === targetClass) return;
+      onUpdateRound((r) => {
+        const curr = r.supportSystem || createDefaultSupportSystem();
+        if (curr.userConfiguredSupport) return r;
+        const rmrCalc = computeFieldRmrValue(r.rmrSystem);
+        if (rmrCalc.totalRmr === null) return r;
+        const nextSupport = buildRmr89SupportConfig(curr, {
+          rmrTotal: rmrCalc.totalRmr,
+          isVerticalShaft,
+          userConfigured: false,
+        });
+        const updatedRound: FieldExcavationRound = {
+          ...r,
+          supportSystem: nextSupport,
+        };
+        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+          nextSupport,
+          updatedRound,
+          activeLocation
+        );
+        return updatedRound;
+      });
+      return;
+    }
+
+    if ((isQMode || isNmtMode) && qRes.qValue !== null) {
+      const mode: 'q' | 'nmt' = isNmtMode ? 'nmt' : 'q';
+      const targetClass =
+        mode === 'nmt'
+          ? getNmtRockClassFromQ(qRes.qValue).fullName
+          : getQStandardClassFromValue(qRes.qValue);
+      if (support.supportBasis === mode && support.supportClass === targetClass) return;
+      onUpdateRound((r) => {
+        const curr = r.supportSystem || createDefaultSupportSystem();
+        if (curr.userConfiguredSupport) return r;
+        const qCalc = computeFieldQValue(r.qSystem);
+        if (qCalc.qValue === null) return r;
+        const nextSupport = buildBartonQSystemSupportConfig(curr, {
+          qValue: qCalc.qValue,
+          spanM: activeLocation.widthM || 8,
+          esr: r.qSystem?.esrValue || 1.0,
+          mode,
+          isVerticalShaft,
+          userConfigured: false,
+        });
+        const updatedRound: FieldExcavationRound = {
+          ...r,
+          supportSystem: nextSupport,
+        };
+        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+          nextSupport,
+          updatedRound,
+          activeLocation
+        );
+        return updatedRound;
+      });
+    }
+  }, [
+    isRmrMode,
+    isQMode,
+    isNmtMode,
+    rmrRes.totalRmr,
+    qRes.qValue,
+    activeRound.qSystem?.esrValue,
+    activeLocation.widthM,
+    isVerticalShaft,
     support.userConfiguredSupport,
     support.supportBasis,
     support.supportClass,
@@ -6332,25 +7071,12 @@ export const FieldSupportSystemStage: React.FC<{
     });
   };
 
-  // Derive calculated Rock Support Class strictly from assessed RMR89 or Q-System
-  const calculatedSupportClass: 'Class I' | 'Class II' | 'Class III' | 'Class IV' | 'Class V' | null =
-    useMemo(() => {
-      if (rmrRes.totalRmr !== null) {
-        if (rmrRes.totalRmr >= 81) return 'Class I';
-        if (rmrRes.totalRmr >= 61) return 'Class II';
-        if (rmrRes.totalRmr >= 41) return 'Class III';
-        if (rmrRes.totalRmr >= 21) return 'Class IV';
-        return 'Class V';
-      }
-      if (qRes.qValue !== null) {
-        if (qRes.qValue > 40) return 'Class I';
-        if (qRes.qValue > 10) return 'Class II';
-        if (qRes.qValue > 4) return 'Class III';
-        if (qRes.qValue > 1) return 'Class IV';
-        return 'Class V';
-      }
-      return null;
-    }, [rmrRes.totalRmr, qRes.qValue]);
+  // Derive calculated Rock Support Class strictly from the active chosen classification (never mix RMR and Q)
+  const calculatedSupportClass: FieldNatmOrRmrClass | null = useMemo(() => {
+    if (isRmrMode) return getRmrClassFromScore(rmrRes.totalRmr);
+    if (isQMode) return getQStandardClassFromValue(qRes.qValue);
+    return null;
+  }, [isRmrMode, isQMode, rmrRes.totalRmr, qRes.qValue]);
 
   // Derive calculated NMT Rock Mass Quality Class (Classes A to I) strictly from Q-System value
   const calculatedNmtClass: FieldNmtClassItem | null = useMemo(() => {
@@ -6360,7 +7086,10 @@ export const FieldSupportSystemStage: React.FC<{
 
   const isClassificationAssessed = isISystemMode
     ? iSysRes.isComplete
-    : rmrRes.totalRmr !== null || qRes.qValue !== null;
+    : isQMode || isNmtMode
+    ? qRes.qValue !== null
+    : rmrRes.totalRmr !== null;
+
   const isSupportClassOverridden = isNmtMode
     ? Boolean(support.supportClass) &&
       support.supportClass !== 'Custom' &&
@@ -6386,275 +7115,71 @@ export const FieldSupportSystemStage: React.FC<{
   };
 
   const applyNmtClassPreset = (nmtCls: FieldNmtClassItem) => {
-    const shaftScope = 'crown_and_wall' as const;
-    if (nmtCls.code === 'A') {
-      updateSupport({
-        supportClass: nmtCls.fullName,
-        rockClass: `${nmtCls.fullName} • NMT Cat 1: Unsupported`,
-        rockBoltsEnabled: false,
-        spotBoltsEnabled: false,
-        shotcreteEnabled: false,
-        wireMeshEnabled: false,
-        latticeGirderEnabled: false,
-        ismbEnabled: false,
+    const isManualDiff =
+      calculatedNmtClass !== null ? calculatedNmtClass.code !== nmtCls.code : true;
+    onUpdateRound((r) => {
+      const curr = r.supportSystem || createDefaultSupportSystem();
+      const nextSupport = buildBartonQSystemSupportConfig(curr, {
+        qValue: qRes.qValue,
+        spanM: activeLocation.widthM || 8,
+        esr: r.qSystem?.esrValue || 1.0,
+        mode: 'nmt',
+        overrideNmtCode: nmtCls.code,
+        isVerticalShaft,
+        userConfigured: isManualDiff,
       });
-    } else if (nmtCls.code === 'B') {
-      updateSupport({
-        supportClass: nmtCls.fullName,
-        rockClass: `${nmtCls.fullName} • NMT Cat 2: Spot Bolting (sb)`,
-        rockBoltsEnabled: false,
-        spotBoltsEnabled: true,
-        shotcreteEnabled: false,
-        wireMeshEnabled: false,
-        latticeGirderEnabled: false,
-        ismbEnabled: false,
-      });
-    } else if (nmtCls.code === 'C') {
-      updateSupport({
-        supportClass: nmtCls.fullName,
-        rockClass: `${nmtCls.fullName} • NMT Cat 2–3: ${isVerticalShaft ? 'Radial Shaft Pattern Bolting (B)' : 'Systematic Bolting (B)'}`,
-        rockBoltsEnabled: true,
-        spotBoltsEnabled: true,
-        rockBoltScope: isVerticalShaft ? shaftScope : 'crown_only',
-        rockBoltLengthM: 3.0,
-        rockBoltInPlaneSpacingM: 2.5,
-        rockBoltLongitudinalSpacingM: 2.5,
-        shotcreteEnabled: false,
-        wireMeshEnabled: false,
-        latticeGirderEnabled: false,
-        ismbEnabled: false,
-      });
-    } else if (nmtCls.code === 'D') {
-      updateSupport({
-        supportClass: nmtCls.fullName,
-        rockClass: `${nmtCls.fullName} • NMT Cat 3–4: ${isVerticalShaft ? '360° Shaft Ring Bolting + Sfr (50mm E500)' : 'Bolting + Sfr (50mm E500)'}`,
-        rockBoltsEnabled: true,
-        spotBoltsEnabled: true,
-        rockBoltScope: isVerticalShaft ? shaftScope : 'crown_only',
-        rockBoltLengthM: 3.5,
-        rockBoltInPlaneSpacingM: 2.0,
-        rockBoltLongitudinalSpacingM: 2.0,
-        shotcreteEnabled: true,
-        shotcreteScope: isVerticalShaft ? shaftScope : 'crown_only',
-        shotcreteCrownThicknessMm: 50,
-        shotcreteWallThicknessMm: 50,
-        shotcreteType: 'SFRS',
-        wireMeshEnabled: false,
-        latticeGirderEnabled: false,
-        ismbEnabled: false,
-      });
-    } else if (nmtCls.code === 'E') {
-      updateSupport({
-        supportClass: nmtCls.fullName,
-        rockClass: `${nmtCls.fullName} • NMT Cat 4–5: Sfr (70mm E700) + Bolting`,
-        rockBoltsEnabled: true,
-        spotBoltsEnabled: true,
-        rockBoltScope: 'crown_and_wall',
-        rockBoltLengthM: 4.0,
-        rockBoltInPlaneSpacingM: 1.8,
-        rockBoltLongitudinalSpacingM: 1.8,
-        shotcreteEnabled: true,
-        shotcreteScope: 'crown_and_wall',
-        shotcreteCrownThicknessMm: 70,
-        shotcreteWallThicknessMm: isVerticalShaft ? 70 : 50,
-        shotcreteType: 'SFRS',
-        wireMeshEnabled: false,
-        latticeGirderEnabled: false,
-        ismbEnabled: false,
-      });
-    } else if (nmtCls.code === 'F') {
-      updateSupport({
-        supportClass: nmtCls.fullName,
-        rockClass: `${nmtCls.fullName} • NMT Cat 5–6: Sfr (100mm E700) + Bolting`,
-        rockBoltsEnabled: true,
-        spotBoltsEnabled: true,
-        rockBoltScope: 'crown_and_wall',
-        rockBoltLengthM: 4.0,
-        rockBoltInPlaneSpacingM: 1.5,
-        rockBoltLongitudinalSpacingM: 1.5,
-        shotcreteEnabled: true,
-        shotcreteScope: 'crown_and_wall',
-        shotcreteCrownThicknessMm: 100,
-        shotcreteWallThicknessMm: isVerticalShaft ? 100 : 75,
-        shotcreteType: 'SFRS',
-        wireMeshEnabled: false,
-        latticeGirderEnabled: false,
-        ismbEnabled: false,
-      });
-    } else if (nmtCls.code === 'G') {
-      updateSupport({
-        supportClass: nmtCls.fullName,
-        rockClass: `${nmtCls.fullName} • NMT Cat 6–7: Sfr (130mm E1000) + Bolting + RRS I`,
-        rockBoltsEnabled: true,
-        spotBoltsEnabled: true,
-        rockBoltScope: 'crown_and_wall',
-        rockBoltLengthM: 4.5,
-        rockBoltInPlaneSpacingM: 1.2,
-        rockBoltLongitudinalSpacingM: 1.2,
-        shotcreteEnabled: true,
-        shotcreteScope: 'crown_and_wall',
-        shotcreteCrownThicknessMm: 130,
-        shotcreteWallThicknessMm: isVerticalShaft ? 130 : 100,
-        shotcreteType: 'SFRS',
-        wireMeshEnabled: true,
-        wireMeshScope: 'crown_and_wall',
-        latticeGirderEnabled: true,
-        latticeGirderSpec: isVerticalShaft
-          ? 'Circular RRS I Shaft Ring (Si30/6 @ 1.5m)'
-          : 'RRS I (Si30/6 ribs @ 1.5m)',
-        latticeGirderSpacingM: 1.5,
-        ismbEnabled: false,
-      });
-    } else if (nmtCls.code === 'H') {
-      updateSupport({
-        supportClass: nmtCls.fullName,
-        rockClass: `${nmtCls.fullName} • NMT Cat 8: Sfr (180mm E1000) + Bolting + RRS II/III`,
-        rockBoltsEnabled: true,
-        spotBoltsEnabled: true,
-        rockBoltScope: 'crown_and_wall',
-        rockBoltLengthM: 5.0,
-        rockBoltInPlaneSpacingM: 1.0,
-        rockBoltLongitudinalSpacingM: 1.0,
-        shotcreteEnabled: true,
-        shotcreteScope: 'crown_and_wall',
-        shotcreteCrownThicknessMm: 180,
-        shotcreteWallThicknessMm: isVerticalShaft ? 180 : 150,
-        shotcreteType: 'SFRS',
-        wireMeshEnabled: true,
-        wireMeshScope: 'crown_and_wall',
-        latticeGirderEnabled: true,
-        latticeGirderSpec: isVerticalShaft
-          ? 'Circular RRS II/III Shaft Ring (D45/6+2 @ 1.2m)'
-          : 'RRS II/III (D45/6+2 ribs @ 1.2m)',
-        latticeGirderSpacingM: 1.2,
-        ismbEnabled: true,
-        ismbSpec: isVerticalShaft ? 'ISMB 150 Circular Shaft Curb Ring' : 'ISMB 150 / Heavy Steel Ribs',
-        ismbSpacingM: 1.2,
-      });
-    } else if (nmtCls.code === 'I') {
-      updateSupport({
-        supportClass: nmtCls.fullName,
-        rockClass: `${nmtCls.fullName} • NMT Cat 9: Sfr (>200mm) / Cast Concrete Lining + Heavy RRS III`,
-        rockBoltsEnabled: true,
-        spotBoltsEnabled: true,
-        rockBoltScope: 'crown_and_wall',
-        rockBoltLengthM: 6.0,
-        rockBoltInPlaneSpacingM: 1.0,
-        rockBoltLongitudinalSpacingM: 1.0,
-        shotcreteEnabled: true,
-        shotcreteScope: 'crown_and_wall',
-        shotcreteCrownThicknessMm: 250,
-        shotcreteWallThicknessMm: isVerticalShaft ? 250 : 200,
-        shotcreteType: 'SFRS',
-        wireMeshEnabled: true,
-        wireMeshScope: 'crown_and_wall',
-        latticeGirderEnabled: true,
-        latticeGirderSpec: isVerticalShaft
-          ? 'Circular RRS III Shaft Ring (D55/6+4 @ 1.0m)'
-          : 'RRS III (D55/6+4 heavy ribs @ 1.0m)',
-        latticeGirderSpacingM: 1.0,
-        ismbEnabled: true,
-        ismbSpec: isVerticalShaft
-          ? 'Cast Concrete Shaft Ring / Heavy ISMB 200 Curb Ring'
-          : 'Cast Concrete Arch (CCA) / Heavy ISMB 200',
-        ismbSpacingM: 1.0,
-      });
-    }
+      const updatedRound: FieldExcavationRound = {
+        ...r,
+        supportSystem: nextSupport,
+      };
+      updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+        nextSupport,
+        updatedRound,
+        activeLocation
+      );
+      return updatedRound;
+    });
   };
 
   const applySupportClassPreset = (
     cls: 'Class I' | 'Class II' | 'Class III' | 'Class IV' | 'Class V' | 'Custom'
   ) => {
-    if (cls === 'Class I') {
-      updateSupport({
-        supportClass: 'Class I',
-        rockBoltsEnabled: false,
-        spotBoltsEnabled: true,
-        shotcreteEnabled: true,
-        shotcreteScope: isVerticalShaft ? 'crown_and_wall' : 'crown_only',
-        shotcreteCrownThicknessMm: 50,
-        shotcreteWallThicknessMm: 50,
-        wireMeshEnabled: false,
-        latticeGirderEnabled: false,
-        ismbEnabled: false,
-      });
-    } else if (cls === 'Class II') {
-      updateSupport({
-        supportClass: 'Class II',
-        rockBoltsEnabled: true,
-        rockBoltScope: isVerticalShaft ? 'crown_and_wall' : 'crown_only',
-        rockBoltLengthM: 4.0,
-        rockBoltInPlaneSpacingM: 2.0,
-        rockBoltLongitudinalSpacingM: 2.0,
-        shotcreteEnabled: true,
-        shotcreteScope: isVerticalShaft ? 'crown_and_wall' : 'crown_only',
-        shotcreteCrownThicknessMm: 75,
-        shotcreteWallThicknessMm: 75,
-        wireMeshEnabled: true,
-        wireMeshScope: isVerticalShaft ? 'crown_and_wall' : 'crown_only',
-        latticeGirderEnabled: false,
-        ismbEnabled: false,
-      });
-    } else if (cls === 'Class III') {
-      updateSupport({
-        supportClass: 'Class III',
-        rockBoltsEnabled: true,
-        rockBoltScope: 'crown_and_wall',
-        rockBoltLengthM: 4.0,
-        rockBoltInPlaneSpacingM: 1.5,
-        rockBoltLongitudinalSpacingM: 1.5,
-        shotcreteEnabled: true,
-        shotcreteScope: 'crown_and_wall',
-        shotcreteCrownThicknessMm: 100,
-        shotcreteWallThicknessMm: isVerticalShaft ? 100 : 75,
-        wireMeshEnabled: true,
-        wireMeshScope: 'crown_and_wall',
-        latticeGirderEnabled: false,
-        ismbEnabled: false,
-      });
-    } else if (cls === 'Class IV') {
-      updateSupport({
-        supportClass: 'Class IV',
-        rockBoltsEnabled: true,
-        rockBoltScope: 'crown_and_wall',
-        rockBoltLengthM: 4.5,
-        rockBoltInPlaneSpacingM: 1.2,
-        rockBoltLongitudinalSpacingM: 1.2,
-        shotcreteEnabled: true,
-        shotcreteScope: 'crown_and_wall',
-        shotcreteCrownThicknessMm: 150,
-        shotcreteWallThicknessMm: isVerticalShaft ? 150 : 120,
-        wireMeshEnabled: true,
-        wireMeshScope: 'crown_and_wall',
-        latticeGirderEnabled: true,
-        latticeGirderSpec: isVerticalShaft ? 'Circular 3-Bar LG Shaft Ring' : '3-Bar LG',
-        latticeGirderSpacingM: 1.2,
-        ismbEnabled: false,
-      });
-    } else if (cls === 'Class V') {
-      updateSupport({
-        supportClass: 'Class V',
-        rockBoltsEnabled: true,
-        rockBoltScope: 'crown_and_wall',
-        rockBoltLengthM: 5.0,
-        rockBoltInPlaneSpacingM: 1.0,
-        rockBoltLongitudinalSpacingM: 1.0,
-        shotcreteEnabled: true,
-        shotcreteScope: 'crown_and_wall',
-        shotcreteCrownThicknessMm: 200,
-        shotcreteWallThicknessMm: isVerticalShaft ? 200 : 150,
-        wireMeshEnabled: true,
-        wireMeshScope: 'crown_and_wall',
-        latticeGirderEnabled: true,
-        latticeGirderSpec: isVerticalShaft ? 'Circular 3-Bar LG Shaft Ring' : '3-Bar LG',
-        latticeGirderSpacingM: 1.0,
-        ismbEnabled: true,
-        ismbSpec: isVerticalShaft ? 'ISMB 150 Circular Curb Ring' : 'ISMB 150',
-        ismbSpacingM: 1.0,
-      });
-    } else {
+    if (cls === 'Custom') {
       updateSupport({ supportClass: 'Custom' });
+      return;
     }
+    const isManualDiff =
+      calculatedSupportClass !== null ? calculatedSupportClass !== cls : true;
+
+    onUpdateRound((r) => {
+      const curr = r.supportSystem || createDefaultSupportSystem();
+      const nextSupport = isRmrMode
+        ? buildRmr89SupportConfig(curr, {
+            rmrTotal: rmrRes.totalRmr,
+            overrideClass: cls,
+            isVerticalShaft,
+            userConfigured: isManualDiff,
+          })
+        : buildBartonQSystemSupportConfig(curr, {
+            qValue: qRes.qValue,
+            spanM: activeLocation.widthM || 8,
+            esr: r.qSystem?.esrValue || 1.0,
+            mode: 'q',
+            overrideClass: cls,
+            isVerticalShaft,
+            userConfigured: isManualDiff,
+          });
+      const updatedRound: FieldExcavationRound = {
+        ...r,
+        supportSystem: nextSupport,
+      };
+      updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+        nextSupport,
+        updatedRound,
+        activeLocation
+      );
+      return updatedRound;
+    });
   };
 
   // Interactive 3D Tunnel Spot Bolt Placement Geometry & Handler (Exact Tunnel Shape & Size)
@@ -7854,29 +8379,41 @@ export const FieldSupportSystemStage: React.FC<{
           <span className="text-xs font-black uppercase tracking-wider text-amber-400 whitespace-nowrap">
             Support System
           </span>
-          {/* Methodology Selector: NATM (Q/RMR) vs NMT (Q-Chart) vs I-System (2021) */}
+          {/* Methodology Selector: Barton Q vs RMR89 vs NMT (Q-Chart) vs I-System (2021) */}
           <div className="flex items-center gap-0.5 bg-slate-950 border border-slate-700 rounded-lg p-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => handleSelectSupportBasis('q_rmr')}
+              onClick={() => handleSelectSupportBasis('q')}
               className={`px-2 py-0.5 rounded text-[11px] font-black cursor-pointer whitespace-nowrap transition-all ${
-                !isNmtMode && !isISystemMode
-                  ? 'bg-sky-600 text-white shadow'
+                isQMode
+                  ? 'bg-amber-500 text-slate-950 shadow'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
-              title="Standard NATM (New Austrian Tunnelling Method) Workflow — Class I–V Prescriptions"
+              title="Barton Q-System (Class I–V strict Q-based support prescription)"
             >
-              NATM
+              Barton Q
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectSupportBasis('rmr')}
+              className={`px-2 py-0.5 rounded text-[11px] font-black cursor-pointer whitespace-nowrap transition-all ${
+                isRmrMode
+                  ? 'bg-cyan-500 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+              title="Bieniawski RMR89 (Class I–V strict RMR89 support prescription)"
+            >
+              RMR89
             </button>
             <button
               type="button"
               onClick={() => handleSelectSupportBasis('nmt')}
               className={`px-2 py-0.5 rounded text-[11px] font-black cursor-pointer whitespace-nowrap transition-all flex items-center gap-1 ${
                 isNmtMode
-                  ? 'bg-amber-500 text-slate-950 shadow'
+                  ? 'bg-orange-500 text-slate-950 shadow'
                   : 'text-amber-400/80 hover:text-amber-300'
               }`}
-              title="NMT (Norwegian Method of Tunnelling) — NGI Q-Chart (Grimstad & Barton, 1993 / NGI, 2014)"
+              title="NMT (Norwegian Method of Tunnelling) — NGI Q-Chart (Class A Exc. Good .. Class I Exc. Poor)"
             >
               <Sparkles className="w-3 h-3" />
               <span>NMT (Q-Chart)</span>
@@ -7899,10 +8436,14 @@ export const FieldSupportSystemStage: React.FC<{
             <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-black uppercase whitespace-nowrap">
               {isISystemMode
                 ? 'Not Selected — Select (I)-01..(I)-10 or Calculate I-System'
-                : 'Not Selected — Select Class or Calculate RMR/Q'}
+                : isQMode
+                ? 'Not Selected — Select Class I–V or Calculate Q'
+                : isNmtMode
+                ? 'Not Selected — Select NMT A–I or Calculate Q'
+                : 'Not Selected — Select Class I–V or Calculate RMR89'}
             </span>
           )}
-          {/* Support Class Selector: 9 NGI Classes (NMT), 10 I-System Classes (I-System), or 5 NATM Classes */}
+          {/* Support Class Selector: 9 NGI Classes (NMT A–I), 10 I-System Classes, or 5 Classes I–V */}
           {isNmtMode ? (
             <div className="flex items-center gap-0.5 bg-slate-950 border border-amber-500/50 rounded-lg p-0.5 shrink-0 overflow-x-auto max-w-full">
               {FIELD_NMT_ROCK_CLASSES.map((nmtCls) => {
@@ -7920,13 +8461,13 @@ export const FieldSupportSystemStage: React.FC<{
                         ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-500/50 hover:bg-emerald-900/80'
                         : 'text-slate-300 hover:text-white hover:bg-slate-800'
                     }`}
-                    title={`${nmtCls.fullName} (Q = ${nmtCls.qMin}–${nmtCls.qMax}): ${nmtCls.description}`}
+                    title={`NMT ${nmtCls.fullName} (Q = ${nmtCls.qMin}–${nmtCls.qMax}): ${nmtCls.description}`}
                   >
                     <span
                       className="w-2 h-2 rounded-full inline-block shrink-0"
                       style={{ backgroundColor: nmtCls.color }}
                     />
-                    <span>{nmtCls.code}: {nmtCls.name}</span>
+                    <span>NMT {nmtCls.code}: {nmtCls.name}</span>
                     {isRec && (
                       <span className="text-[8.5px] px-1 rounded bg-emerald-500/30 text-emerald-200 font-mono">
                         ★Calc
@@ -7982,15 +8523,17 @@ export const FieldSupportSystemStage: React.FC<{
                       onClick={() => applySupportClassPreset(cls)}
                       className={`px-2 py-0.5 rounded text-[11px] font-black cursor-pointer whitespace-nowrap transition-all flex items-center gap-1 ${
                         support.supportClass === cls
-                          ? 'bg-amber-500 text-slate-950 shadow'
+                          ? isQMode
+                            ? 'bg-amber-500 text-slate-950 shadow'
+                            : 'bg-cyan-500 text-slate-950 shadow'
                           : isRec
                           ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-500/50 hover:bg-emerald-900/80'
                           : 'text-slate-300 hover:text-white'
                       }`}
                       title={
                         isRec
-                          ? `Calculated Rock Mass Class from RMR89/Q-System (${cls})`
-                          : `Apply ${cls} Support Prescription`
+                          ? `Calculated Rock Mass Class strictly from ${isQMode ? 'Barton Q-System' : 'Bieniawski RMR89'} (${cls})`
+                          : `Apply ${isQMode ? 'Barton Q' : 'RMR89'} ${cls} Support Prescription`
                       }
                     >
                       <span>{cls}</span>
@@ -8014,7 +8557,11 @@ export const FieldSupportSystemStage: React.FC<{
             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            {isISystemMode ? 'I-System / Q / RMR' : 'Q / RMR / GSI'}
+            {isISystemMode
+              ? 'I-System / GSI'
+              : isQMode || isNmtMode
+              ? 'Q-System / GSI'
+              : 'RMR89 / GSI'}
           </button>
           <button
             type="button"
@@ -8038,7 +8585,9 @@ export const FieldSupportSystemStage: React.FC<{
               <span className="text-xs font-black uppercase tracking-wider text-rose-200">
                 {isISystemMode
                   ? 'I-System (2021) Ground-Structure Parameters Not Completed'
-                  : 'Rock Mass Classification (Bieniawski RMR89 / Barton Q-System) Not Assessed'}
+                  : isQMode || isNmtMode
+                  ? `${isNmtMode ? 'NMT Q-Chart' : 'Barton Q-System'} Parameters Not Completed`
+                  : 'Bieniawski RMR89 Parameters Not Completed'}
               </span>
             </div>
             {isISystemMode ? (
@@ -8049,23 +8598,9 @@ export const FieldSupportSystemStage: React.FC<{
                 </span>
                 .
               </p>
-            ) : (
+            ) : isQMode || isNmtMode ? (
               <p className="text-[11px] text-rose-100/90 leading-relaxed">
-                Support System class and reinforcement elements cannot be auto-populated without a valid RMR89 or Q-System calculation.
-                Missing RMR89 inputs:{' '}
-                <span className="font-mono font-bold text-amber-300">
-                  {[
-                    activeRound.rmrSystem?.ucsRating == null ? 'UCS (R1)' : null,
-                    activeRound.rmrSystem?.rqdRating == null ? 'RQD (R2)' : null,
-                    activeRound.rmrSystem?.spacingRating == null ? 'Spacing (R3)' : null,
-                    activeRound.rmrSystem?.conditionRating == null ? 'Condition (R4)' : null,
-                    activeRound.rmrSystem?.waterRating == null ? 'Groundwater (R5)' : null,
-                    activeRound.rmrSystem?.orientationAdj == null ? 'Orientation (R6)' : null,
-                  ]
-                    .filter(Boolean)
-                    .join(', ') || 'None'}
-                </span>{' '}
-                • Missing Q inputs:{' '}
+                Support System cannot auto-populate from {isNmtMode ? 'NMT Q-Chart' : 'Barton Q-System'} until all 6 Q parameters are entered (or select a manual Class above). Missing Q inputs:{' '}
                 <span className="font-mono font-bold text-amber-300">
                   {[
                     activeRound.qSystem?.rqd == null ? 'RQD' : null,
@@ -8080,6 +8615,23 @@ export const FieldSupportSystemStage: React.FC<{
                 </span>
                 .
               </p>
+            ) : (
+              <p className="text-[11px] text-rose-100/90 leading-relaxed">
+                Support System cannot auto-populate from Bieniawski RMR89 until all 6 RMR inputs are entered (or select a manual Class I–V above). Missing RMR89 inputs:{' '}
+                <span className="font-mono font-bold text-amber-300">
+                  {[
+                    activeRound.rmrSystem?.ucsRating == null ? 'UCS (R1)' : null,
+                    activeRound.rmrSystem?.rqdRating == null ? 'RQD (R2)' : null,
+                    activeRound.rmrSystem?.spacingRating == null ? 'Spacing (R3)' : null,
+                    activeRound.rmrSystem?.conditionRating == null ? 'Condition (R4)' : null,
+                    activeRound.rmrSystem?.waterRating == null ? 'Groundwater (R5)' : null,
+                    activeRound.rmrSystem?.orientationAdj == null ? 'Orientation (R6)' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(', ') || 'None'}
+                </span>
+                .
+              </p>
             )}
           </div>
           <button
@@ -8088,7 +8640,13 @@ export const FieldSupportSystemStage: React.FC<{
             className="px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 shadow cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>{isISystemMode ? 'Calculate I-System (2021)' : 'Calculate RMR89 / Q-System First'}</span>
+            <span>
+              {isISystemMode
+                ? 'Calculate I-System (2021)'
+                : isQMode || isNmtMode
+                ? 'Calculate Q-System First'
+                : 'Calculate RMR89 First'}
+            </span>
           </button>
         </div>
       )}
@@ -8111,10 +8669,10 @@ export const FieldSupportSystemStage: React.FC<{
                     ? `Selected Support (${support.supportClass}) Differs from Calculated I-System Class (${iSysRes.iClassId} • (I)=${iSysRes.iValue}%)`
                     : `I-System Class (${support.supportClass}) Selected Without Completed I-System Calculation`
                   : calculatedSupportClass
-                  ? `Selected Support (${support.supportClass}) Differs from Calculated Rock Mass Class (${calculatedSupportClass} • ${
-                      rmrRes.totalRmr !== null ? `RMR89=${rmrRes.totalRmr}` : `Q=${qRes.qValue}`
+                  ? `Selected ${isQMode ? 'Q-System' : 'RMR89'} Support (${support.supportClass}) Differs from Calculated Class (${calculatedSupportClass} • ${
+                      isQMode ? `Q=${qRes.qValue}` : `RMR89=${rmrRes.totalRmr}`
                     })`
-                  : `Support Class (${support.supportClass}) Selected Without Completed RMR89 / Q-System Calculation`}
+                  : `Support Class (${support.supportClass}) Selected Without Completed ${isQMode ? 'Q-System' : 'RMR89'} Calculation`}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -8244,27 +8802,42 @@ export const FieldSupportSystemStage: React.FC<{
               )}
             </div>
           ) : (
-            <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-900/60 border border-slate-800 text-xs">
-              <div className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-sky-400"></span>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-900/75 border border-slate-800 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`w-2 h-2 rounded-full ${isQMode ? 'bg-amber-400' : 'bg-cyan-400'}`}></span>
                 <span className="text-[11px] text-slate-300">
-                  Active Workflow:{' '}
-                  <strong className="text-sky-300">
-                    {isVerticalShaft
-                      ? 'NATM Vertical Shaft Sinking Method'
-                      : 'NATM Conventional'}
+                  Active Basis:{' '}
+                  <strong className={isQMode ? 'text-amber-300' : 'text-cyan-300'}>
+                    {isQMode
+                      ? `Barton Q-System${qRes.qValue !== null ? ` (Q=${qRes.qValue})` : ''}`
+                      : `Bieniawski RMR89${rmrRes.totalRmr !== null ? ` (RMR=${rmrRes.totalRmr})` : ''}`}
                   </strong>{' '}
-                  ({isVerticalShaft ? '360° Shaft Ring Classes I–V' : 'Classes I–V Support System'})
+                  •{' '}
+                  <span className="text-emerald-300 font-mono">
+                    GSI Common: {activeRound.gsiValue ?? '—'}
+                  </span>
+                  {isVerticalShaft ? ' • 360° Shaft Ring' : ''}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => handleToggleNmtWorkflow(true)}
-                className="text-[10px] text-amber-400 hover:text-amber-300 font-mono font-bold flex items-center gap-1 cursor-pointer bg-amber-500/10 hover:bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/30 transition-all"
-              >
-                <Sparkles className="w-3 h-3 text-amber-400" />
-                <span>{isVerticalShaft ? 'Show NMT Shaft Q-Chart' : 'Show NMT Q-Chart'}</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                {support.userConfiguredSupport && calculatedSupportClass && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSupportBasis(isQMode ? 'q' : 'rmr')}
+                    className="text-[10px] text-emerald-300 hover:text-emerald-200 font-mono font-bold px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 cursor-pointer"
+                  >
+                    Reset to Auto ({isQMode ? 'Q' : 'RMR89'} {calculatedSupportClass})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleToggleNmtWorkflow(true)}
+                  className="text-[10px] text-amber-400 hover:text-amber-300 font-mono font-bold flex items-center gap-1 cursor-pointer bg-amber-500/10 hover:bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/30 transition-all"
+                >
+                  <Sparkles className="w-3 h-3 text-amber-400" />
+                  <span>{isVerticalShaft ? 'Show NMT Shaft Q-Chart' : 'Show NMT Q-Chart'}</span>
+                </button>
+              </div>
             </div>
           )}
 
