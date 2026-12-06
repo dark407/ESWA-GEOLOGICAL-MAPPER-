@@ -19,6 +19,7 @@ import {
   evaluateQSystemWithValidation,
 } from './rockMassClassificationEngine';
 import { computeRockStrataSupportSpotBoltingAndFailureFos } from './supportSpotBoltFailureEngine';
+import { calculateISystem, ISystemInput } from './iSystemClassificationEngine';
 
 export interface PdfWordExportPayload {
   geometry: TunnelGeometry;
@@ -29,6 +30,7 @@ export interface PdfWordExportPayload {
   qParamStatus?: Record<QSystemParamKey, ParameterInputStatus>;
   rmrParams?: RmrParameters;
   gsiParams?: GsiParameters;
+  iSystemParams?: ISystemInput;
   selectedMethod?: RockMassClassificationMethodId;
   rockMassSummary: RockMassSummaryTable;
   overbreakAnalysis?: OverbreakUndercutAnalysis;
@@ -237,6 +239,7 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
     qParamStatus,
     rmrParams,
     gsiParams,
+    iSystemParams,
     rockMassSummary,
     overbreakAnalysis,
   } = payload;
@@ -244,6 +247,7 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
   const qRes = evaluateQSystemWithValidation(qIndexParams, geometry.width, qParamStatus);
   const rmrRes = rmrParams ? calculateBieniawskiRmr(rmrParams) : null;
   const gsiRes = gsiParams ? calculateHoekGsi(gsiParams) : null;
+  const iSysRes = iSystemParams ? calculateISystem(iSystemParams) : null;
   const supportFos = computeRockStrataSupportSpotBoltingAndFailureFos(
     geometry,
     settings,
@@ -252,7 +256,10 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
     qIndexParams,
     rmrParams,
     rockMassSummary,
-    overbreakAnalysis
+    overbreakAnalysis,
+    [],
+    payload.selectedMethod,
+    iSystemParams
   );
 
   const DPI_SCALE = 2.0; // Supersample 1754x1240 -> 3508x2480 (True 300 DPI ISO A3 Landscape)
@@ -313,6 +320,10 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
   const rmrText = rmrRes ? `${rmrRes.finalRmr} (${rmrRes.rockMassClassLabel})` : 'Not Assessed';
   const gsiText =
     gsiRes?.gsiValue != null ? `${gsiRes.gsiValue} (${gsiRes.rockMassClassLabel || 'GSI'})` : 'Not Assessed';
+  const iSysText =
+    iSysRes?.isComplete && iSysRes.iValue !== null
+      ? `(I)=${iSysRes.iValue}% (${iSysRes.iClassId})`
+      : 'Not Assessed';
 
   ctx.fillText(
     `Shape: ${geometry.width.toFixed(2)}m W × ${geometry.height.toFixed(
@@ -324,9 +335,9 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
     y + 52
   );
   ctx.fillText(
-    `Barton Q-Index: ${qText}   |   Bieniawski RMR: ${rmrText}   |   Hoek-Brown GSI: ${gsiText}   |   Strata FoS: ${supportFos.strataFactorOfSafety.toFixed(
-      2
-    )}`,
+    payload.selectedMethod === 'I_SYSTEM'
+      ? `I-System (2021): ${iSysText}   |   Q: ${qText}   |   RMR: ${rmrText}   |   Strata FoS: ${supportFos.strataFactorOfSafety.toFixed(2)}`
+      : `Barton Q-Index: ${qText}   |   Bieniawski RMR: ${rmrText}   |   Hoek-Brown GSI: ${gsiText}   |   Strata FoS: ${supportFos.strataFactorOfSafety.toFixed(2)}`,
     66,
     y + 78
   );
@@ -432,7 +443,7 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
   ctx.fillStyle = '#047857';
   ctx.font = 'bold 14px monospace';
   ctx.fillText(
-    `• Support Category      : ${supportFos.recommendedSupportCategory} (Systematic Bolts L=${supportFos.systematicBoltLengthM}m @ ${supportFos.systematicBoltSpacingM}m c/c + SFRS ${supportFos.shotcreteThicknessMm}mm + ${supportFos.totalSpotBoltsRequired} Spot Bolts)`,
+    `• Support Category      : ${supportFos.recommendedSupportCategory} (Bolts L=${supportFos.systematicBoltLengthM}m @ ${supportFos.systematicBoltSpacingM}m c/c + ${supportFos.shotcreteThicknessMm}mm ${payload.selectedMethod === 'I_SYSTEM' ? 'Shotcrete' : 'SFRS'} + ${supportFos.totalSpotBoltsRequired} Spot Bolts)`,
     66,
     y + 108
   );
@@ -604,6 +615,7 @@ export async function downloadEngineeringSheetAsWordDoc(
     qParamStatus,
     rmrParams,
     gsiParams,
+    iSystemParams,
     rockMassSummary,
     overbreakAnalysis,
   } = payload;
@@ -611,6 +623,7 @@ export async function downloadEngineeringSheetAsWordDoc(
   const qRes = evaluateQSystemWithValidation(qIndexParams, geometry.width, qParamStatus);
   const rmrRes = rmrParams ? calculateBieniawskiRmr(rmrParams) : null;
   const gsiRes = gsiParams ? calculateHoekGsi(gsiParams) : null;
+  const iSysRes = iSystemParams ? calculateISystem(iSystemParams) : null;
   const supportFos = computeRockStrataSupportSpotBoltingAndFailureFos(
     geometry,
     settings,
@@ -619,7 +632,10 @@ export async function downloadEngineeringSheetAsWordDoc(
     qIndexParams,
     rmrParams,
     rockMassSummary,
-    overbreakAnalysis
+    overbreakAnalysis,
+    [],
+    payload.selectedMethod,
+    iSystemParams
   );
 
   let embeddedDrawingImgHtml = '';
@@ -692,6 +708,16 @@ xmlns="http://www.w3.org/TR/REC-html40">
         gsiRes?.gsiValue != null ? `GSI = ${gsiRes.gsiValue} (${gsiRes.rockMassClassLabel || 'GSI'})` : 'Not Assessed'
       }</td>
     </tr>
+    ${
+      iSysRes?.isComplete && iSysRes.iValue !== null
+        ? `<tr>
+      <th>I-System (2021)</th>
+      <td class="badge" colspan="2">(I) = ${iSysRes.iValue}% (${iSysRes.iClassId})</td>
+      <th>I-System Indices &amp; (I)-GC</th>
+      <td colspan="2">Ai=${iSysRes.ai?.toFixed(2)}, Ci=${iSysRes.ci?.toFixed(2)}, Hi=${iSysRes.hi?.toFixed(2)}, Pi=${iSysRes.pi?.toFixed(2)}, Si=${iSysRes.si?.toFixed(2)}, DFi=${iSysRes.dfi?.toFixed(2)}, ETi=${iSysRes.eti?.toFixed(2)}${iSysRes.igc ? ` | Eg=${iSysRes.igc.egGpa.toFixed(2)} GPa, σcg=${iSysRes.igc.sigmaCgMpa.toFixed(2)} MPa, φg=${iSysRes.igc.phiGDeg.toFixed(1)}°` : ''}</td>
+    </tr>`
+        : ''
+    }
     <tr>
       <th>Recommended Support</th>
       <td colspan="3"><strong>${
@@ -773,12 +799,12 @@ xmlns="http://www.w3.org/TR/REC-html40">
       <td>${rockMassSummary.installedSupport}</td>
     </tr>
     <tr>
-      <th>Barton Q Parameters</th>
-      <td colspan="3">RQD = ${qIndexParams.rqd}% · Jn = ${qIndexParams.jn} · Jr = ${
-    qIndexParams.jr
-  } · Ja = ${qIndexParams.ja} · Jw = ${qIndexParams.jw} · SRF = ${
-    qIndexParams.srf
-  } → <strong>Q = ${qRes.isComplete ? qRes.qValue : 'Not Assessed'}</strong></td>
+      <th>${payload.selectedMethod === 'I_SYSTEM' ? 'I-System (2021) Basis' : 'Barton Q Parameters'}</th>
+      <td colspan="3">${
+        payload.selectedMethod === 'I_SYSTEM' && iSysRes?.isComplete
+          ? `Class = <strong>${iSysRes.iClassId}</strong> · (I) = <strong>${iSysRes.iValue}%</strong> · Ai=${iSysRes.ai?.toFixed(2)} · Ci=${iSysRes.ci?.toFixed(2)} · Hi=${iSysRes.hi?.toFixed(2)} · Pi=${iSysRes.pi?.toFixed(2)} · Si=${iSysRes.si?.toFixed(2)} · DFi=${iSysRes.dfi?.toFixed(2)} · ETi=${iSysRes.eti?.toFixed(2)} · Ribs/Pre-Support: ${supportFos.steelRibsPrescription}`
+          : `RQD = ${qIndexParams.rqd}% · Jn = ${qIndexParams.jn} · Jr = ${qIndexParams.jr} · Ja = ${qIndexParams.ja} · Jw = ${qIndexParams.jw} · SRF = ${qIndexParams.srf} → <strong>Q = ${qRes.isComplete ? qRes.qValue : 'Not Assessed'}</strong>`
+      }</td>
     </tr>
     <tr>
       <th>Engineering Geologist Remarks</th>

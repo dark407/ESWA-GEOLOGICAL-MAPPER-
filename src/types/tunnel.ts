@@ -1,3 +1,5 @@
+import type { ISystemInput } from '../engine/iSystemClassificationEngine';
+
 export type IndustryMode = 'NATM' | 'TBM' | 'MINING';
 
 export type MiningExcavationType =
@@ -1064,6 +1066,7 @@ export type RockMassClassificationMethodId =
   | 'Q_SYSTEM'
   | 'BOTH_RMR_AND_Q'
   | 'GSI'
+  | 'I_SYSTEM'
   | 'LAUBSCHER_MRMR'
   | 'MATHEWS_STABILITY';
 
@@ -1224,6 +1227,7 @@ export interface StationClassificationStorageRecord {
   qConfirmedAt?: string;
   rmrParams: RmrParameters;
   gsiParams: GsiParameters;
+  iSystemParams?: ISystemInput;
   dateVersion: string;
 }
 
@@ -1451,6 +1455,7 @@ export interface SavedProjectRecord {
   selectedClassificationMethod?: RockMassClassificationMethodId;
   rmrParams?: RmrParameters;
   gsiParams?: GsiParameters;
+  iSystemParams?: ISystemInput;
   qParamStatus?: Record<QSystemParamKey, ParameterInputStatus>;
   stationClassificationRecord?: StationClassificationStorageRecord;
   rockMassSummary: RockMassSummaryTable;

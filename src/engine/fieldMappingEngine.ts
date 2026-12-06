@@ -10,6 +10,7 @@ import {
 import { getCrownStrikePair, type Joint3DInspectionData } from './joint3DInspectorEngine';
 import type { ContinuousTunnelStripDataset } from './continuous3DStripEngine';
 import type { SurfaceGeometryParameters } from './surfaceMappingEngine';
+import { calculateISystem, type ISystemInput } from './iSystemClassificationEngine';
 import {
   scheduleIdleSave,
   flushIdleSaves,
@@ -660,6 +661,7 @@ export interface FieldSupportSystemConfig {
     | ''
     | string;
   userConfiguredSupport?: boolean;
+  supportBasis?: 'auto' | 'q_rmr' | 'nmt' | 'i_system';
   overrideReason?: string;
   rockClass?: string;
   customClassLabel?: string;
@@ -909,6 +911,7 @@ export interface FieldExcavationRound {
     q: boolean;
     rmr: boolean;
     gsi: boolean;
+    iSystem?: boolean;
     protectionSupport?: boolean;
   };
   reportColorMode?: 'color' | 'bw';
@@ -956,6 +959,9 @@ export interface FieldExcavationRound {
   gsiValue: number;
   rockMassStructuralType: string;
   surfaceQualityType: string;
+  iSystem?: ISystemInput;
+  iSystemValue?: number | null;
+  iSystemClass?: string;
   geologicalDescription: string;
   rockSupportRecommendation: string;
   overbreakNotes: string;
@@ -2330,6 +2336,7 @@ export function createDefaultSupportSystem(): FieldSupportSystemConfig {
   return {
     supportClass: '',
     userConfiguredSupport: false,
+    supportBasis: 'auto',
     overrideReason: '',
     wireMeshEnabled: false,
     wireMeshScope: 'crown_and_wall',
@@ -2705,6 +2712,12 @@ export function generateProfessionalGeologicalDescription(
   if (selClass.gsi) {
     classParts.push(`GSI = ${round.gsiValue}`);
   }
+  if (selClass.iSystem && round.iSystem) {
+    const iRes = calculateISystem(round.iSystem);
+    if (iRes.isComplete && iRes.iValue !== null) {
+      classParts.push(`I-System (2021) (I) = ${iRes.iValue}% (${iRes.iClassId})`);
+    }
+  }
   const classSentence =
     classParts.length > 0
       ? `Groundwater condition is ${waterStr}. Rock mass quality is classified as ${classParts.join(', ')}.`
@@ -2836,6 +2849,7 @@ export function createNewExcavationRound(
       q: true,
       rmr: true,
       gsi: true,
+      iSystem: false,
     },
     reportColorMode: 'color',
     weatheringIndex: '' as any,
@@ -7170,6 +7184,9 @@ export function buildFieldMappingTwoPageWordHtml(
       </tbody>
     </table>`;
 
+  const iSysReportRes =
+    selClass.iSystem && round.iSystem ? calculateISystem(round.iSystem) : null;
+
   const renderClassificationTable = () => `
     <table>
       <thead>
@@ -7179,6 +7196,7 @@ export function buildFieldMappingTwoPageWordHtml(
               selClass.q ? 'BARTON Q-SYSTEM' : '',
               selClass.rmr ? 'BIENIAWSKI RMR' : '',
               selClass.gsi ? 'HOEK-BROWN GSI' : '',
+              selClass.iSystem ? 'I-SYSTEM (2021)' : '',
             ]
               .filter(Boolean)
               .join(' · ')})
@@ -7217,6 +7235,25 @@ export function buildFieldMappingTwoPageWordHtml(
             }
           </td>
         </tr>
+        ${
+          iSysReportRes && iSysReportRes.isComplete
+            ? `<tr>
+          <th style="background:#eef2ff;">I-System (2021)</th>
+          <td colspan="7">
+            <strong>(I) = ${iSysReportRes.iValue}% (${iSysReportRes.iClassId})</strong>${
+                iSysReportRes.activeSpecialClasses.length > 0
+                  ? ` [${iSysReportRes.activeSpecialClasses.map((s) => s.specialId).join(', ')}]`
+                  : ''
+              } &nbsp;|&nbsp;
+            Ai=${iSysReportRes.ai?.toFixed(2)}, Ci=${iSysReportRes.ci?.toFixed(2)}, Hi=${iSysReportRes.hi?.toFixed(2)}, Pi=${iSysReportRes.pi?.toFixed(2)}, Si=${iSysReportRes.si?.toFixed(2)}, DFi=${iSysReportRes.dfi?.toFixed(2)}, ETi=${iSysReportRes.eti?.toFixed(2)}${
+                iSysReportRes.igc
+                  ? `<br/><span style="font-size:7.5pt;"><strong>(I)-GC:</strong> Eg=${iSysReportRes.igc.egGpa.toFixed(3)} GPa, νg=${iSysReportRes.igc.nuG.toFixed(3)}, σcg=${iSysReportRes.igc.sigmaCgMpa.toFixed(3)} MPa, σtg=${iSysReportRes.igc.sigmaTgMpa.toFixed(3)} MPa, Cg=${iSysReportRes.igc.cgKpa.toFixed(3)} KPa, φg=${iSysReportRes.igc.phiGDeg.toFixed(2)}°${iSysReportRes.classHexad ? ` | SS: ${iSysReportRes.classHexad.ssCode}` : ''}</span>`
+                  : ''
+              }
+          </td>
+        </tr>`
+            : ''
+        }
         ${
           isTrench
             ? `<tr>
@@ -8546,20 +8583,28 @@ export async function exportFieldMappingTwoPagePdfSheet(
   const jwVal = round.qSystem?.jw ?? 1.0;
   const srfVal = round.qSystem?.srf ?? 1.0;
 
-  const qRowH = Math.round(42 * scale);
+  const iSysPdfRes = selClass.iSystem && round.iSystem ? calculateISystem(round.iSystem) : null;
+  const qRowH = Math.round((iSysPdfRes?.isComplete ? 62 : 42) * scale);
   ctx2.strokeRect(margin + innerPad, y2, p2ContentW, qRowH);
   ctx2.textAlign = 'left';
   ctx2.font = `bold ${Math.round(11.5 * scale)}px Arial, sans-serif`;
   ctx2.fillText(
     `Q-System: ${selClass.q ? `RQD=${rqdVal}%, Jn=${jnVal}, Jr=${jrVal}, Ja=${jaVal}, Jw=${jwVal}, SRF=${srfVal}  =>  Q = ${qValue} (${rockClass})` : 'Not Selected'}`,
     margin + innerPad + 12 * scale,
-    y2 + Math.round(qRowH * 0.38)
+    y2 + Math.round((iSysPdfRes?.isComplete ? 18 : qRowH * 0.38))
   );
   ctx2.fillText(
     `RMR89: ${selClass.rmr ? `${totalRmr} (${rmrClass})` : 'N/A'}   |   Hoek-Brown GSI: ${selClass.gsi ? `${round.gsiValue ?? 60} (${round.rockMassStructuralType || 'Interlocking'} / ${round.surfaceQualityType || 'Good'})` : 'N/A'}`,
     margin + innerPad + 12 * scale,
-    y2 + Math.round(qRowH * 0.78)
+    y2 + Math.round((iSysPdfRes?.isComplete ? 36 : qRowH * 0.78))
   );
+  if (iSysPdfRes?.isComplete) {
+    ctx2.fillText(
+      `I-System (2021): (I)=${iSysPdfRes.iValue}% (${iSysPdfRes.iClassId}) | Ai=${iSysPdfRes.ai?.toFixed(2)} Ci=${iSysPdfRes.ci?.toFixed(2)} Hi=${iSysPdfRes.hi?.toFixed(2)} Pi=${iSysPdfRes.pi?.toFixed(2)} Si=${iSysPdfRes.si?.toFixed(2)} DFi=${iSysPdfRes.dfi?.toFixed(2)} ETi=${iSysPdfRes.eti?.toFixed(2)}`,
+      margin + innerPad + 12 * scale,
+      y2 + Math.round(54 * scale)
+    );
+  }
   y2 += qRowH;
 
   if (isTrench) {

@@ -1222,7 +1222,7 @@ export function initEnterpriseSecurityShield(): () => void {
 }
 
 
-export const MASTER_ADMIN_FIXED_PASSWORD = 'Akash11052003';
+export const MASTER_ADMIN_FIXED_PASSWORD = '11052003';
 
 export function getStoredAdminCredentials(): { email: string; password: string } {
   try {
@@ -1232,7 +1232,8 @@ export function getStoredAdminCredentials(): { email: string; password: string }
       if (
         parsed?.email &&
         parsed?.password &&
-        parsed.password !== 'akash@master2026'
+        parsed.password !== 'akash@master2026' &&
+        parsed.password !== 'Akash11052003'
       ) {
         return parsed;
       }
@@ -1845,7 +1846,7 @@ export async function verifyAndActivateOnePcLogin(input: {
   const storedAdmin = getStoredAdminCredentials();
   const { pcHardwareId, pcName } = getOrGeneratePcHardwareId();
 
-  // Allow Master Owner (akashdhanusheswar@gmail.com) to log in directly with Fixed Master Password (Akash11052003)
+  // Allow Master Owner (akashdhanusheswar@gmail.com) to log in directly with Fixed Master Password (11052003)
   const isMasterUser =
     rawUser === storedAdmin.email.toLowerCase() ||
     rawUser === MASTER_ADMIN_DEFAULT_EMAIL.toLowerCase() ||
@@ -2062,7 +2063,7 @@ export async function verifyAndActivateOnePcLogin(input: {
     return {
       ok: false,
       message:
-        'Account not found locally. Tip: Master Owner can log in directly with akashdhanusheswar@gmail.com and Akash11052003.',
+        'Account not found locally. Master Owner can log in directly with akashdhanusheswar@gmail.com and the Master Password.',
     };
   }
 }

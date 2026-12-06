@@ -1,14 +1,11 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
-  Compass,
   X,
   Copy,
   Check,
   ArrowUpRight,
   Pause,
   Play,
-  Smartphone,
-  RotateCcw,
 } from 'lucide-react';
 
 export interface AdvancedBruntonCompassModalProps {
@@ -29,23 +26,16 @@ export const AdvancedBruntonCompassModal: React.FC<AdvancedBruntonCompassModalPr
   // Current orientation readings
   const [azimuthDeg, setAzimuthDeg] = useState<number>(initialAzimuth);
   const [dipDeg, setDipDeg] = useState<number>(initialDip);
-  const [pitchDeg, setPitchDeg] = useState<number>(0);
-  const [rollDeg, setRollDeg] = useState<number>(0);
+  const [pitchDeg] = useState<number>(0);
+  const [rollDeg] = useState<number>(0);
 
   // States
   const [isHoldActive, setIsHoldActive] = useState<boolean>(false);
-  const [sensorStatus, setSensorStatus] = useState<
-    'active' | 'listening' | 'permission_needed' | 'manual'
-  >('listening');
   const [copied, setCopied] = useState<boolean>(false);
   const [calibrationOffset, setCalibrationOffset] = useState<number>(0);
 
-  // Smoothing buffers for compass needle
-  const sinBufferRef = useRef<number[]>([]);
-  const cosBufferRef = useRef<number[]>([]);
   const dialRef = useRef<HTMLDivElement | null>(null);
   const isDraggingRef = useRef<boolean>(false);
-  const hasAbsoluteSensorRef = useRef<boolean>(false);
 
   // Computed true azimuth including optional user manual offset
   const trueAzimuthDeg = useMemo(() => {
@@ -75,193 +65,16 @@ export const AdvancedBruntonCompassModal: React.FC<AdvancedBruntonCompassModalPr
     return `${quad} / ${Math.round(dipDeg)}° ${dipQuad}`;
   }, [trueAzimuthDeg, dipDeg]);
 
-  // Request explicit permission for iOS 13+ devices
-  const handleRequestPermission = useCallback(async () => {
-    if (typeof (DeviceOrientationEvent as any)?.requestPermission === 'function') {
-      try {
-        const response = await (DeviceOrientationEvent as any).requestPermission();
-        if (response === 'granted') {
-          setSensorStatus('active');
-        } else {
-          setSensorStatus('manual');
-        }
-      } catch (err) {
-        console.warn('Sensor permission error:', err);
-        setSensorStatus('manual');
-      }
-    } else {
-      setSensorStatus('active');
-    }
-  }, []);
-
-  // ACCURATE HARDWARE ORIENTATION SENSOR
-  useEffect(() => {
-    if (!isOpen) return;
-
-    if (typeof (DeviceOrientationEvent as any)?.requestPermission === 'function') {
-      if (sensorStatus !== 'active') {
-        setSensorStatus('permission_needed');
-      }
-    }
-
-    if (isHoldActive) return;
-
-    hasAbsoluteSensorRef.current = false;
-    let receivedAnyEvent = false;
-
-    // Helper: update smoothed azimuth
-    const updateSmoothedAzimuth = (rawHeading: number) => {
-      if (isDraggingRef.current) return;
-      const rad = (rawHeading * Math.PI) / 180;
-      sinBufferRef.current.push(Math.sin(rad));
-      cosBufferRef.current.push(Math.cos(rad));
-      if (sinBufferRef.current.length > 5) {
-        sinBufferRef.current.shift();
-        cosBufferRef.current.shift();
-      }
-      const avgSin = sinBufferRef.current.reduce((a, b) => a + b, 0) / sinBufferRef.current.length;
-      const avgCos = cosBufferRef.current.reduce((a, b) => a + b, 0) / cosBufferRef.current.length;
-      const smoothed = ((Math.atan2(avgSin, avgCos) * 180) / Math.PI + 360) % 360;
-      setAzimuthDeg(Math.round(smoothed));
-    };
-
-    // 1. Try modern W3C AbsoluteOrientationSensor (Chrome / Android hardware sensor fusion)
-    let absoluteSensor: any = null;
-    if (typeof window !== 'undefined' && 'AbsoluteOrientationSensor' in window) {
-      try {
-        absoluteSensor = new (window as any).AbsoluteOrientationSensor({ frequency: 30 });
-        absoluteSensor.addEventListener('reading', () => {
-          receivedAnyEvent = true;
-          hasAbsoluteSensorRef.current = true;
-          setSensorStatus('active');
-
-          const q = absoluteSensor.quaternion;
-          if (q && q.length === 4) {
-            const [x, y, z, w] = q;
-            // Yaw (heading in Earth horizontal plane)
-            const yaw = Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z));
-            // Screen orientation offset
-            const screenAngle =
-              window.screen?.orientation?.angle != null
-                ? window.screen.orientation.angle
-                : Number((window as any)?.orientation) || 0;
-
-            const deg = ((yaw * 180) / Math.PI - screenAngle + 360) % 360;
-            updateSmoothedAzimuth(deg);
-
-            // Pitch & Roll for inclinometer and levels
-            const pitch = Math.asin(Math.max(-1, Math.min(1, 2 * (w * x - y * z))));
-            const roll = Math.atan2(2 * (w * y + x * z), 1 - 2 * (x * x + y * y));
-            const pDeg = (pitch * 180) / Math.PI;
-            const rDeg = (roll * 180) / Math.PI;
-            setPitchDeg(pDeg);
-            setRollDeg(rDeg);
-
-            // Dip angle from horizontal
-            const cosTilt = Math.min(1, Math.max(-1, Math.cos(pitch) * Math.cos(roll)));
-            const rawDip = Math.round(Math.acos(Math.abs(cosTilt)) * (180 / Math.PI));
-            setDipDeg(Math.min(90, Math.max(0, rawDip)));
-          }
-        });
-        absoluteSensor.addEventListener('error', (err: any) => {
-          console.warn('AbsoluteOrientationSensor error:', err);
-        });
-        absoluteSensor.start();
-      } catch (err) {
-        console.warn('AbsoluteOrientationSensor init error:', err);
-      }
-    }
-
-    // 2. Handler for DeviceOrientation & DeviceOrientationAbsolute
-    const handleOrientation = (e: DeviceOrientationEvent) => {
-      // If AbsoluteOrientationSensor is already delivering readings, don't double-process
-      if (hasAbsoluteSensorRef.current && absoluteSensor) return;
-
-      const isAbsoluteEvent = (e as any).type === 'deviceorientationabsolute' || e.absolute === true;
-
-      // CRITICAL FIX: If an absolute event was already detected, NEVER let relative (e.absolute === false)
-      // overwrite it, which was causing the compass to reset to 0° (North) wherever the user pointed!
-      if (!isAbsoluteEvent && hasAbsoluteSensorRef.current) {
-        return;
-      }
-
-      receivedAnyEvent = true;
-      setSensorStatus('active');
-
-      let rawHeading: number | null = null;
-
-      // A) iOS Safari WebKit Heading (100% absolute magnetic direction)
-      if (typeof (e as any).webkitCompassHeading === 'number') {
-        hasAbsoluteSensorRef.current = true;
-        rawHeading = (e as any).webkitCompassHeading;
-      } else if (e.alpha != null) {
-        // B) Android: alpha is rotation around Z axis
-        if (isAbsoluteEvent) {
-          hasAbsoluteSensorRef.current = true;
-        }
-
-        const screenAngle =
-          window.screen?.orientation?.angle != null
-            ? window.screen.orientation.angle
-            : Number((window as any)?.orientation) || 0;
-
-        // In standard W3C DeviceOrientation:
-        // alpha = 0 is North. As device rotates clockwise (East), alpha decreases from 360.
-        // Therefore, heading clockwise from North is (360 - alpha + screenAngle) % 360
-        rawHeading = (360 - e.alpha + screenAngle + 360) % 360;
-      }
-
-      // Pitch and Roll
-      const beta = e.beta ?? 0;
-      const gamma = e.gamma ?? 0;
-      setPitchDeg(beta);
-      setRollDeg(gamma);
-
-      // Clinometer dip calculation
-      const betaRad = (beta * Math.PI) / 180;
-      const gammaRad = (gamma * Math.PI) / 180;
-      const cosTilt = Math.min(1, Math.max(-1, Math.cos(betaRad) * Math.cos(gammaRad)));
-      const rawDip = Math.round(Math.acos(Math.abs(cosTilt)) * (180 / Math.PI));
-      setDipDeg(Math.min(90, Math.max(0, rawDip)));
-
-      if (rawHeading != null) {
-        updateSmoothedAzimuth(rawHeading);
-      }
-    };
-
-    // Register absolute orientation event first
-    window.addEventListener('deviceorientationabsolute' as any, handleOrientation as any, true);
-    window.addEventListener('deviceorientation', handleOrientation, true);
-
-    const fallbackTimer = setTimeout(() => {
-      if (!receivedAnyEvent && sensorStatus === 'listening') {
-        setSensorStatus('manual');
-      }
-    }, 2000);
-
-    return () => {
-      clearTimeout(fallbackTimer);
-      if (absoluteSensor) {
-        try {
-          absoluteSensor.stop();
-        } catch {
-          // ignore
-        }
-      }
-      window.removeEventListener('deviceorientationabsolute' as any, handleOrientation as any, true);
-      window.removeEventListener('deviceorientation', handleOrientation, true);
-    };
-  }, [isOpen, isHoldActive, sensorStatus]);
-
   // Touch & Drag to manually rotate compass dial if needed
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isHoldActive) return;
     isDraggingRef.current = true;
     e.currentTarget.setPointerCapture(e.pointerId);
     updateFromPointer(e.clientX, e.clientY);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDraggingRef.current) return;
+    if (!isDraggingRef.current || isHoldActive) return;
     updateFromPointer(e.clientX, e.clientY);
   };
 
@@ -332,25 +145,9 @@ export const AdvancedBruntonCompassModal: React.FC<AdvancedBruntonCompassModalPr
           </div>
 
           <div className="flex items-center gap-2">
-            {sensorStatus === 'active' ? (
-              <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-950 border border-emerald-500/60 text-emerald-300 font-mono text-[10px] font-bold">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                LIVE
-              </span>
-            ) : sensorStatus === 'permission_needed' ? (
-              <button
-                type="button"
-                onClick={handleRequestPermission}
-                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs cursor-pointer shadow animate-bounce flex items-center gap-1"
-              >
-                <Smartphone className="w-3 h-3" />
-                <span>Tap for Live</span>
-              </button>
-            ) : (
-              <span className="text-[10px] font-mono text-amber-300 bg-amber-950/60 px-2 py-0.5 rounded border border-amber-500/40">
-                Touch / Drag Dial
-              </span>
-            )}
+            <span className="text-[10px] font-mono text-amber-300 bg-amber-950/60 px-2 py-0.5 rounded border border-amber-500/40">
+              Touch / Drag Dial
+            </span>
 
             <button
               type="button"

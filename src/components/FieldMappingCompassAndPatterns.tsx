@@ -1773,9 +1773,6 @@ interface FieldLiveCompassInclinometerProps {
   onChangeDipAmount: (nextDipAmount: number) => void;
   onChangeCrownDipSign?: (nextSign: '+90' | '-90') => void;
   onChangeSetId: (nextSet: FieldJointGroupingId) => void;
-  isRealtimeCompassEnabled?: boolean;
-  onToggleRealtimeCompass?: (nextEnabled: boolean) => void;
-  onOpenRealtimeCompass?: () => void;
   compact?: boolean;
   onUndo?: () => void;
   undoDisabled?: boolean;
@@ -1813,9 +1810,6 @@ export const FieldLiveCompassInclinometer: React.FC<
   onChangeDipAmount,
   onChangeCrownDipSign,
   onChangeSetId,
-  isRealtimeCompassEnabled = true,
-  onToggleRealtimeCompass,
-  onOpenRealtimeCompass,
   compact = false,
   onUndo,
   undoDisabled = false,
@@ -1951,17 +1945,6 @@ export const FieldLiveCompassInclinometer: React.FC<
                 title="Undo Last Trace or Projection"
               >
                 Undo
-              </button>
-            )}
-            {onOpenRealtimeCompass && isRealtimeCompassEnabled && (
-              <button
-                type="button"
-                onClick={onOpenRealtimeCompass}
-                className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[10.5px] font-black flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-                title="Open Real-Time Mobile Sensor Compass"
-              >
-                <Compass className="w-3.5 h-3.5" />
-                <span>Sensor</span>
               </button>
             )}
           </div>
@@ -2251,42 +2234,6 @@ export const FieldLiveCompassInclinometer: React.FC<
           </span>
         </div>
       </div>
-
-      {/* ANDROID APK REAL-TIME MOBILE COMPASS OPTION (ON/OFF TOGGLE + LAUNCH SPLIT WINDOW) */}
-      {onOpenRealtimeCompass && (
-        <div className="bg-slate-950 border border-cyan-500/40 rounded-lg p-2 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">
-              Mobile Sensor Compass (Android APK)
-            </span>
-            {onToggleRealtimeCompass && (
-              <button
-                type="button"
-                onClick={() => onToggleRealtimeCompass(!isRealtimeCompassEnabled)}
-                className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase cursor-pointer border transition-all ${
-                  isRealtimeCompassEnabled
-                    ? 'bg-emerald-500 text-slate-950 border-emerald-300'
-                    : 'bg-slate-800 text-slate-400 border-slate-700'
-                }`}
-                title="Toggle Real-Time Mobile/Tablet Sensor Compass feature ON or OFF"
-              >
-                {isRealtimeCompassEnabled ? 'ON' : 'OFF'}
-              </button>
-            )}
-          </div>
-          {isRealtimeCompassEnabled && (
-            <button
-              type="button"
-              onClick={onOpenRealtimeCompass}
-              className="w-full py-1.5 px-2.5 rounded-lg bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950 text-[10.5px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
-              title="Open Two-Screen 3D Joint Plane & Real-Time Mobile Sensor Compass (Locks Screen Rotation & Updates Text Only)"
-            >
-              <Compass className="w-3.5 h-3.5 stroke-[2.5]" />
-              <span>Real-Time Compass (3D + Tilt Sensor)</span>
-            </button>
-          )}
-        </div>
-      )}
 
       {/* Only show Joint Grouping buttons when in Joint Grouping mode */}
       {(showGroupingSelector || showSetSelector) && (

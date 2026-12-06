@@ -70,7 +70,7 @@ const SHORTCUT_LIST: ShortcutItem[] = [
     keys: ['C'],
     action: 'Brunton Geological Compass',
     category: 'NAVIGATION',
-    description: 'Open full-screen digital Brunton compass with real-time Dip / Dip Direction attitude.',
+    description: 'Open full-screen interactive Brunton compass for Dip / Dip Direction attitude.',
   },
   {
     keys: ['N'],

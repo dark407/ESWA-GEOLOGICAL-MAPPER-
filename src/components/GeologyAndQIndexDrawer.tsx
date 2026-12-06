@@ -66,6 +66,12 @@ import {
   suggestRmrFromMappedTraces,
 } from '../engine/rockMassClassificationEngine';
 import {
+  calculateISystem,
+  createBlankISystemInput,
+  ISystemInput,
+} from '../engine/iSystemClassificationEngine';
+import { ISystemClassificationPanel } from './ISystemClassificationPanel';
+import {
   AlertTriangle,
   ArrowLeft,
   Calculator,
@@ -105,6 +111,8 @@ interface GeologyAndQIndexDrawerProps {
   onUpdateRmrParams: (next: RmrParameters) => void;
   gsiParams: GsiParameters;
   onUpdateGsiParams: (next: GsiParameters) => void;
+  iSystemParams?: ISystemInput;
+  onUpdateISystemParams?: (next: ISystemInput) => void;
   rockMassSummary: RockMassSummaryTable;
   onUpdateRockMassSummary: (next: RockMassSummaryTable) => void;
   onOpenExportSheet: (mode?: OutputSheetMode) => void;
@@ -191,6 +199,8 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
   onUpdateRmrParams,
   gsiParams,
   onUpdateGsiParams,
+  iSystemParams,
+  onUpdateISystemParams,
   rockMassSummary,
   onUpdateRockMassSummary,
   onOpenExportSheet,
@@ -209,9 +219,20 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
   const { theme } = useTheme();
   const isLight = theme === 'light';
 
+  const [localISystemParams, setLocalISystemParams] = useState<ISystemInput>(() =>
+    createBlankISystemInput({
+      structureType: 'UndS',
+      openingDimensionDmm: Math.round(Math.max(geometry.width || 8, geometry.height || 8) * 1000),
+      openingHeightHmm: Math.round((geometry.height || 8) * 1000),
+    })
+  );
+  const effISystemParams = iSystemParams ?? localISystemParams;
+  const handleUpdateISystemParams = onUpdateISystemParams ?? setLocalISystemParams;
+
   const qResult = evaluateQSystemWithValidation(qIndexParams, geometry.width, qParamStatus);
   const rmrResult = calculateBieniawskiRmr(rmrParams);
   const gsiResult = calculateHoekGsi(gsiParams);
+  const iSystemResult = useMemo(() => calculateISystem(effISystemParams), [effISystemParams]);
 
   const supportAndFos = useMemo(
     () =>
@@ -224,7 +245,9 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
         rmrParams,
         rockMassSummary,
         overbreakAnalysis,
-        savedProjects
+        savedProjects,
+        selectedMethod,
+        effISystemParams
       ),
     [
       geometry,
@@ -236,6 +259,8 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
       rockMassSummary,
       overbreakAnalysis,
       savedProjects,
+      selectedMethod,
+      effISystemParams,
     ]
   );
 
@@ -379,6 +404,10 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
       `Q-System Value,${qResult.isComplete ? qResult.qValue.toFixed(3) : 'Required input not available'}`,
       `Q-System Classification,${qResult.isComplete ? qResult.rockMassClass : 'Required input not available'}`,
       `GSI Value,${gsiResult.gsiValue !== null ? gsiResult.gsiValue : 'Required input not available'}`,
+      `I-System Value (%),${iSystemResult.isComplete && iSystemResult.iValue !== null ? iSystemResult.iValue : 'Required input not available'}`,
+      `I-System Class,${iSystemResult.iClassId ?? 'Required input not available'}`,
+      `I-System Special Classes,${iSystemResult.activeSpecialClasses.length > 0 ? iSystemResult.activeSpecialClasses.map((s) => s.specialId).join(' + ') : 'None'}`,
+      `I-System Indices (Ai/Ci/Hi/Pi/Si/DFi/ETi),${iSystemResult.isComplete ? `${iSystemResult.ai?.toFixed(2)} / ${iSystemResult.ci?.toFixed(2)} / ${iSystemResult.hi?.toFixed(2)} / ${iSystemResult.pi?.toFixed(2)} / ${iSystemResult.si?.toFixed(2)} / ${iSystemResult.dfi?.toFixed(2)} / ${iSystemResult.eti?.toFixed(2)}` : 'Incomplete'}`,
     ].join('\n');
 
     const blob = new Blob([baseCsv + '\n' + classificationLines], {
@@ -580,6 +609,11 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
         ja: qIndexParams.ja || 2,
       });
       return `Mathews N' = ${mathews.modifiedStabilityNumberNPrime} · ${mathews.stabilityZone.replace('_', ' ')}`;
+    }
+    if (selectedMethod === 'I_SYSTEM') {
+      return iSystemResult.isComplete && iSystemResult.iValue !== null
+        ? `(I) = ${iSystemResult.iValue}% · ${iSystemResult.iClassId}`
+        : `I-System: Required input not available`;
     }
     return gsiResult.isComplete && gsiResult.gsiValue !== null
       ? `GSI = ${gsiResult.gsiValue} (${gsiResult.gsiRangeLabel})`
@@ -2112,6 +2146,7 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
                 qParamStatus,
                 rmrParams,
                 gsiParams,
+                iSystemParams: effISystemParams,
                 selectedMethod,
                 rockMassSummary,
                 overbreakAnalysis,
@@ -2136,6 +2171,7 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
                 qParamStatus,
                 rmrParams,
                 gsiParams,
+                iSystemParams: effISystemParams,
                 selectedMethod,
                 rockMassSummary,
                 overbreakAnalysis,
@@ -2169,6 +2205,7 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
                 qIndexParams,
                 rmrParams,
                 gsiParams,
+                iSystemParams: effISystemParams,
                 qValue: qResult.isComplete ? qResult.qValue : null,
                 rmrValue: rmrResult.finalRmr,
               });
@@ -2622,12 +2659,22 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
                 <div className="p-3 bg-slate-950 border border-emerald-500/50 rounded space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
                     <div>
-                      <span className="font-bold text-emerald-300 text-xs flex items-center gap-1.5">
+                      <span className="font-bold text-emerald-300 text-xs flex items-center gap-1.5 flex-wrap">
                         <ShieldCheck className="w-4 h-4 text-emerald-400" />
                         A. ROCK STRATA SUPPORT SYSTEM &amp; FACTOR OF SAFETY ({settings.faceChainage})
+                        {selectedMethod === 'I_SYSTEM' && (
+                          <span className="px-2 py-0.5 rounded bg-fuchsia-950/80 text-fuchsia-200 border border-fuchsia-500/50 text-[10px] font-bold">
+                            Basis: I-System (2021){' '}
+                            {iSystemResult.isComplete && iSystemResult.iClassId
+                              ? `${iSystemResult.iClassId} ((I)=${iSystemResult.iValue}%)`
+                              : '(Incomplete Indices)'}
+                          </span>
+                        )}
                       </span>
                       <p className="text-[10px] text-slate-400 mt-0.5">
-                        Evaluates Arch Rock Load Demand vs. Installed Support Pressure (Bolts + Sfr Shotcrete + Steel Ribs). Every value is user-editable and updates Output Sheets &amp; ESWA AI.
+                        {selectedMethod === 'I_SYSTEM'
+                          ? 'Support quantities, bolt lengths/spacing (Eq 25–26), shotcrete, ribs & rock load demand are driven directly by Unified I-System (2021). Every value is user-editable.'
+                          : 'Evaluates Arch Rock Load Demand vs. Installed Support Pressure (Bolts + Sfr Shotcrete + Steel Ribs). Every value is user-editable and updates Output Sheets & ESWA AI.'}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -3102,8 +3149,317 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
                   rmrParams,
                   qResult.isComplete,
                   qResult.isComplete ? qResult.qValue : null,
-                  rmrResult.finalRmr
+                  rmrResult.finalRmr,
+                  selectedMethod,
+                  effISystemParams
                 );
+
+                if (selectedMethod === 'I_SYSTEM') {
+                  const iSum = sup.iSystemSummary;
+                  const rx = iSum?.prescription ?? null;
+                  const iPlotVal = Math.max(0, Math.min(100, iSum?.iValue ?? 50));
+                  const dMeters = Math.max(2, Math.min(25, (effISystemParams.openingDimensionDmm || geometry.width * 1000) / 1000));
+                  const ixX = 65 + (iPlotVal / 100) * 450;
+                  const iyY = 215 - ((dMeters - 2) / 23) * 190;
+                  const bands = [
+                    { id: '(I)-10', x: 65, w: 45, fill: 'rgba(190, 18, 60, 0.18)', lbl: '10' },
+                    { id: '(I)-09', x: 110, w: 45, fill: 'rgba(225, 29, 72, 0.14)', lbl: '09' },
+                    { id: '(I)-08', x: 155, w: 45, fill: 'rgba(234, 88, 12, 0.14)', lbl: '08' },
+                    { id: '(I)-07', x: 200, w: 45, fill: 'rgba(249, 115, 22, 0.13)', lbl: '07' },
+                    { id: '(I)-06', x: 245, w: 45, fill: 'rgba(245, 158, 11, 0.13)', lbl: '06' },
+                    { id: '(I)-05', x: 290, w: 45, fill: 'rgba(234, 179, 8, 0.12)', lbl: '05' },
+                    { id: '(I)-04', x: 335, w: 45, fill: 'rgba(14, 165, 233, 0.12)', lbl: '04' },
+                    { id: '(I)-03', x: 380, w: 45, fill: 'rgba(6, 182, 212, 0.12)', lbl: '03' },
+                    { id: '(I)-02', x: 425, w: 45, fill: 'rgba(16, 185, 129, 0.12)', lbl: '02' },
+                    { id: '(I)-01', x: 470, w: 45, fill: 'rgba(34, 197, 94, 0.12)', lbl: '01' },
+                  ];
+
+                  return (
+                    <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                      {/* Left: I-System (2021) (I)-Class vs Opening Dimension D Chart */}
+                      <div className="xl:col-span-6 bg-slate-950 border border-fuchsia-500/40 rounded p-3 flex flex-col">
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="font-bold text-fuchsia-300 text-[11px]">
+                            I-SYSTEM (2021) EMPIRICAL SUPPORT CHART — (I) vs. OPENING D ({effISystemParams.structureType})
+                          </span>
+                          <span className="text-[10px] text-cyan-300">
+                            D = <strong>{dMeters.toFixed(2)} m</strong> · PL ={' '}
+                            <strong>{iSum?.isComplete ? `${iSum.pullLengthMeters.toFixed(2)} m` : 'Pending'}</strong>
+                          </span>
+                        </div>
+
+                        <svg
+                          viewBox="0 0 545 250"
+                          className={`w-full h-[225px] rounded border ${
+                            isLight ? 'bg-slate-50 border-slate-300' : 'bg-[#070B12] border-slate-800'
+                          }`}
+                        >
+                          {bands.map((b) => {
+                            const activeBand = iSum?.iClassId === b.id;
+                            return (
+                              <g key={b.id}>
+                                <rect
+                                  x={b.x}
+                                  y="25"
+                                  width={b.w}
+                                  height="190"
+                                  fill={b.fill}
+                                  stroke={activeBand ? '#D946EF' : undefined}
+                                  strokeWidth={activeBand ? '1.8' : '0'}
+                                />
+                                <text
+                                  x={b.x + b.w / 2}
+                                  y="40"
+                                  textAnchor="middle"
+                                  fontSize="8.5"
+                                  fontWeight={activeBand ? '800' : '600'}
+                                  fill={activeBand ? '#F0ABFC' : isLight ? '#475569' : '#94A3B8'}
+                                >
+                                  {b.id}
+                                </text>
+                              </g>
+                            );
+                          })}
+
+                          {[0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map((tick) => {
+                            const x = 65 + (tick / 100) * 450;
+                            return (
+                              <g key={tick}>
+                                <line
+                                  x1={x}
+                                  y1="25"
+                                  x2={x}
+                                  y2="215"
+                                  stroke={isLight ? '#CBD5E1' : '#1E293B'}
+                                  strokeWidth="1"
+                                  strokeDasharray="3,3"
+                                />
+                                <text
+                                  x={x}
+                                  y="230"
+                                  textAnchor="middle"
+                                  fontSize="9"
+                                  fill={isLight ? '#475569' : '#94A3B8'}
+                                >
+                                  {tick}%
+                                </text>
+                              </g>
+                            );
+                          })}
+
+                          {[3, 6, 10, 15, 20, 25].map((dVal) => {
+                            const y = 215 - ((dVal - 2) / 23) * 190;
+                            return (
+                              <g key={dVal}>
+                                <line
+                                  x1="65"
+                                  y1={y}
+                                  x2="515"
+                                  y2={y}
+                                  stroke={isLight ? '#CBD5E1' : '#1E293B'}
+                                  strokeWidth="1"
+                                />
+                                <text
+                                  x="58"
+                                  y={y + 3}
+                                  textAnchor="end"
+                                  fontSize="9"
+                                  fill={isLight ? '#475569' : '#94A3B8'}
+                                >
+                                  {dVal}m
+                                </text>
+                              </g>
+                            );
+                          })}
+
+                          {/* Threshold markers: (I)=80 Spot-only border, (I)=50 Eq 25 Systematic boundary */}
+                          <line
+                            x1={65 + 0.5 * 450}
+                            y1="25"
+                            x2={65 + 0.5 * 450}
+                            y2="215"
+                            stroke="#F59E0B"
+                            strokeWidth="1.5"
+                            strokeDasharray="5,4"
+                          />
+                          <line
+                            x1={65 + 0.8 * 450}
+                            y1="25"
+                            x2={65 + 0.8 * 450}
+                            y2="215"
+                            stroke="#10B981"
+                            strokeWidth="1.5"
+                            strokeDasharray="5,4"
+                          />
+
+                          {iSum?.isComplete && iSum.iValue !== null ? (
+                            <g>
+                              <line
+                                x1={ixX}
+                                y1="25"
+                                x2={ixX}
+                                y2="215"
+                                stroke="#E879F9"
+                                strokeWidth="1.4"
+                                strokeDasharray="2,2"
+                              />
+                              <line
+                                x1="65"
+                                y1={iyY}
+                                x2="515"
+                                y2={iyY}
+                                stroke="#E879F9"
+                                strokeWidth="1.4"
+                                strokeDasharray="2,2"
+                              />
+                              <circle
+                                cx={ixX}
+                                cy={iyY}
+                                r="8"
+                                fill="rgba(217, 70, 239, 0.28)"
+                                stroke="#E879F9"
+                                strokeWidth="2"
+                              />
+                              <circle cx={ixX} cy={iyY} r="3.5" fill="#FFFFFF" />
+                              <rect
+                                x={Math.min(395, Math.max(70, ixX - 62))}
+                                y={Math.max(46, iyY - 26)}
+                                width="132"
+                                height="18"
+                                rx="3"
+                                fill={isLight ? '#FFFFFF' : '#0F172A'}
+                                stroke="#E879F9"
+                              />
+                              <text
+                                x={Math.min(461, Math.max(136, ixX + 4))}
+                                y={Math.max(58, iyY - 14)}
+                                textAnchor="middle"
+                                fontSize="9"
+                                fontWeight="700"
+                                fill="#F0ABFC"
+                              >
+                                {iSum.iClassId} ((I)={iSum.iValue}%, D={dMeters.toFixed(1)}m)
+                              </text>
+                            </g>
+                          ) : (
+                            <text
+                              x="290"
+                              y="125"
+                              textAnchor="middle"
+                              fontSize="11"
+                              fontWeight="700"
+                              fill="#FBBF24"
+                            >
+                              Complete all 7 I-System indices to plot operating point
+                            </text>
+                          )}
+
+                          <text
+                            x="290"
+                            y="245"
+                            textAnchor="middle"
+                            fontSize="9.5"
+                            fontWeight="700"
+                            fill={isLight ? '#0F172A' : '#E2E8F0'}
+                          >
+                            Unified Rock Mass Index (I)% = (Ai×Ci×Hi×Pi×Si) / (DFi×ETi) · [0% → 100%]
+                          </text>
+                        </svg>
+                      </div>
+
+                      {/* Right: Highlighted I-System (2021) Support & Hexad Cards */}
+                      <div className="xl:col-span-6 space-y-2.5">
+                        <div className="p-3 bg-slate-950 border border-fuchsia-500/50 rounded space-y-2">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="font-bold text-fuchsia-300 text-xs">
+                              A. UNIFIED I-SYSTEM (2021) SUPPORT PRESCRIPTION
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-fuchsia-950 text-fuchsia-200 border border-fuchsia-600/50 text-[10px] font-bold">
+                              {iSum?.isComplete && iSum.iValue !== null
+                                ? `${iSum.iClassId} · (I) = ${iSum.iValue}% (${iSum.qualityLabel})`
+                                : 'Parameters Incomplete'}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-2 text-center">
+                            <div className="p-2 rounded bg-slate-900 border border-slate-800">
+                              <div className="text-[10px] text-slate-400">Bolt / Anchor Length (L)</div>
+                              <div className="text-sm font-bold text-cyan-300">
+                                {rx ? `${rx.rockBoltLengthM.toFixed(2)} m` : '—'}
+                              </div>
+                              <div className="text-[9px] text-slate-500">
+                                {rx ? `Eq 25/T21 · ${rx.rockBoltType.split(' ')[0]}` : 'Complete inputs'}
+                              </div>
+                            </div>
+                            <div className="p-2 rounded bg-slate-900 border border-slate-800">
+                              <div className="text-[10px] text-slate-400">Spacing S (Eq 26)</div>
+                              <div className="text-sm font-bold text-amber-300">
+                                {rx ? `${rx.rockBoltInPlaneSpacingM.toFixed(2)} m × ${rx.rockBoltLongitudinalSpacingM.toFixed(2)} m` : '—'}
+                              </div>
+                              <div className="text-[9px] text-slate-500">
+                                {rx ? (rx.rockBoltsEnabled ? 'Systematic Pattern' : 'Spot / Individual') : 'S = 0.3·L'}
+                              </div>
+                            </div>
+                            <div className="p-2 rounded bg-slate-900 border border-slate-800">
+                              <div className="text-[10px] text-slate-400">Shotcrete &amp; Mesh</div>
+                              <div className="text-sm font-bold text-emerald-300">
+                                {rx
+                                  ? rx.shotcreteEnabled
+                                    ? `${rx.shotcreteCrownThicknessMm} mm ${rx.shotcreteType}`
+                                    : 'No Shotcrete'
+                                  : '—'}
+                              </div>
+                              <div className="text-[9px] text-slate-500">
+                                {rx ? `Mesh: ${rx.wireMeshSummary}` : 'Pending'}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="p-3 bg-slate-950 border border-cyan-500/40 rounded space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-cyan-300 text-xs">
+                              B. I-SYSTEM 6-COMPONENT HEXAD &amp; ADVANCE ({effISystemParams.structureType === 'SurS' ? 'Table 10 SurS' : 'Table 9 UndS'})
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-cyan-950 text-cyan-200 border border-cyan-600/50 text-[10px] font-bold">
+                              PL = {iSum?.isComplete ? `${iSum.pullLengthMeters.toFixed(2)}m` : '—'} · DL ={' '}
+                              {iSum?.isComplete ? `${iSum.drillingLengthMeters.toFixed(2)}m` : '—'}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 text-[11px]">
+                            <div className="p-1.5 bg-slate-900/90 rounded border border-slate-800">
+                              <span className="text-slate-400 block text-[10px]">SS (Support System):</span>
+                              <span className="text-emerald-200 font-semibold">{iSum?.ssCode || '—'}</span>
+                            </div>
+                            <div className="p-1.5 bg-slate-900/90 rounded border border-slate-800">
+                              <span className="text-slate-400 block text-[10px]">ET (Excavation Type) &amp; IT (Timing):</span>
+                              <span className="text-cyan-200">
+                                {iSum?.etCode || '—'} · {iSum?.itCode || '—'}
+                              </span>
+                            </div>
+                            <div className="p-1.5 bg-slate-900/90 rounded border border-slate-800">
+                              <span className="text-slate-400 block text-[10px]">PT (Protection / Ribs / Forepoling):</span>
+                              <span className="text-amber-200">
+                                {iSum?.ptCode || '—'} — {sup.steelRibsPrescription}
+                              </span>
+                            </div>
+                            <div className="p-1.5 bg-slate-900/90 rounded border border-slate-800">
+                              <span className="text-slate-400 block text-[10px]">FT (Face) &amp; DR (Drainage):</span>
+                              <span className="text-slate-200">
+                                {iSum?.ftCode || '—'} · {iSum?.drText || '—'}
+                              </span>
+                            </div>
+                          </div>
+                          {iSum?.specialAlertsText && (
+                            <div className="p-1.5 rounded bg-rose-950/70 border border-rose-500/50 text-[10px] text-rose-200 font-semibold">
+                              Special Class Override Active ({iSum.activeSpecialIds.join(', ')}): {iSum.specialAlertsText}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
 
                 // Map Q (0.001 .. 1000) to X (65 .. 515) on log10 scale
                 // Map De (1.5 .. 40) to Y (215 .. 25) on log10 scale
@@ -3681,6 +4037,16 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
                 {selectedMethod === 'RMR' && renderRmrSection(false)}
                 {selectedMethod === 'Q_SYSTEM' && renderQSystemSection(false)}
                 {selectedMethod === 'GSI' && renderGsiSection()}
+                {selectedMethod === 'I_SYSTEM' && (
+                  <ISystemClassificationPanel
+                    value={effISystemParams}
+                    onChange={handleUpdateISystemParams}
+                    theme={isLight ? 'light' : 'dark'}
+                    defaultStructureType="UndS"
+                    defaultOpeningDmm={Math.round(Math.max(geometry.width || 8, geometry.height || 8) * 1000)}
+                    defaultOpeningHmm={Math.round((geometry.height || 8) * 1000)}
+                  />
+                )}
                 {selectedMethod === 'LAUBSCHER_MRMR' && (
                   <div className="space-y-4">
                     {renderRmrSection(true)}

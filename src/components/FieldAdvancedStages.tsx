@@ -80,6 +80,19 @@ import {
   NmtAdvancedNgiQWorkbench,
 } from './NmtNgiQSystemComponents';
 import { FieldTunnelBenchHatchAndLineSvg } from './FieldMappingCompassAndPatterns';
+import {
+  buildISystemSupportForClassId,
+  buildISystemSupportPrescription,
+  calculateISystem,
+  createBlankISystemInput,
+  ISYSTEM_SURS_TABLE10,
+  ISYSTEM_UNDS_TABLE9,
+  ISystemClassId,
+  ISystemInput,
+  ISystemResult,
+  ISystemSupportPrescription,
+} from '../engine/iSystemClassificationEngine';
+import { ISystemClassificationPanel } from './ISystemClassificationPanel';
 
 // ============================================================================
 // REUSABLE TEMPLATE EDIT PANEL (HEADER LOGOS, MISSING TICK-BOXES, CUSTOM WORD TEMPLATE)
@@ -1214,7 +1227,93 @@ export function buildSupportRecommendationText(
       parts.push(`[${next.protectionSupportMode || 'Protection / Cavity Support'}: ${protItems.join('; ')}]`);
     }
   }
-  return parts.join(' + ');
+  const baseText = parts.join(' + ');
+  if (next.supportBasis === 'i_system') {
+    const iValStr =
+      round?.iSystemValue !== null && round?.iSystemValue !== undefined
+        ? ` ((I)=${round.iSystemValue}%)`
+        : '';
+    return `[I-System 2021${iValStr}] ${baseText}`;
+  }
+  return baseText;
+}
+
+export function applyISystemPrescriptionToSupportConfig(
+  curr: FieldSupportSystemConfig,
+  rx: ISystemSupportPrescription,
+  userConfigured = false
+): FieldSupportSystemConfig {
+  return {
+    ...curr,
+    supportClass: rx.iClassId,
+    rockClass: `${rx.iClassId} ((I)=${rx.iValue}%) — ${rx.qualityLabel}`,
+    supportBasis: 'i_system',
+    userConfiguredSupport: userConfigured,
+    wireMeshEnabled: rx.wireMeshEnabled,
+    wireMeshScope: rx.wireMeshScope,
+    wireMeshType: rx.wireMeshType,
+    rockBoltsEnabled: rx.rockBoltsEnabled,
+    rockBoltEnabled: rx.rockBoltsEnabled,
+    rockBoltScope: rx.rockBoltScope,
+    rockBoltType: rx.rockBoltType,
+    rockBoltDiameterMm: rx.rockBoltDiameterMm,
+    rockBoltLengthM: rx.rockBoltLengthM,
+    rockBoltInPlaneSpacingM: rx.rockBoltInPlaneSpacingM,
+    rockBoltLongitudinalSpacingM: rx.rockBoltLongitudinalSpacingM,
+    rockBoltSpacingInPlaneM: rx.rockBoltInPlaneSpacingM,
+    rockBoltSpacingPullM: rx.rockBoltLongitudinalSpacingM,
+    spotBoltsEnabled: rx.spotBoltsEnabled,
+    shotcreteEnabled: rx.shotcreteEnabled,
+    shotcreteScope: rx.shotcreteScope,
+    shotcreteType: rx.shotcreteType,
+    shotcreteCrownThicknessMm: rx.shotcreteCrownThicknessMm,
+    shotcreteWallThicknessMm: rx.shotcreteWallThicknessMm,
+    shotcreteThicknessMm: rx.shotcreteCrownThicknessMm,
+    latticeGirderEnabled: rx.latticeGirderEnabled,
+    latticeGirderSpec: rx.latticeGirderSpec,
+    latticeGirderSpacingM: rx.latticeGirderSpacingM,
+    ismbEnabled: rx.ismbEnabled,
+    ismbSpec: rx.ismbSpec,
+    ismbSpacingM: rx.ismbSpacingM,
+    steelRibType: rx.ismbEnabled ? 'ismb' : rx.latticeGirderEnabled ? 'lattice_girder' : 'none',
+    steelRibSpec: rx.ismbEnabled ? rx.ismbSpec : rx.latticeGirderEnabled ? rx.latticeGirderSpec : '',
+    steelRibSpacingM: rx.ismbEnabled
+      ? rx.ismbSpacingM
+      : rx.latticeGirderEnabled
+      ? rx.latticeGirderSpacingM
+      : 1.0,
+    protectionSupportEnabled: rx.protectionSupportEnabled,
+    protectionSupportMode: rx.protectionSupportEnabled ? 'Protection Support' : curr.protectionSupportMode,
+    forepolingEnabled: rx.forepolingEnabled,
+    forepolingType: rx.forepolingType,
+    forepolingDiameterMm: rx.forepolingDiameterMm,
+    forepolingLengthM: rx.forepolingLengthM,
+    forepolingSpacingCm: rx.forepolingSpacingCm,
+    pipeRoofingEnabled: rx.pipeRoofingEnabled,
+    pipeRoofingSpec: rx.pipeRoofingSpec,
+    pipeRoofingDiameterMm: rx.pipeRoofingDiameterMm,
+    pipeRoofingLengthM: rx.pipeRoofingLengthM,
+    pipeRoofingSpacingCm: rx.pipeRoofingSpacingCm,
+    groutingEnabled: rx.groutingEnabled,
+    groutingType: rx.groutingType,
+    groutingHoleLengthM: rx.groutingHoleLengthM,
+    groutingSpacingM: rx.groutingSpacingM,
+    groutingPressureBar: rx.groutingPressureBar,
+    soilNailEnabled: rx.soilNailEnabled,
+    soilNailsEnabled: rx.soilNailEnabled,
+    soilNailType: rx.soilNailType,
+    soilNailLengthM: rx.soilNailLengthM,
+    soilNailSpacingM: rx.soilNailSpacingM,
+    soilNailAngleDeg: rx.soilNailAngleDeg,
+    soilNailGroutPressureBar: rx.soilNailGroutPressureBar,
+    spikePlateType: rx.spikePlateType,
+    weepHolesEnabled: rx.weepHolesEnabled,
+    weepHolesSpacingM: rx.weepHolesSpacingM,
+    subHorizontalDrainsEnabled: rx.subHorizontalDrainsEnabled,
+    subHorizontalDrainsLengthM: rx.subHorizontalDrainsLengthM,
+    crestDrainDitchEnabled: rx.crestDrainDitchEnabled,
+    slopeStabilizationSummary: rx.slopeStabilizationSummary,
+  };
 }
 
 export const FIELD_JUNCTION_PRESETS = [
@@ -2487,15 +2586,157 @@ export const FieldRockMassClassificationsStage: React.FC<{
 }) => {
   const isSurface = mappingDomain && mappingDomain !== 'TUNNEL';
   const isSlopeOrBench = mappingDomain === 'SLOPE' || mappingDomain === 'BENCH';
-  const [activeTab, setActiveTab] = useState<'q' | 'rmr' | 'gsi'>('rmr');
-  const [simpleSurfaceTab, setSimpleSurfaceTab] = useState<'simple_rmr' | 'simple_smr'>('simple_rmr');
+  const [activeTab, setActiveTab] = useState<'q' | 'rmr' | 'gsi' | 'i_system'>('rmr');
+  const [simpleSurfaceTab, setSimpleSurfaceTab] = useState<
+    'simple_rmr' | 'simple_smr' | 'i_system'
+  >('simple_rmr');
 
   const qRes = computeFieldQValue(activeRound.qSystem);
   const rmrRes = computeFieldRmrValue(activeRound.rmrSystem);
-  const selClass = activeRound.selectedClassifications || {
+  const selClass = {
     q: true,
     rmr: true,
     gsi: true,
+    iSystem: false,
+    ...(activeRound.selectedClassifications || {}),
+  };
+
+  const defaultOpeningDmm = Math.round((activeLocation?.widthM || 8) * 1000);
+  const defaultOpeningHmm = Math.round((activeLocation?.heightM || 8) * 1000);
+
+  const iSysInput: ISystemInput = useMemo(
+    () =>
+      activeRound.iSystem ||
+      createBlankISystemInput({
+        structureType: isSurface ? 'SurS' : 'UndS',
+        openingDimensionDmm: defaultOpeningDmm,
+        openingHeightHmm: defaultOpeningHmm,
+      }),
+    [activeRound.iSystem, isSurface, defaultOpeningDmm, defaultOpeningHmm]
+  );
+
+  const iSysRes = useMemo(() => calculateISystem(iSysInput), [iSysInput]);
+
+  const isVerticalShaftClass =
+    activeLocation?.undergroundSubMode === 'vertical_shaft' ||
+    activeRound.undergroundSubMode === 'vertical_shaft';
+
+  const updateRoundISystem = (next: ISystemInput) => {
+    const res = calculateISystem(next);
+    const rx = buildISystemSupportPrescription(next, res, {
+      isVerticalShaft: isVerticalShaftClass,
+    });
+    onUpdateRound((r) => {
+      const prevSel = r.selectedClassifications || { q: true, rmr: true, gsi: true };
+      const nextSel =
+        res.isComplete && r.selectedClassifications?.iSystem === undefined
+          ? { ...prevSel, iSystem: true }
+          : prevSel;
+      const currSup = r.supportSystem || createDefaultSupportSystem();
+      const shouldSyncSupport =
+        rx !== null &&
+        (currSup.supportBasis === 'i_system' ||
+          (!currSup.userConfiguredSupport &&
+            ((nextSel.iSystem && !nextSel.q && !nextSel.rmr) ||
+              activeTab === 'i_system' ||
+              simpleSurfaceTab === 'i_system')));
+
+      if (shouldSyncSupport && rx) {
+        const nextSupport = applyISystemPrescriptionToSupportConfig(currSup, rx, false);
+        const updatedRound: FieldExcavationRound = {
+          ...r,
+          iSystem: next,
+          iSystemValue: res.iValue,
+          iSystemClass: res.iClassId ?? undefined,
+          selectedClassifications: nextSel,
+          pullLengthMeters: rx.pullLengthM,
+          supportSystem: nextSupport,
+        };
+        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+          nextSupport,
+          updatedRound,
+          activeLocation
+        );
+        return updatedRound;
+      }
+
+      return {
+        ...r,
+        iSystem: next,
+        iSystemValue: res.iValue,
+        iSystemClass: res.iClassId ?? undefined,
+        selectedClassifications: nextSel,
+      };
+    });
+  };
+
+  const handleApplyISystemToRoundSupport = (res: ISystemResult) => {
+    const rx = buildISystemSupportPrescription(iSysInput, res, {
+      isVerticalShaft: isVerticalShaftClass,
+    });
+    if (!rx) return;
+    onUpdateRound((r) => {
+      const curr = r.supportSystem || createDefaultSupportSystem();
+      const nextSupport = applyISystemPrescriptionToSupportConfig(curr, rx, false);
+      const nextSel = {
+        ...(r.selectedClassifications || { q: true, rmr: true, gsi: true }),
+        iSystem: true,
+      };
+      const updatedRound: FieldExcavationRound = {
+        ...r,
+        selectedClassifications: nextSel,
+        iSystem: iSysInput,
+        iSystemValue: res.iValue,
+        iSystemClass: res.iClassId ?? undefined,
+        pullLengthMeters: rx.pullLengthM,
+        supportSystem: nextSupport,
+      };
+      updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+        nextSupport,
+        updatedRound,
+        activeLocation
+      );
+      return updatedRound;
+    });
+  };
+
+  const handleContinueFromClassifications = (viewingISystemTab: boolean) => {
+    const rx = buildISystemSupportPrescription(iSysInput, iSysRes, {
+      isVerticalShaft: isVerticalShaftClass,
+    });
+    if (viewingISystemTab || (selClass.iSystem && !selClass.q && !selClass.rmr)) {
+      onUpdateRound((r) => {
+        const curr = r.supportSystem || createDefaultSupportSystem();
+        const nextSel = {
+          ...(r.selectedClassifications || { q: true, rmr: true, gsi: true }),
+          iSystem: true,
+        };
+        if (rx && (!curr.userConfiguredSupport || curr.supportBasis !== 'i_system')) {
+          const nextSupport = applyISystemPrescriptionToSupportConfig(curr, rx, false);
+          const updatedRound: FieldExcavationRound = {
+            ...r,
+            selectedClassifications: nextSel,
+            pullLengthMeters: rx.pullLengthM,
+            supportSystem: nextSupport,
+          };
+          updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+            nextSupport,
+            updatedRound,
+            activeLocation
+          );
+          return updatedRound;
+        }
+        return {
+          ...r,
+          selectedClassifications: nextSel,
+          supportSystem: {
+            ...curr,
+            supportBasis: 'i_system',
+          },
+        };
+      });
+    }
+    onContinueToSupport();
   };
 
   const updateRmrRatingParam = (patch: Partial<FieldExcavationRound['rmrSystem']>) => {
@@ -2575,15 +2816,54 @@ export const FieldRockMassClassificationsStage: React.FC<{
     });
   };
 
-  const toggleIncludeInReport = (key: 'q' | 'rmr' | 'gsi') => {
+  const toggleIncludeInReport = (key: 'q' | 'rmr' | 'gsi' | 'iSystem') => {
+    const rx = buildISystemSupportPrescription(iSysInput, iSysRes, {
+      isVerticalShaft: isVerticalShaftClass,
+    });
     onUpdateRound((r) => {
-      const curr = r.selectedClassifications || { q: true, rmr: true, gsi: true };
+      const curr = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
+      const nextSel = {
+        ...curr,
+        [key]: !curr[key],
+      };
+      const currSup = r.supportSystem || createDefaultSupportSystem();
+      const shouldUseISystem =
+        Boolean(nextSel.iSystem) &&
+        ((key === 'iSystem' && Boolean(nextSel.iSystem)) || (!nextSel.q && !nextSel.rmr));
+
+      if (shouldUseISystem && rx && !currSup.userConfiguredSupport) {
+        const nextSupport = applyISystemPrescriptionToSupportConfig(currSup, rx, false);
+        const updatedRound: FieldExcavationRound = {
+          ...r,
+          selectedClassifications: nextSel,
+          pullLengthMeters: rx.pullLengthM,
+          supportSystem: nextSupport,
+        };
+        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+          nextSupport,
+          updatedRound,
+          activeLocation
+        );
+        return updatedRound;
+      }
+
+      if (key === 'iSystem' && !nextSel.iSystem && currSup.supportBasis === 'i_system') {
+        return {
+          ...r,
+          selectedClassifications: nextSel,
+          supportSystem: {
+            ...currSup,
+            supportBasis: 'auto',
+          },
+        };
+      }
+
       return {
         ...r,
-        selectedClassifications: {
-          ...curr,
-          [key]: !curr[key],
-        },
+        selectedClassifications: nextSel,
+        supportSystem: shouldUseISystem
+          ? { ...currSup, supportBasis: 'i_system' }
+          : currSup,
       };
     });
   };
@@ -2625,7 +2905,33 @@ export const FieldRockMassClassificationsStage: React.FC<{
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                onClick={() => setSimpleSurfaceTab('i_system')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-2 cursor-pointer transition-all ${
+                  simpleSurfaceTab === 'i_system'
+                    ? 'bg-indigo-500 text-white shadow'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <span>3. I-System (2021)</span>
+                <span className="font-mono px-2 py-0.5 rounded bg-slate-900/90 text-indigo-300 text-[11px] font-bold">
+                  {iSysRes.isComplete && iSysRes.iValue !== null
+                    ? `(I) = ${iSysRes.iValue}% (${iSysRes.iClassId})`
+                    : 'Not Assessed'}
+                </span>
+              </button>
             </div>
+            <button
+              type="button"
+              onClick={() => toggleIncludeInReport('iSystem')}
+              className={`px-2 py-1 text-[10px] font-bold rounded border border-slate-700 bg-slate-950 cursor-pointer ${
+                selClass.iSystem ? 'text-emerald-400' : 'text-slate-500'
+              }`}
+              title="Include I-System in final report"
+            >
+              {selClass.iSystem ? '☑ I-System In Report' : '☐ I-System Hidden'}
+            </button>
           </div>
 
           <div className="flex items-center gap-2">
@@ -2639,7 +2945,7 @@ export const FieldRockMassClassificationsStage: React.FC<{
             </button>
             <button
               type="button"
-              onClick={onContinueToSupport}
+              onClick={() => handleContinueFromClassifications(simpleSurfaceTab === 'i_system')}
               className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 shadow cursor-pointer"
             >
               <span>{isSlopeOrBench ? 'Next: Surface Stabilization' : 'Next: Clean Report'}</span>
@@ -2909,7 +3215,7 @@ export const FieldRockMassClassificationsStage: React.FC<{
                 </div>
               </div>
             </div>
-          ) : (
+          ) : simpleSurfaceTab === 'simple_smr' ? (
             /* Simple SMR Content */
             <div className="space-y-3">
               {/* What is Needed for Romana SMR Guidance Banner */}
@@ -3095,6 +3401,16 @@ export const FieldRockMassClassificationsStage: React.FC<{
                 </div>
               )}
             </div>
+          ) : (
+            <ISystemClassificationPanel
+              value={iSysInput}
+              onChange={updateRoundISystem}
+              theme="dark"
+              defaultStructureType="SurS"
+              defaultOpeningDmm={defaultOpeningDmm}
+              defaultOpeningHmm={defaultOpeningHmm}
+              onApplySupportRecommendation={handleApplyISystemToRoundSupport}
+            />
           )}
         </div>
       </div>
@@ -3157,7 +3473,7 @@ export const FieldRockMassClassificationsStage: React.FC<{
               onClick={() => handleToggleNmtMode(false)}
               className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold cursor-pointer transition-all"
             >
-              ← Return to Standard Mode (Q | RMR89 | GSI)
+              ← Return to Standard Mode (Q | RMR89 | GSI | I-System)
             </button>
           ) : (
             <>
@@ -3244,6 +3560,36 @@ export const FieldRockMassClassificationsStage: React.FC<{
                   {selClass.gsi ? '☑ In Report' : '☐ Hidden'}
                 </button>
               </div>
+
+              {/* Tab 4: I-System (2021) */}
+              <div className="inline-flex items-center rounded-xl border border-slate-700 bg-slate-950 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('i_system')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-2 cursor-pointer transition-all ${
+                    activeTab === 'i_system'
+                      ? 'bg-indigo-500 text-white shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <span>4. I-System (2021)</span>
+                  <span className="font-mono px-1.5 py-0.5 rounded bg-slate-900/90 text-indigo-300 text-[11px]">
+                    {iSysRes.isComplete && iSysRes.iValue !== null
+                      ? `(I) = ${iSysRes.iValue}% · ${iSysRes.iClassId}`
+                      : 'Not Assessed'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleIncludeInReport('iSystem')}
+                  className={`px-2 py-1 text-[10px] font-bold rounded cursor-pointer ${
+                    selClass.iSystem ? 'text-emerald-400' : 'text-slate-500'
+                  }`}
+                  title="Include I-System in final report"
+                >
+                  {selClass.iSystem ? '☑ In Report' : '☐ Hidden'}
+                </button>
+              </div>
             </>
           )}
         </div>
@@ -3259,7 +3605,7 @@ export const FieldRockMassClassificationsStage: React.FC<{
           </button>
           <button
             type="button"
-            onClick={onContinueToSupport}
+            onClick={() => handleContinueFromClassifications(activeTab === 'i_system')}
             className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 shadow cursor-pointer"
           >
             <span>Next: Support System</span>
@@ -3826,6 +4172,18 @@ export const FieldRockMassClassificationsStage: React.FC<{
               </table>
             </div>
           </div>
+        )}
+
+        {!isNmtMode && activeTab === 'i_system' && (
+          <ISystemClassificationPanel
+            value={iSysInput}
+            onChange={updateRoundISystem}
+            theme="dark"
+            defaultStructureType="UndS"
+            defaultOpeningDmm={defaultOpeningDmm}
+            defaultOpeningHmm={defaultOpeningHmm}
+            onApplySupportRecommendation={handleApplyISystemToRoundSupport}
+          />
         )}
       </div>
     </div>
@@ -5781,23 +6139,198 @@ export const FieldSupportSystemStage: React.FC<{
     });
   };
 
-  const isNmtMode = Boolean(activeRound.qSystem?.nmtModeEnabled);
+  const selClass = useMemo(
+    () => ({
+      q: true,
+      rmr: true,
+      gsi: true,
+      iSystem: false,
+      ...(activeRound.selectedClassifications || {}),
+    }),
+    [activeRound.selectedClassifications]
+  );
 
-  const handleToggleNmtWorkflow = (enableNmt: boolean) => {
-    onUpdateRound((r) => ({
-      ...r,
-      qSystem: {
-        ...r.qSystem,
-        nmtModeEnabled: enableNmt,
-      },
-    }));
-  };
+  const isSurface =
+    mappingDomain === 'SLOPE' ||
+    mappingDomain === 'BENCH' ||
+    mappingDomain === 'TRENCH' ||
+    mappingDomain === 'ROCK_SURFACE';
+
+  const isVerticalShaft =
+    activeLocation.undergroundSubMode === 'vertical_shaft' ||
+    activeRound.undergroundSubMode === 'vertical_shaft';
+
+  const defaultOpeningDmm = Math.round(
+    Math.max(activeLocation.widthM || 8, activeLocation.heightM || 8) * 1000
+  );
+  const defaultOpeningHmm = Math.round((activeLocation.heightM || 8) * 1000);
+
+  const iSysInput: ISystemInput = useMemo(
+    () =>
+      activeRound.iSystem ||
+      createBlankISystemInput({
+        structureType: isSurface ? 'SurS' : 'UndS',
+        openingDimensionDmm: defaultOpeningDmm,
+        openingHeightHmm: defaultOpeningHmm,
+      }),
+    [activeRound.iSystem, isSurface, defaultOpeningDmm, defaultOpeningHmm]
+  );
+  const iSysRes = useMemo(() => calculateISystem(iSysInput), [iSysInput]);
+  const iSysRx = useMemo(
+    () => buildISystemSupportPrescription(iSysInput, iSysRes, { isVerticalShaft }),
+    [iSysInput, iSysRes, isVerticalShaft]
+  );
 
   const qRes = useMemo(() => computeFieldQValue(activeRound.qSystem), [activeRound.qSystem]);
   const rmrRes = useMemo(
     () => computeFieldRmrValue(activeRound.rmrSystem),
     [activeRound.rmrSystem]
   );
+
+  const isNmtMode =
+    Boolean(activeRound.qSystem?.nmtModeEnabled) || support.supportBasis === 'nmt';
+
+  const isISystemMode =
+    !isNmtMode &&
+    (support.supportBasis === 'i_system' ||
+      (support.supportBasis !== 'q_rmr' &&
+        Boolean(selClass.iSystem) &&
+        ((!selClass.q && !selClass.rmr) ||
+          (iSysRes.isComplete &&
+            (isSurface ? rmrRes.totalRmr === null : rmrRes.totalRmr === null && qRes.qValue === null)))));
+
+  const handleToggleNmtWorkflow = (enableNmt: boolean) => {
+    onUpdateRound((r) => {
+      const curr = r.supportSystem || createDefaultSupportSystem();
+      return {
+        ...r,
+        qSystem: {
+          ...r.qSystem,
+          nmtModeEnabled: enableNmt,
+        },
+        supportSystem: {
+          ...curr,
+          supportBasis: enableNmt ? 'nmt' : 'q_rmr',
+        },
+      };
+    });
+  };
+
+  const handleSelectSupportBasis = (basis: 'q_rmr' | 'nmt' | 'i_system') => {
+    if (basis === 'nmt') {
+      handleToggleNmtWorkflow(true);
+      return;
+    }
+    if (basis === 'i_system') {
+      onUpdateRound((r) => {
+        const curr = r.supportSystem || createDefaultSupportSystem();
+        const nextSel = {
+          ...(r.selectedClassifications || { q: true, rmr: true, gsi: true }),
+          iSystem: true,
+        };
+        if (iSysRx) {
+          const nextSupport = applyISystemPrescriptionToSupportConfig(curr, iSysRx, false);
+          const updatedRound: FieldExcavationRound = {
+            ...r,
+            selectedClassifications: nextSel,
+            qSystem: { ...r.qSystem, nmtModeEnabled: false },
+            pullLengthMeters: iSysRx.pullLengthM,
+            supportSystem: nextSupport,
+          };
+          updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+            nextSupport,
+            updatedRound,
+            activeLocation
+          );
+          return updatedRound;
+        }
+        return {
+          ...r,
+          selectedClassifications: nextSel,
+          qSystem: { ...r.qSystem, nmtModeEnabled: false },
+          supportSystem: {
+            ...curr,
+            supportBasis: 'i_system',
+            userConfiguredSupport: false,
+          },
+        };
+      });
+      return;
+    }
+
+    onUpdateRound((r) => {
+      const curr = r.supportSystem || createDefaultSupportSystem();
+      return {
+        ...r,
+        qSystem: { ...r.qSystem, nmtModeEnabled: false },
+        supportSystem: {
+          ...curr,
+          supportBasis: 'q_rmr',
+        },
+      };
+    });
+  };
+
+  // Auto-populate support system when I-System mode is active and user hasn't manually customized support yet
+  useEffect(() => {
+    if (!isISystemMode || !iSysRx) return;
+    if (support.userConfiguredSupport) return;
+    if (support.supportBasis === 'i_system' && support.supportClass === iSysRx.iClassId) return;
+
+    onUpdateRound((r) => {
+      const curr = r.supportSystem || createDefaultSupportSystem();
+      if (curr.userConfiguredSupport) return r;
+      if (curr.supportBasis === 'i_system' && curr.supportClass === iSysRx.iClassId) return r;
+      const nextSupport = applyISystemPrescriptionToSupportConfig(curr, iSysRx, false);
+      const updatedRound: FieldExcavationRound = {
+        ...r,
+        pullLengthMeters: iSysRx.pullLengthM,
+        supportSystem: nextSupport,
+      };
+      updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+        nextSupport,
+        updatedRound,
+        activeLocation
+      );
+      return updatedRound;
+    });
+  }, [
+    isISystemMode,
+    iSysRx,
+    support.userConfiguredSupport,
+    support.supportBasis,
+    support.supportClass,
+  ]);
+
+  const applyISystemClassPreset = (classId: ISystemClassId) => {
+    const rx =
+      iSysRx && iSysRx.iClassId === classId
+        ? iSysRx
+        : buildISystemSupportForClassId({
+            classId,
+            structureType: isSurface ? 'SurS' : 'UndS',
+            openingDimensionDmm: defaultOpeningDmm,
+            openingHeightHmm: defaultOpeningHmm,
+            special: iSysInput.specialBehaviors,
+            isVerticalShaft,
+          });
+    const isManualDiff = Boolean(iSysRes.iClassId && iSysRes.iClassId !== classId);
+    onUpdateRound((r) => {
+      const curr = r.supportSystem || createDefaultSupportSystem();
+      const nextSupport = applyISystemPrescriptionToSupportConfig(curr, rx, isManualDiff);
+      const updatedRound: FieldExcavationRound = {
+        ...r,
+        pullLengthMeters: rx.pullLengthM,
+        supportSystem: nextSupport,
+      };
+      updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+        nextSupport,
+        updatedRound,
+        activeLocation
+      );
+      return updatedRound;
+    });
+  };
 
   // Derive calculated Rock Support Class strictly from assessed RMR89 or Q-System
   const calculatedSupportClass: 'Class I' | 'Class II' | 'Class III' | 'Class IV' | 'Class V' | null =
@@ -5825,18 +6358,20 @@ export const FieldSupportSystemStage: React.FC<{
     return getNmtRockClassFromQ(qRes.qValue);
   }, [qRes.qValue]);
 
-  const isClassificationAssessed = rmrRes.totalRmr !== null || qRes.qValue !== null;
+  const isClassificationAssessed = isISystemMode
+    ? iSysRes.isComplete
+    : rmrRes.totalRmr !== null || qRes.qValue !== null;
   const isSupportClassOverridden = isNmtMode
     ? Boolean(support.supportClass) &&
       support.supportClass !== 'Custom' &&
       (calculatedNmtClass === null || support.supportClass !== calculatedNmtClass.fullName)
+    : isISystemMode
+    ? Boolean(support.supportClass) &&
+      support.supportClass !== 'Custom' &&
+      (iSysRes.iClassId === null || support.supportClass !== iSysRes.iClassId)
     : Boolean(support.supportClass) &&
       support.supportClass !== 'Custom' &&
       (calculatedSupportClass === null || support.supportClass !== calculatedSupportClass);
-
-  const isVerticalShaft =
-    activeLocation.undergroundSubMode === 'vertical_shaft' ||
-    activeRound.undergroundSubMode === 'vertical_shaft';
 
   const updateSupport = (patch: Partial<FieldSupportSystemConfig>) => {
     onUpdateRound((r) => {
@@ -6429,12 +6964,6 @@ export const FieldSupportSystemStage: React.FC<{
     });
   };
 
-  const isSurface =
-    mappingDomain === 'SLOPE' ||
-    mappingDomain === 'BENCH' ||
-    mappingDomain === 'TRENCH' ||
-    mappingDomain === 'ROCK_SURFACE';
-
   if (isSurface) {
     const slopeBetaDeg = surfaceParams?.faceDipAngleDeg || 65;
     const slopeHeightVal = surfaceParams?.slopeHeightMeters || (surfaceParams?.benchHeightMeters ? surfaceParams.benchHeightMeters : 12);
@@ -6563,31 +7092,90 @@ export const FieldSupportSystemStage: React.FC<{
     return (
       <div className="flex-1 min-h-0 flex flex-col gap-2 p-2 sm:p-3 bg-slate-950 overflow-hidden font-sans">
         {/* Simple Top Bar for Slope & Bench Stabilization */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 overflow-x-auto no-scrollbar">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
               <Shield className="w-4 h-4 text-emerald-400" />
               <span>{mappingDomain === 'BENCH' ? 'Bench Face Stabilization' : 'Slope Surface Stabilization'}</span>
             </span>
 
-            {/* Presets by SMR Stability Class */}
-            <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5">
-              {(['Class I', 'Class II', 'Class III', 'Class IV', 'Class V'] as const).map((cls) => (
-                <button
-                  key={cls}
-                  type="button"
-                  onClick={() => applySurfacePreset(cls)}
-                  className={`px-2 py-0.5 rounded text-[10.5px] font-black cursor-pointer transition-all ${
-                    support.supportClass === cls
-                      ? 'bg-emerald-500 text-slate-950 shadow'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                  title={`Apply Romana SMR ${cls} Prescribed Stabilization`}
-                >
-                  {cls}
-                </button>
-              ))}
+            {/* Surface Support Basis Switcher */}
+            <div className="flex items-center gap-0.5 bg-slate-950 border border-slate-700 rounded-lg p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSelectSupportBasis('q_rmr')}
+                className={`px-2 py-0.5 rounded text-[10.5px] font-black cursor-pointer transition-all ${
+                  !isISystemMode
+                    ? 'bg-emerald-500 text-slate-950 shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+                title="Romana (1985) SMR / RMR89 Slope Stabilization"
+              >
+                SMR / RMR89
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectSupportBasis('i_system')}
+                className={`px-2 py-0.5 rounded text-[10.5px] font-black cursor-pointer transition-all ${
+                  isISystemMode
+                    ? 'bg-indigo-500 text-white shadow'
+                    : 'text-indigo-300/80 hover:text-indigo-200'
+                }`}
+                title="I-System (2021) SurS Surface Support Hexad (Table 10)"
+              >
+                I-System (2021)
+              </button>
             </div>
+
+            {/* Presets by I-System (I)-01..(I)-10 or SMR Stability Class */}
+            {isISystemMode ? (
+              <div className="flex items-center gap-0.5 bg-slate-950 border border-indigo-500/40 rounded-lg p-0.5 overflow-x-auto max-w-full">
+                {(Object.keys(ISYSTEM_SURS_TABLE10) as ISystemClassId[]).map((cid) => {
+                  const isRec = iSysRes.iClassId === cid;
+                  const isSel = support.supportClass === cid;
+                  return (
+                    <button
+                      key={cid}
+                      type="button"
+                      onClick={() => applyISystemClassPreset(cid)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-black cursor-pointer whitespace-nowrap transition-all flex items-center gap-1 ${
+                        isSel
+                          ? 'bg-indigo-500 text-white shadow'
+                          : isRec
+                          ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-500/50'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                      title={`${cid}: ${ISYSTEM_SURS_TABLE10[cid].qualityLabel} — ${ISYSTEM_SURS_TABLE10[cid].ssCode}`}
+                    >
+                      <span>{cid}</span>
+                      {isRec && (
+                        <span className="text-[8.5px] px-1 rounded bg-emerald-500/30 text-emerald-200">
+                          ★Calc
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5">
+                {(['Class I', 'Class II', 'Class III', 'Class IV', 'Class V'] as const).map((cls) => (
+                  <button
+                    key={cls}
+                    type="button"
+                    onClick={() => applySurfacePreset(cls)}
+                    className={`px-2 py-0.5 rounded text-[10.5px] font-black cursor-pointer transition-all ${
+                      support.supportClass === cls
+                        ? 'bg-emerald-500 text-slate-950 shadow'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                    title={`Apply Romana SMR ${cls} Prescribed Stabilization`}
+                  >
+                    {cls}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -6597,7 +7185,7 @@ export const FieldSupportSystemStage: React.FC<{
               className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              SMR &amp; RMR
+              {isISystemMode ? 'I-System (2021)' : 'SMR & RMR'}
             </button>
             <button
               type="button"
@@ -6614,8 +7202,67 @@ export const FieldSupportSystemStage: React.FC<{
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 overflow-hidden">
           {/* Left Column: Simple Stabilization Controls */}
           <div className="lg:col-span-7 min-h-0 overflow-y-auto space-y-3 pr-1">
-            {/* Romana SMR Recommendation Banner */}
-            {smrScore === null ? (
+            {/* Classification Recommendation Banner (I-System SurS or Romana SMR) */}
+            {isISystemMode ? (
+              !iSysRes.isComplete || !iSysRx ? (
+                <div className="bg-amber-950/60 border border-indigo-500/60 rounded-xl p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-black text-indigo-300 uppercase tracking-wider">
+                      ⚠ I-System (2021, SurS) Parameters Not Completed
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onBackToClassifications}
+                      className="px-2.5 py-1 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-black text-[11px] cursor-pointer"
+                    >
+                      ← Complete I-System (2021)
+                    </button>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Complete all 7 I-System parameter groups (Ai, Ci, Hi, Pi, Si, DFi, ETi) or pick any Table 10 class button (<span className="font-mono text-indigo-300">(I)-01 .. (I)-10</span>) above to prescribe surface support.
+                  </p>
+                </div>
+              ) : (
+                <div className="bg-gradient-to-r from-indigo-950/80 via-slate-900 to-slate-900 border border-indigo-500/50 rounded-xl p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-indigo-300 uppercase tracking-wider">
+                      I-System (2021) SurS Surface Support Recommendation
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="px-2 py-0.5 rounded text-white font-mono font-bold text-[11px]"
+                        style={{ backgroundColor: iSysRx.colorHex }}
+                      >
+                        {iSysRx.iClassId} · (I)={iSysRx.iValue}% ({iSysRx.qualityLabel})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => applyISystemClassPreset(iSysRx.iClassId)}
+                        className="px-2 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[10.5px] cursor-pointer"
+                      >
+                        Sync Support from {iSysRx.iClassId}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] font-mono">
+                    <div className="bg-slate-950/90 border border-slate-800 rounded p-2">
+                      <span className="text-slate-400">SS (Support System):</span>{' '}
+                      <span className="text-emerald-300 font-bold">{iSysRx.classHexad.ssCode}</span>
+                    </div>
+                    <div className="bg-slate-950/90 border border-slate-800 rounded p-2">
+                      <span className="text-slate-400">ET / FT:</span>{' '}
+                      <span className="text-cyan-300">{iSysRx.classHexad.etCode}</span>{' '}
+                      <span className="text-slate-500">|</span>{' '}
+                      <span className="text-amber-300">{iSysRx.classHexad.ftCode}</span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-300 font-mono leading-relaxed">
+                    PT: {iSysRx.classHexad.ptCode} | DR: {iSysRx.classHexad.drText}
+                    {iSysRx.specialAlertsText ? ` | SPECIAL: ${iSysRx.specialAlertsText}` : ''}
+                  </p>
+                </div>
+              )
+            ) : smrScore === null ? (
               <div className="bg-amber-950/60 border border-amber-500/60 rounded-xl p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-black text-amber-300 uppercase tracking-wider">
@@ -7207,13 +7854,13 @@ export const FieldSupportSystemStage: React.FC<{
           <span className="text-xs font-black uppercase tracking-wider text-amber-400 whitespace-nowrap">
             Support System
           </span>
-          {/* Methodology Selector: NATM (Normal) vs NMT (Q-Chart) */}
+          {/* Methodology Selector: NATM (Q/RMR) vs NMT (Q-Chart) vs I-System (2021) */}
           <div className="flex items-center gap-0.5 bg-slate-950 border border-slate-700 rounded-lg p-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => handleToggleNmtWorkflow(false)}
+              onClick={() => handleSelectSupportBasis('q_rmr')}
               className={`px-2 py-0.5 rounded text-[11px] font-black cursor-pointer whitespace-nowrap transition-all ${
-                !isNmtMode
+                !isNmtMode && !isISystemMode
                   ? 'bg-sky-600 text-white shadow'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
@@ -7223,7 +7870,7 @@ export const FieldSupportSystemStage: React.FC<{
             </button>
             <button
               type="button"
-              onClick={() => handleToggleNmtWorkflow(true)}
+              onClick={() => handleSelectSupportBasis('nmt')}
               className={`px-2 py-0.5 rounded text-[11px] font-black cursor-pointer whitespace-nowrap transition-all flex items-center gap-1 ${
                 isNmtMode
                   ? 'bg-amber-500 text-slate-950 shadow'
@@ -7234,14 +7881,28 @@ export const FieldSupportSystemStage: React.FC<{
               <Sparkles className="w-3 h-3" />
               <span>NMT (Q-Chart)</span>
             </button>
+            <button
+              type="button"
+              onClick={() => handleSelectSupportBasis('i_system')}
+              className={`px-2 py-0.5 rounded text-[11px] font-black cursor-pointer whitespace-nowrap transition-all ${
+                isISystemMode
+                  ? 'bg-indigo-500 text-white shadow'
+                  : 'text-indigo-300/85 hover:text-indigo-200'
+              }`}
+              title="I-System (2021 Edition) UndS Support Hexad & Systematic Bolting (Eq 23, 25–26)"
+            >
+              I-System (2021)
+            </button>
           </div>
 
           {!support.supportClass && (
             <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-black uppercase whitespace-nowrap">
-              Not Selected — Select Class or Calculate RMR/Q
+              {isISystemMode
+                ? 'Not Selected — Select (I)-01..(I)-10 or Calculate I-System'
+                : 'Not Selected — Select Class or Calculate RMR/Q'}
             </span>
           )}
-          {/* Support Class Selector: 9 NGI Classes when in NMT Mode, or 5 NATM Classes */}
+          {/* Support Class Selector: 9 NGI Classes (NMT), 10 I-System Classes (I-System), or 5 NATM Classes */}
           {isNmtMode ? (
             <div className="flex items-center gap-0.5 bg-slate-950 border border-amber-500/50 rounded-lg p-0.5 shrink-0 overflow-x-auto max-w-full">
               {FIELD_NMT_ROCK_CLASSES.map((nmtCls) => {
@@ -7266,6 +7927,40 @@ export const FieldSupportSystemStage: React.FC<{
                       style={{ backgroundColor: nmtCls.color }}
                     />
                     <span>{nmtCls.code}: {nmtCls.name}</span>
+                    {isRec && (
+                      <span className="text-[8.5px] px-1 rounded bg-emerald-500/30 text-emerald-200 font-mono">
+                        ★Calc
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : isISystemMode ? (
+            <div className="flex items-center gap-0.5 bg-slate-950 border border-indigo-500/50 rounded-lg p-0.5 shrink-0 overflow-x-auto max-w-full">
+              {(Object.keys(ISYSTEM_UNDS_TABLE9) as ISystemClassId[]).map((cid) => {
+                const hex = ISYSTEM_UNDS_TABLE9[cid];
+                const isRec = iSysRes.iClassId === cid;
+                const isSelected = support.supportClass === cid;
+                return (
+                  <button
+                    key={cid}
+                    type="button"
+                    onClick={() => applyISystemClassPreset(cid)}
+                    className={`px-1.5 py-0.5 rounded text-[10.5px] font-mono font-black cursor-pointer whitespace-nowrap transition-all flex items-center gap-1 ${
+                      isSelected
+                        ? 'bg-indigo-500 text-white shadow'
+                        : isRec
+                        ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-500/50 hover:bg-emerald-900/80'
+                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                    }`}
+                    title={`${cid} (${hex.qualityLabel}) — ${hex.ssCode}`}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full inline-block shrink-0"
+                      style={{ backgroundColor: hex.colorHex }}
+                    />
+                    <span>{cid}</span>
                     {isRec && (
                       <span className="text-[8.5px] px-1 rounded bg-emerald-500/30 text-emerald-200 font-mono">
                         ★Calc
@@ -7319,7 +8014,7 @@ export const FieldSupportSystemStage: React.FC<{
             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Q / RMR / GSI
+            {isISystemMode ? 'I-System / Q / RMR' : 'Q / RMR / GSI'}
           </button>
           <button
             type="button"
@@ -7332,7 +8027,7 @@ export const FieldSupportSystemStage: React.FC<{
         </div>
       </div>
 
-      {/* Prerequisite Gate Banner when RMR89 & Q-System Have Not Been Calculated */}
+      {/* Prerequisite Gate Banner when Active Classification Has Not Been Calculated */}
       {!isClassificationAssessed && (
         <div className="bg-rose-950/75 border-2 border-rose-500/70 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-lg">
           <div className="space-y-1 max-w-4xl">
@@ -7341,39 +8036,51 @@ export const FieldSupportSystemStage: React.FC<{
                 Prerequisite Missing
               </span>
               <span className="text-xs font-black uppercase tracking-wider text-rose-200">
-                Rock Mass Classification (Bieniawski RMR89 / Barton Q-System) Not Assessed
+                {isISystemMode
+                  ? 'I-System (2021) Ground-Structure Parameters Not Completed'
+                  : 'Rock Mass Classification (Bieniawski RMR89 / Barton Q-System) Not Assessed'}
               </span>
             </div>
-            <p className="text-[11px] text-rose-100/90 leading-relaxed">
-              Support System class and reinforcement elements cannot be auto-populated without a valid RMR89 or Q-System calculation.
-              Missing RMR89 inputs:{' '}
-              <span className="font-mono font-bold text-amber-300">
-                {[
-                  activeRound.rmrSystem?.ucsRating == null ? 'UCS (R1)' : null,
-                  activeRound.rmrSystem?.rqdRating == null ? 'RQD (R2)' : null,
-                  activeRound.rmrSystem?.spacingRating == null ? 'Spacing (R3)' : null,
-                  activeRound.rmrSystem?.conditionRating == null ? 'Condition (R4)' : null,
-                  activeRound.rmrSystem?.waterRating == null ? 'Groundwater (R5)' : null,
-                  activeRound.rmrSystem?.orientationAdj == null ? 'Orientation (R6)' : null,
-                ]
-                  .filter(Boolean)
-                  .join(', ') || 'None'}
-              </span>{' '}
-              • Missing Q inputs:{' '}
-              <span className="font-mono font-bold text-amber-300">
-                {[
-                  activeRound.qSystem?.rqd == null ? 'RQD' : null,
-                  activeRound.qSystem?.jn == null ? 'Jn' : null,
-                  activeRound.qSystem?.jr == null ? 'Jr' : null,
-                  activeRound.qSystem?.ja == null ? 'Ja' : null,
-                  activeRound.qSystem?.jw == null ? 'Jw' : null,
-                  activeRound.qSystem?.srf == null ? 'SRF' : null,
-                ]
-                  .filter(Boolean)
-                  .join(', ') || 'None'}
-              </span>
-              .
-            </p>
+            {isISystemMode ? (
+              <p className="text-[11px] text-rose-100/90 leading-relaxed">
+                Complete the 7 I-System parameter groups or pick any <span className="font-mono font-bold text-indigo-300">(I)-01 .. (I)-10</span> class preset above. Missing:{' '}
+                <span className="font-mono font-bold text-amber-300">
+                  {iSysRes.missingFields.join(', ') || 'None'}
+                </span>
+                .
+              </p>
+            ) : (
+              <p className="text-[11px] text-rose-100/90 leading-relaxed">
+                Support System class and reinforcement elements cannot be auto-populated without a valid RMR89 or Q-System calculation.
+                Missing RMR89 inputs:{' '}
+                <span className="font-mono font-bold text-amber-300">
+                  {[
+                    activeRound.rmrSystem?.ucsRating == null ? 'UCS (R1)' : null,
+                    activeRound.rmrSystem?.rqdRating == null ? 'RQD (R2)' : null,
+                    activeRound.rmrSystem?.spacingRating == null ? 'Spacing (R3)' : null,
+                    activeRound.rmrSystem?.conditionRating == null ? 'Condition (R4)' : null,
+                    activeRound.rmrSystem?.waterRating == null ? 'Groundwater (R5)' : null,
+                    activeRound.rmrSystem?.orientationAdj == null ? 'Orientation (R6)' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(', ') || 'None'}
+                </span>{' '}
+                • Missing Q inputs:{' '}
+                <span className="font-mono font-bold text-amber-300">
+                  {[
+                    activeRound.qSystem?.rqd == null ? 'RQD' : null,
+                    activeRound.qSystem?.jn == null ? 'Jn' : null,
+                    activeRound.qSystem?.jr == null ? 'Jr' : null,
+                    activeRound.qSystem?.ja == null ? 'Ja' : null,
+                    activeRound.qSystem?.jw == null ? 'Jw' : null,
+                    activeRound.qSystem?.srf == null ? 'SRF' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(', ') || 'None'}
+                </span>
+                .
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -7381,7 +8088,7 @@ export const FieldSupportSystemStage: React.FC<{
             className="px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 shadow cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Calculate RMR89 / Q-System First</span>
+            <span>{isISystemMode ? 'Calculate I-System (2021)' : 'Calculate RMR89 / Q-System First'}</span>
           </button>
         </div>
       )}
@@ -7399,6 +8106,10 @@ export const FieldSupportSystemStage: React.FC<{
                   ? calculatedNmtClass
                     ? `Selected NMT Support (${support.supportClass}) Differs from Calculated Q-Class (${calculatedNmtClass.fullName} • Q=${qRes.qValue})`
                     : `NMT Support Class (${support.supportClass}) Selected Without Completed Q-System Calculation`
+                  : isISystemMode
+                  ? iSysRes.iClassId
+                    ? `Selected Support (${support.supportClass}) Differs from Calculated I-System Class (${iSysRes.iClassId} • (I)=${iSysRes.iValue}%)`
+                    : `I-System Class (${support.supportClass}) Selected Without Completed I-System Calculation`
                   : calculatedSupportClass
                   ? `Selected Support (${support.supportClass}) Differs from Calculated Rock Mass Class (${calculatedSupportClass} • ${
                       rmrRes.totalRmr !== null ? `RMR89=${rmrRes.totalRmr}` : `Q=${qRes.qValue}`
@@ -7427,6 +8138,14 @@ export const FieldSupportSystemStage: React.FC<{
             >
               Sync to Calculated {calculatedNmtClass.code}: {calculatedNmtClass.name}
             </button>
+          ) : isISystemMode && iSysRes.iClassId ? (
+            <button
+              type="button"
+              onClick={() => applyISystemClassPreset(iSysRes.iClassId!)}
+              className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs whitespace-nowrap cursor-pointer shrink-0 shadow"
+            >
+              Sync to Calculated {iSysRes.iClassId}
+            </button>
           ) : calculatedSupportClass ? (
             <button
               type="button"
@@ -7441,10 +8160,9 @@ export const FieldSupportSystemStage: React.FC<{
 
       {/* Main 12-Column Workspace */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2.5 overflow-hidden">
-        {/* Left 6 Columns: NGI Q-Support Chart + Support System Configuration + 3D Spot Bolt Placement */}
+        {/* Left 6 Columns: NGI Q-Support Chart / I-System Hexad + Support System Configuration + 3D Spot Bolt Placement */}
         <div className="lg:col-span-6 min-h-0 overflow-y-auto space-y-2.5 pr-1">
-          {/* 0A. Interactive NGI Q-System Rock Support Chart (NMT — Grimstad & Barton, 1993 / NGI, 2014) */}
-          {/* Strictly rendered ONLY in NMT Mode; hidden in normal NATM workflow */}
+          {/* 0A. Active Support Basis Panel: NMT Q-Chart, I-System (2021) Hexad, or NATM Banner */}
           {isNmtMode ? (
             <NgiQSupportChartInteractivePanel
               activeLocation={activeLocation}
@@ -7453,6 +8171,78 @@ export const FieldSupportSystemStage: React.FC<{
               onUpdateSupport={updateSupport}
               onUpdateRound={onUpdateRound}
             />
+          ) : isISystemMode ? (
+            <div className="bg-gradient-to-br from-indigo-950/75 via-slate-900 to-slate-900 border border-indigo-500/50 rounded-xl p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: iSysRx?.colorHex || '#6366f1',
+                    }}
+                  />
+                  <span className="text-xs font-black uppercase tracking-wider text-indigo-300">
+                    I-System (2021) Ground-Structure Support Hexad
+                  </span>
+                </div>
+                {iSysRx ? (
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className="px-2 py-0.5 rounded text-white font-mono text-[10.5px] font-bold"
+                      style={{ backgroundColor: iSysRx.colorHex }}
+                    >
+                      {iSysRx.iClassId} · (I)={iSysRx.iValue}% · {iSysRx.qualityLabel}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => applyISystemClassPreset(iSysRx.iClassId)}
+                      className="px-2 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[10px] cursor-pointer"
+                    >
+                      Re-Sync &amp; PL
+                    </button>
+                  </div>
+                ) : (
+                  <span className="text-[10.5px] font-mono text-amber-300">
+                    Class {support.supportClass || 'Manual Preset'}
+                  </span>
+                )}
+              </div>
+
+              {iSysRx && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[10.5px] font-mono">
+                    <div className="bg-slate-950/90 border border-slate-800 rounded p-2">
+                      <span className="text-slate-400 block text-[9.5px] uppercase">SS — Support System (Table 9)</span>
+                      <span className="text-emerald-300 font-bold">{iSysRx.classHexad.ssCode}</span>
+                    </div>
+                    <div className="bg-slate-950/90 border border-slate-800 rounded p-2">
+                      <span className="text-slate-400 block text-[9.5px] uppercase">ET &amp; Advance (Eq 23)</span>
+                      <span className="text-cyan-300 font-bold">
+                        {iSysRx.classHexad.etCode} · PL={iSysRx.pullLengthM}m (DL={iSysRx.drillingLengthM}m)
+                      </span>
+                    </div>
+                    <div className="bg-slate-950/90 border border-slate-800 rounded p-2">
+                      <span className="text-slate-400 block text-[9.5px] uppercase">Eq 25–26 Bolting &amp; IT</span>
+                      <span className="text-sky-300 font-bold">
+                        L={iSysRx.rockBoltLengthM}m @ {iSysRx.rockBoltInPlaneSpacingM}m · {iSysRx.classHexad.itCode}
+                      </span>
+                    </div>
+                    <div className="bg-slate-950/90 border border-slate-800 rounded p-2">
+                      <span className="text-slate-400 block text-[9.5px] uppercase">PT Precautions &amp; FT Probe</span>
+                      <span className="text-amber-300">
+                        {iSysRx.classHexad.ptCode} | {iSysRx.classHexad.ftCode}
+                      </span>
+                    </div>
+                  </div>
+                  {iSysRx.specialAlertsText && (
+                    <div className="bg-rose-950/60 border border-rose-500/50 rounded p-2 text-[10.5px] font-mono text-rose-200">
+                      <strong>Special Behaviour Override ({iSysRx.activeSpecialIds.join(', ')}):</strong>{' '}
+                      {iSysRx.specialAlertsText}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           ) : (
             <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-900/60 border border-slate-800 text-xs">
               <div className="flex items-center gap-1.5">

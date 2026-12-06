@@ -63,6 +63,7 @@ import {
   calculateHoekGsi,
   evaluateQSystemWithValidation,
 } from '../engine/rockMassClassificationEngine';
+import { ISystemInput } from '../engine/iSystemClassificationEngine';
 import {
   clipPolylineToSurface,
   clampPointToSurface,
@@ -290,6 +291,8 @@ interface MappingWorkspaceProps {
   onUpdateRmrParams: (next: RmrParameters) => void;
   gsiParams: GsiParameters;
   onUpdateGsiParams: (next: GsiParameters) => void;
+  iSystemParams?: ISystemInput;
+  onUpdateISystemParams?: (next: ISystemInput) => void;
   rockMassSummary: RockMassSummaryTable;
   onUpdateRockMassSummary: (next: RockMassSummaryTable) => void;
   lithologyRegions: LithologyRegion[];
@@ -363,6 +366,8 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
   onUpdateRmrParams,
   gsiParams,
   onUpdateGsiParams,
+  iSystemParams,
+  onUpdateISystemParams,
   rockMassSummary,
   onUpdateRockMassSummary,
   lithologyRegions,
@@ -4416,6 +4421,8 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
           onUpdateRmrParams={onUpdateRmrParams}
           gsiParams={gsiParams}
           onUpdateGsiParams={onUpdateGsiParams}
+          iSystemParams={iSystemParams}
+          onUpdateISystemParams={onUpdateISystemParams}
           rockMassSummary={rockMassSummary}
           onUpdateRockMassSummary={onUpdateRockMassSummary}
           onOpenExportSheet={onOpenExportSheet}
@@ -11090,6 +11097,8 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
           onUpdateRmrParams={onUpdateRmrParams}
           gsiParams={gsiParams}
           onUpdateGsiParams={onUpdateGsiParams}
+          iSystemParams={iSystemParams}
+          onUpdateISystemParams={onUpdateISystemParams}
           rockMassSummary={rockMassSummary}
           onUpdateRockMassSummary={onUpdateRockMassSummary}
           onOpenExportSheet={onOpenExportSheet}

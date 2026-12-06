@@ -74,6 +74,14 @@ export const CLASSIFICATION_METHODS_REGISTRY: ClassificationMethodDescriptor[] =
       'Evaluates rock mass structure interlocking and discontinuity surface condition to derive GSI and Generalized Hoek-Brown parameters.',
   },
   {
+    id: 'I_SYSTEM',
+    shortLabel: 'I-System (Bineshian 2021)',
+    fullName: 'I-System: Index of Ground-Structure (Rock & Soil, 2021 Ed.)',
+    referenceStandard: 'Bineshian (2019 / 2021 Edition) Index of Ground-Structure',
+    description:
+      'Independent rock & soil ground-structure classification (Ai+Ci+Hi+Pi+Si)×DFi×ETi with (I)-Class hexad & (I)-GC characterisation.',
+  },
+  {
     id: 'LAUBSCHER_MRMR',
     shortLabel: 'Laubscher MRMR',
     fullName: 'Mining Rock Mass Rating (Laubscher MRMR)',

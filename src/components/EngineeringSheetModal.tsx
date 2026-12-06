@@ -66,6 +66,11 @@ import {
   downloadEngineeringSheetAsWordDoc,
 } from '../engine/pdfAndWordExportEngine';
 import {
+  calculateISystem,
+  createBlankISystemInput,
+  ISystemInput,
+} from '../engine/iSystemClassificationEngine';
+import {
   computeAdvancedOverbreakPrediction,
   computeRockStrataSupportSpotBoltingAndFailureFos,
 } from '../engine/supportSpotBoltFailureEngine';
@@ -137,6 +142,7 @@ interface EngineeringSheetModalProps {
   onChangeSelectedClassificationMethod?: (method: RockMassClassificationMethodId) => void;
   rmrParams?: RmrParameters;
   gsiParams?: GsiParameters;
+  iSystemParams?: ISystemInput;
   rockMassSummary?: RockMassSummaryTable;
   lithologyRegions?: LithologyRegion[];
   controlPoints?: SurveyControlPoint[];
@@ -170,6 +176,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
   onChangeSelectedClassificationMethod,
   rmrParams: propRmrParams,
   gsiParams: propGsiParams,
+  iSystemParams: propISystemParams,
   rockMassSummary: propRockMass,
   lithologyRegions: propLithologyRegions = [],
   controlPoints: propControlPoints = [],
@@ -410,6 +417,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
   const effectivePropQStatus = activeRecord ? activeRecord.qParamStatus : propQParamStatus;
   const effectivePropRmr = activeRecord ? activeRecord.rmrParams : propRmrParams;
   const effectivePropGsi = activeRecord ? activeRecord.gsiParams : propGsiParams;
+  const effectivePropISystem = activeRecord ? activeRecord.iSystemParams : propISystemParams;
   const effectivePropRockMass = activeRecord ? activeRecord.rockMassSummary : propRockMass;
 
   const qIndex = useMemo(
@@ -434,6 +442,11 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
     [effectivePropGsi]
   );
   const gsiResult = useMemo(() => calculateHoekGsi(gsi), [gsi]);
+  const iSystem = useMemo(
+    () => effectivePropISystem || createBlankISystemInput(),
+    [effectivePropISystem]
+  );
+  const iSystemResult = useMemo(() => calculateISystem(iSystem), [iSystem]);
   const rockMass = useMemo(
     () => effectivePropRockMass || createDefaultRockMassSummary(settings.lithology),
     [effectivePropRockMass, settings.lithology]
@@ -450,9 +463,23 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
         rmr,
         rockMass,
         overbreakAnalysis,
-        savedProjects
+        savedProjects,
+        selectedClassificationMethod,
+        iSystem
       ),
-    [geometry, settings, joints, jointSets, qIndex, rmr, rockMass, overbreakAnalysis, savedProjects]
+    [
+      geometry,
+      settings,
+      joints,
+      jointSets,
+      qIndex,
+      rmr,
+      rockMass,
+      overbreakAnalysis,
+      savedProjects,
+      selectedClassificationMethod,
+      iSystem,
+    ]
   );
 
   const overbreakPrediction = useMemo(
@@ -1018,6 +1045,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
               qIndexParams: qIndex,
               rmrParams: rmr,
               gsiParams: gsi,
+              iSystemParams: iSystem,
               qValue: qResult.isComplete ? qResult.qValue : null,
               rmrValue: rmrResult.finalRmr,
             });
@@ -1254,6 +1282,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
       selectedClassificationMethod: propSelectedClassificationMethod,
       rmrParams: propRmrParams,
       gsiParams: propGsiParams,
+      iSystemParams: propISystemParams,
       qParamStatus: propQParamStatus,
       rockMassSummary:
         propRockMass || createDefaultRockMassSummary(baseSettings.lithology),
@@ -1864,6 +1893,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
       qParamStatus: propQParamStatus,
       rmrParams: rmr,
       gsiParams: gsi,
+      iSystemParams: iSystem,
       selectedMethod: selectedClassificationMethod,
       rockMassSummary: rockMass,
       overbreakAnalysis,
@@ -1885,6 +1915,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
       qParamStatus: propQParamStatus,
       rmrParams: rmr,
       gsiParams: gsi,
+      iSystemParams: iSystem,
       selectedMethod: selectedClassificationMethod,
       rockMassSummary: rockMass,
       overbreakAnalysis,
@@ -1939,6 +1970,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
       qIndexParams: qIndex,
       rmrParams: rmr,
       gsiParams: gsi,
+      iSystemParams: iSystem,
       qValue: qResult.isComplete ? qResult.qValue : null,
       rmrValue: rmrResult.finalRmr,
     });
@@ -1964,7 +1996,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
     } catch {
       // Non-blocking
     }
-    const csvString = exportGeologyAndQIndexToCSV(
+    const baseCsv = exportGeologyAndQIndexToCSV(
       geometry,
       settings,
       joints,
@@ -1975,6 +2007,18 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
       controlPoints,
       sectionVolumeRows
     );
+    const iSysCsvLines = iSystemResult.isComplete
+      ? [
+          '',
+          'I-SYSTEM (2021) CLASSIFICATION SUMMARY',
+          `Selected Method,${selectedClassificationMethod}`,
+          `I-System Value (%),${iSystemResult.iValue ?? ''}`,
+          `I-System Class,${iSystemResult.iClassId ?? ''}`,
+          `Special Classes,${iSystemResult.activeSpecialClasses.length > 0 ? iSystemResult.activeSpecialClasses.map((s) => s.specialId).join(' + ') : 'None'}`,
+          `Indices (Ai/Ci/Hi/Pi/Si/DFi/ETi),${iSystemResult.ai?.toFixed(2)} / ${iSystemResult.ci?.toFixed(2)} / ${iSystemResult.hi?.toFixed(2)} / ${iSystemResult.pi?.toFixed(2)} / ${iSystemResult.si?.toFixed(2)} / ${iSystemResult.dfi?.toFixed(2)} / ${iSystemResult.eti?.toFixed(2)}`,
+        ].join('\n')
+      : '';
+    const csvString = iSysCsvLines ? `${baseCsv}\n${iSysCsvLines}` : baseCsv;
     const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -2345,6 +2389,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
               <option value="Q_SYSTEM">Sheet Method: Q-System (NGI)</option>
               <option value="BOTH_RMR_AND_Q">Sheet Method: Both (RMR + Q-System)</option>
               <option value="GSI">Sheet Method: GSI (Hoek &amp; Marinos)</option>
+              <option value="I_SYSTEM">Sheet Method: I-System (2021)</option>
             </select>
           )}
         </div>
@@ -6397,6 +6442,8 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
                           ? `ROCK MASS CLASSIFICATION (METHODS: RMR ${rmr.version} + BARTON Q-SYSTEM) & GEOLOGY DESCRIPTION`
                           : selectedClassificationMethod === 'GSI'
                           ? `ROCK MASS CLASSIFICATION (METHOD: GSI — HOEK & MARINOS) & GEOLOGY DESCRIPTION`
+                          : selectedClassificationMethod === 'I_SYSTEM'
+                          ? `ROCK MASS CLASSIFICATION (METHOD: I-SYSTEM — BINESHIAN 2021) & GEOLOGY DESCRIPTION`
                           : `ROCK MASS CLASSIFICATION (METHOD: Q-SYSTEM — BARTON NGI) & GEOLOGY DESCRIPTION`}
                       </text>
 
@@ -6706,6 +6753,110 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
                               {gsiResult.recommendedSupportGuidelines.slice(
                                 0,
                                 Math.max(34, contentMetrics.notesMaxCharsPerLine - 44)
+                              )}
+                            </tspan>
+                          </text>
+                        </>
+                      ) : selectedClassificationMethod === 'I_SYSTEM' ? (
+                        <>
+                          <rect
+                            x="8"
+                            y="27"
+                            width={qIndexAndNotesBlock.width - 16}
+                            height="40"
+                            fill="#FFFFFF"
+                            stroke="#CBD5E1"
+                            strokeWidth="0.9"
+                          />
+                          <text
+                            x="14"
+                            y="41"
+                            fontSize={contentMetrics.notesFontSize + 0.2}
+                            fontWeight="700"
+                            fill="#0F172A"
+                          >
+                            Method: I-System (2021, {iSystem.structureType}) ·{' '}
+                            {iSystemResult.isComplete
+                              ? `(I) = (Ai+Ci+Hi+Pi+Si)×DFi×ETi = (${iSystemResult.ai?.toFixed(2)}+${iSystemResult.ci?.toFixed(2)}+${iSystemResult.hi?.toFixed(2)}+${iSystemResult.pi?.toFixed(2)}+${iSystemResult.si?.toFixed(2)})×${iSystemResult.dfi?.toFixed(2)}×${iSystemResult.eti?.toFixed(2)}`
+                              : 'Required input not available — Select all 7 I-System parameter groups'}
+                          </text>
+                          <text x="14" y="56" fontSize={contentMetrics.notesFontSize} fill="#334155">
+                            Ai:{' '}
+                            <tspan fontWeight="700" fill="#0F172A">
+                              {iSystemResult.ai !== null ? iSystemResult.ai.toFixed(2) : '—'}
+                            </tspan>{' '}
+                            · Ci:{' '}
+                            <tspan fontWeight="700" fill="#0F172A">
+                              {iSystemResult.ci !== null ? iSystemResult.ci.toFixed(2) : '—'}
+                            </tspan>{' '}
+                            · Hi:{' '}
+                            <tspan fontWeight="700" fill="#0F172A">
+                              {iSystemResult.hi !== null ? iSystemResult.hi.toFixed(2) : '—'}
+                            </tspan>{' '}
+                            · Pi:{' '}
+                            <tspan fontWeight="700" fill="#0F172A">
+                              {iSystemResult.pi !== null ? iSystemResult.pi.toFixed(2) : '—'}
+                            </tspan>{' '}
+                            · Si:{' '}
+                            <tspan fontWeight="700" fill="#0F172A">
+                              {iSystemResult.si !== null ? iSystemResult.si.toFixed(2) : '—'}
+                            </tspan>{' '}
+                            · DFi:{' '}
+                            <tspan fontWeight="700" fill="#0F172A">
+                              {iSystemResult.dfi !== null ? iSystemResult.dfi.toFixed(2) : '—'}
+                            </tspan>{' '}
+                            · ETi:{' '}
+                            <tspan fontWeight="700" fill="#0F172A">
+                              {iSystemResult.eti !== null ? iSystemResult.eti.toFixed(2) : '—'}
+                            </tspan>
+                          </text>
+
+                          <rect
+                            x={qIndexAndNotesBlock.width - 150}
+                            y="30"
+                            width="136"
+                            height="34"
+                            rx="2"
+                            fill="#0F172A"
+                          />
+                          <text
+                            x={qIndexAndNotesBlock.width - 82}
+                            y="44"
+                            textAnchor="middle"
+                            fontSize="9.8"
+                            fontWeight="700"
+                            fill="#818CF8"
+                          >
+                            {iSystemResult.isComplete && iSystemResult.iValue !== null
+                              ? `(I): ${iSystemResult.iValue}%`
+                              : '(I): Not Assessed'}
+                          </text>
+                          <text
+                            x={qIndexAndNotesBlock.width - 82}
+                            y="57"
+                            textAnchor="middle"
+                            fontSize="6.9"
+                            fontWeight="700"
+                            fill="#FFFFFF"
+                          >
+                            {(iSystemResult.iClassId || 'INCOMPLETE').toUpperCase()}
+                          </text>
+
+                          <text
+                            x="12"
+                            y="81"
+                            fontSize={contentMetrics.notesFontSize + 0.2}
+                            fontWeight="700"
+                            fill="#0F172A"
+                          >
+                            {iSystemResult.igc
+                              ? `(I)-GC: Eg=${iSystemResult.igc.egGpa.toFixed(2)}GPa · σcg=${iSystemResult.igc.sigmaCgMpa.toFixed(2)}MPa · Cg=${iSystemResult.igc.cgKpa.toFixed(1)}KPa · φg=${iSystemResult.igc.phiGDeg.toFixed(1)}°`
+                              : '(I)-GC: Incomplete'}{' '}
+                            · SS:{' '}
+                            <tspan fontWeight="600">
+                              {(iSystemResult.classHexad?.ssCode || '—').slice(
+                                0,
+                                Math.max(28, contentMetrics.notesMaxCharsPerLine - 52)
                               )}
                             </tspan>
                           </text>

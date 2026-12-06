@@ -12,6 +12,12 @@ import {
   TunnelSettings,
 } from '../types/tunnel';
 import { calculateBieniawskiRmr } from './rockMassClassificationEngine';
+import {
+  buildISystemSupportPrescription,
+  calculateISystem,
+  ISystemInput,
+  ISystemSupportPrescription,
+} from './iSystemClassificationEngine';
 
 // ============================================================================
 // 1. UNFOLDED PERIMETER PROJECTION STRIP (LEFT WALL <-> CROWN <-> RIGHT WALL)
@@ -449,6 +455,28 @@ export interface EmpiricalSupportRecommendation {
   rmrBoltPrescription: string;
   rmrShotcretePrescription: string;
   rmrSteelSetsPrescription: string;
+  // Active Classification Method & I-System (2021) Override Summary
+  activeMethod?: RockMassClassificationMethodId;
+  iSystemSummary?: {
+    isComplete: boolean;
+    iValue: number | null;
+    iClassId: string | null;
+    qualityLabel: string;
+    ssCode: string;
+    etCode: string;
+    itCode: string;
+    ptCode: string;
+    ftCode: string;
+    drText: string;
+    wireMeshPrescription: string;
+    forepolingGroutingPrescription: string;
+    pullLengthMeters: number;
+    drillingLengthMeters: number;
+    activeSpecialIds: string[];
+    specialAlertsText: string;
+    colorHex: string;
+    prescription?: ISystemSupportPrescription | null;
+  };
 }
 
 export function computeEmpiricalSupportRecommendation(
@@ -457,12 +485,14 @@ export function computeEmpiricalSupportRecommendation(
   rmrParams: RmrParameters,
   qComplete: boolean,
   qComputedValue: number | null,
-  rmrComputedValue: number | null
+  rmrComputedValue: number | null,
+  selectedMethod?: RockMassClassificationMethodId,
+  iSystemParams?: ISystemInput
 ): EmpiricalSupportRecommendation {
   const span = Math.max(2.0, geometry.width || 8.4);
   const esr = Math.max(0.5, qParams.esr || 1.0);
   const De = Number((span / esr).toFixed(2));
-  const boltLength = Number((2 + (0.15 * span) / esr).toFixed(2));
+  let boltLength = Number((2 + (0.15 * span) / esr).toFixed(2));
 
   const qVal = qComplete && qComputedValue !== null ? Math.max(0.001, qComputedValue) : null;
   const maxUnsupportedSpan =
@@ -571,6 +601,71 @@ export function computeEmpiricalSupportRecommendation(
     }
   }
 
+  let iSystemSummary: EmpiricalSupportRecommendation['iSystemSummary'];
+  if (selectedMethod === 'I_SYSTEM') {
+    const iRes = iSystemParams ? calculateISystem(iSystemParams) : null;
+    const iRx =
+      iSystemParams && iRes?.isComplete
+        ? buildISystemSupportPrescription(iSystemParams, iRes)
+        : null;
+    if (iRx && iRes?.isComplete && iRes.iValue !== null) {
+      boltLength = iRx.rockBoltLengthM;
+      boltSpacing = iRx.rockBoltInPlaneSpacingM;
+      shotcreteMm = iRx.shotcreteCrownThicknessMm;
+      ribs = iRx.ribsOrPreSupportSummary;
+      catTitle = iRx.supportCategoryTitle;
+      const preSupList = [
+        iRx.forepolingEnabled ? iRx.forepolingType : '',
+        iRx.pipeRoofingEnabled ? iRx.pipeRoofingSpec : '',
+        iRx.groutingEnabled ? iRx.groutingType : '',
+      ].filter(Boolean);
+      iSystemSummary = {
+        isComplete: true,
+        iValue: iRx.iValue,
+        iClassId: iRx.iClassId,
+        qualityLabel: iRx.qualityLabel,
+        ssCode: iRx.classHexad.ssCode,
+        etCode: iRx.classHexad.etCode,
+        itCode: iRx.classHexad.itCode,
+        ptCode: iRx.classHexad.ptCode,
+        ftCode: iRx.classHexad.ftCode,
+        drText: iRx.classHexad.drText,
+        wireMeshPrescription: iRx.wireMeshSummary,
+        forepolingGroutingPrescription:
+          preSupList.length > 0 ? preSupList.join(' + ') : 'None required',
+        pullLengthMeters: iRx.pullLengthM,
+        drillingLengthMeters: iRx.drillingLengthM,
+        activeSpecialIds: iRx.activeSpecialIds,
+        specialAlertsText: iRx.specialAlertsText,
+        colorHex: iRx.colorHex,
+        prescription: iRx,
+      };
+    } else {
+      catTitle = 'I-System (2021) — Parameters Incomplete';
+      ribs = 'Complete all 7 I-System indices (A, C, H, P, S, DF, ET) for Table 9/10 prescription';
+      iSystemSummary = {
+        isComplete: false,
+        iValue: iRes?.iValue ?? null,
+        iClassId: iRes?.iClassId ?? null,
+        qualityLabel: 'Pending I-System Input',
+        ssCode: '—',
+        etCode: '—',
+        itCode: '—',
+        ptCode: '—',
+        ftCode: '—',
+        drText: '—',
+        wireMeshPrescription: '—',
+        forepolingGroutingPrescription: '—',
+        pullLengthMeters: 0,
+        drillingLengthMeters: 0,
+        activeSpecialIds: [],
+        specialAlertsText: '',
+        colorHex: '#64748B',
+        prescription: null,
+      };
+    }
+  }
+
   return {
     spanMeters: span,
     esr,
@@ -589,6 +684,8 @@ export function computeEmpiricalSupportRecommendation(
     rmrBoltPrescription: rmrBolts,
     rmrShotcretePrescription: rmrShotcrete,
     rmrSteelSetsPrescription: rmrRibs,
+    activeMethod: selectedMethod,
+    iSystemSummary,
   };
 }
 
@@ -754,6 +851,7 @@ export function exportMappedGeologicalSheetToDXF(params: {
   qIndexParams: QIndexParameters;
   rmrParams: RmrParameters;
   gsiParams: GsiParameters;
+  iSystemParams?: ISystemInput;
   qValue: number | null;
   rmrValue: number | null;
 }): string {
@@ -765,9 +863,11 @@ export function exportMappedGeologicalSheetToDXF(params: {
     selectedMethod,
     qIndexParams,
     rmrParams,
+    iSystemParams,
     qValue,
     rmrValue,
   } = params;
+  const iSysRes = iSystemParams ? calculateISystem(iSystemParams) : null;
 
   const support = computeEmpiricalSupportRecommendation(
     geometry,
@@ -775,7 +875,9 @@ export function exportMappedGeologicalSheetToDXF(params: {
     rmrParams,
     qValue !== null,
     qValue,
-    rmrValue
+    rmrValue,
+    selectedMethod,
+    iSystemParams
   );
 
   const lines: string[] = [];
@@ -947,13 +1049,37 @@ export function exportMappedGeologicalSheetToDXF(params: {
       4
     );
   }
+  if (selectedMethod === 'I_SYSTEM' || iSysRes?.isComplete) {
+    writeBlockLine(
+      iSysRes?.isComplete
+        ? `I-System (2021): (I) = ${iSysRes.iValue}% (${iSysRes.iClassId}) | Ai=${iSysRes.ai?.toFixed(2)} Ci=${iSysRes.ci?.toFixed(2)} Hi=${iSysRes.hi?.toFixed(2)} Pi=${iSysRes.pi?.toFixed(2)} Si=${iSysRes.si?.toFixed(2)} DFi=${iSysRes.dfi?.toFixed(2)} ETi=${iSysRes.eti?.toFixed(2)}`
+        : 'I-System (2021): Required input not available',
+      5
+    );
+  }
   writeBlockLine(`------------------------------------------------------------------`, 8);
-  writeBlockLine(`EMPIRICAL SUPPORT RECOMMENDATION (De = ${support.equivalentDimensionDe}m):`, 3, 0.26);
-  writeBlockLine(`Q Support Category: ${support.qSupportCategoryTitle}`);
-  writeBlockLine(
-    `Rockbolts: L = ${support.boltLengthMeters} m @ ${support.boltSpacingMeters} m c/c | Shotcrete: ${support.shotcreteThicknessMm} mm Sfr`
-  );
-  writeBlockLine(`Steel Ribs / Girders: ${support.steelRibsPrescription}`);
+  if (selectedMethod === 'I_SYSTEM') {
+    const iSum = support.iSystemSummary;
+    writeBlockLine(`I-SYSTEM (2021) SUPPORT PRESCRIPTION (D = ${geometry.width.toFixed(2)}m):`, 3, 0.26);
+    writeBlockLine(`Class: ${support.qSupportCategoryTitle} | SS: ${iSum?.ssCode || 'Pending'}`);
+    writeBlockLine(
+      `Excavation & Pull (Eq 23): ${iSum?.etCode || 'Pending'} | PL=${iSum?.pullLengthMeters ?? 0}m (DL=${iSum?.drillingLengthMeters ?? 0}m)`
+    );
+    writeBlockLine(
+      `Bolts (Eq 25-26): L = ${support.boltLengthMeters} m @ ${support.boltSpacingMeters} m c/c | Shotcrete: ${support.shotcreteThicknessMm} mm | Mesh: ${iSum?.wireMeshPrescription || 'None'}`
+    );
+    writeBlockLine(`Ribs & Pre-Support: ${support.steelRibsPrescription}`);
+    if (iSum?.specialAlertsText) {
+      writeBlockLine(`Special Class Override: ${iSum.specialAlertsText}`, 1);
+    }
+  } else {
+    writeBlockLine(`EMPIRICAL SUPPORT RECOMMENDATION (De = ${support.equivalentDimensionDe}m):`, 3, 0.26);
+    writeBlockLine(`Q Support Category: ${support.qSupportCategoryTitle}`);
+    writeBlockLine(
+      `Rockbolts: L = ${support.boltLengthMeters} m @ ${support.boltSpacingMeters} m c/c | Shotcrete: ${support.shotcreteThicknessMm} mm Sfr`
+    );
+    writeBlockLine(`Steel Ribs / Girders: ${support.steelRibsPrescription}`);
+  }
 
   pushPair(0, 'ENDSEC');
   pushPair(0, 'EOF');

@@ -42,6 +42,7 @@ import {
   normalizeVerticalShaftExcavationApproach,
   normalizeVerticalShaftHalfSide,
 } from '../engine/fieldMappingEngine';
+import { calculateISystem, createBlankISystemInput } from '../engine/iSystemClassificationEngine';
 import {
   FieldCustomTickBoxGroup,
   FieldDiscontinuitySetRecord,
@@ -372,15 +373,21 @@ export const FieldDiscontinuityAndClassificationsStage: React.FC<{
 }) => {
   const qRes = computeFieldQValue(activeRound.qSystem);
   const rmrRes = computeFieldRmrValue(activeRound.rmrSystem);
-  const selClass = activeRound.selectedClassifications || {
+  const iSysRes = useMemo(
+    () => calculateISystem(activeRound.iSystem || createBlankISystemInput()),
+    [activeRound.iSystem]
+  );
+  const selClass = {
     q: true,
     rmr: true,
     gsi: true,
+    iSystem: false,
+    ...(activeRound.selectedClassifications || {}),
   };
 
-  const toggleClassification = (key: 'q' | 'rmr' | 'gsi') => {
+  const toggleClassification = (key: 'q' | 'rmr' | 'gsi' | 'iSystem') => {
     onUpdateRound((r) => {
-      const curr = r.selectedClassifications || { q: true, rmr: true, gsi: true };
+      const curr = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
       return {
         ...r,
         selectedClassifications: {
@@ -730,9 +737,9 @@ export const FieldDiscontinuityAndClassificationsStage: React.FC<{
           {/* Choose which Rock Mass Classifications to calculate & include */}
           <div className="bg-slate-950/90 border border-slate-800 rounded-lg p-2.5">
             <div className="text-[11px] font-bold uppercase tracking-wider text-amber-400 mb-1.5">
-              2. Choose Rock Mass Classifications (Q / RMR / GSI)
+              2. Choose Rock Mass Classifications (Q / RMR / GSI / I-System)
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <button
                 onClick={() => toggleClassification('q')}
                 className={`py-1.5 px-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
@@ -766,7 +773,30 @@ export const FieldDiscontinuityAndClassificationsStage: React.FC<{
                 <Check className={`w-3.5 h-3.5 ${selClass.gsi ? 'opacity-100' : 'opacity-20'}`} />
                 GSI
               </button>
+              <button
+                onClick={() => toggleClassification('iSystem')}
+                className={`py-1.5 px-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                  selClass.iSystem
+                    ? 'bg-indigo-500/20 border-indigo-400 text-indigo-300'
+                    : 'bg-slate-900 border-slate-800 text-slate-500'
+                }`}
+              >
+                <Check className={`w-3.5 h-3.5 ${selClass.iSystem ? 'opacity-100' : 'opacity-20'}`} />
+                I-System
+              </button>
             </div>
+            {selClass.iSystem && (
+              <div className="mt-2 px-2.5 py-1.5 rounded bg-indigo-950/50 border border-indigo-500/40 text-[11px] font-mono flex flex-wrap items-center justify-between gap-2">
+                <span className="text-indigo-200 font-bold">
+                  I-System (2021): {iSysRes.isComplete && iSysRes.iValue !== null ? `(I) = ${iSysRes.iValue}% · ${iSysRes.iClassId}` : 'Configure 7 indices in Classifications Stage'}
+                </span>
+                {iSysRes.isComplete && (
+                  <span className="text-indigo-300">
+                    Ai={iSysRes.ai?.toFixed(2)} Ci={iSysRes.ci?.toFixed(2)} Hi={iSysRes.hi?.toFixed(2)} Pi={iSysRes.pi?.toFixed(2)} Si={iSysRes.si?.toFixed(2)}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Barton Q-System */}
@@ -3156,6 +3186,10 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
   const selClass = activeRound.selectedClassifications || { q: true, rmr: true, gsi: true };
   const qRes = computeFieldQValue(activeRound.qSystem);
   const rmrRes = computeFieldRmrValue(activeRound.rmrSystem);
+  const iSysRes = useMemo(
+    () => (activeRound.iSystem ? calculateISystem(activeRound.iSystem) : null),
+    [activeRound.iSystem]
+  );
 
   const isSlopeOrBench = mappingDomain === 'SLOPE' || mappingDomain === 'BENCH';
   const smrResult = useMemo(() => {
@@ -4041,6 +4075,35 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
                         {activeRound.surfaceQualityType})
                       </td>
                     </tr>
+                  )}
+                  {selClass.iSystem && activeRound.iSystem && iSysRes && iSysRes.isComplete && (
+                    <>
+                      <tr>
+                        <th className="border border-slate-900 bg-white px-2 py-1 text-left">
+                          I-System (2021)
+                        </th>
+                        <td className="border border-slate-900 bg-white px-2 py-1 font-black">
+                          (I) = {iSysRes.iValue}% ({iSysRes.iClassId})
+                          {iSysRes.activeSpecialClasses.length > 0
+                            ? ` [${iSysRes.activeSpecialClasses.map((s) => s.specialId).join(', ')}]`
+                            : ''}
+                        </td>
+                        <td colSpan={4} className="border border-slate-900 bg-white px-2 py-1 font-mono text-[10px]">
+                          Ai={iSysRes.ai?.toFixed(2)} | Ci={iSysRes.ci?.toFixed(2)} | Hi={iSysRes.hi?.toFixed(2)} | Pi={iSysRes.pi?.toFixed(2)} | Si={iSysRes.si?.toFixed(2)} | DFi={iSysRes.dfi?.toFixed(2)} | ETi={iSysRes.eti?.toFixed(2)}
+                        </td>
+                      </tr>
+                      {iSysRes.igc && (
+                        <tr>
+                          <th className="border border-slate-900 bg-white px-2 py-1 text-left">
+                            (I)-GC Ground Properties
+                          </th>
+                          <td colSpan={5} className="border border-slate-900 bg-white px-2 py-1 font-mono text-[10px]">
+                            Eg={iSysRes.igc.egGpa.toFixed(3)} GPa | νg={iSysRes.igc.nuG.toFixed(3)} | σcg={iSysRes.igc.sigmaCgMpa.toFixed(3)} MPa | σtg={iSysRes.igc.sigmaTgMpa.toFixed(3)} MPa | Cg={iSysRes.igc.cgKpa.toFixed(3)} KPa | φg={iSysRes.igc.phiGDeg.toFixed(2)}°
+                            {iSysRes.classHexad ? ` | SS: ${iSysRes.classHexad.ssCode} | ET: ${iSysRes.classHexad.etCode}` : ''}
+                          </td>
+                        </tr>
+                      )}
+                    </>
                   )}
                   {(activeRound.supportSystem?.protectionSupportEnabled ||
                     selClass.protectionSupport) && (

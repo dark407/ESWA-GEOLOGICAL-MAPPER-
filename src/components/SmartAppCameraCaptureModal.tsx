@@ -102,23 +102,6 @@ export const SmartAppCameraCaptureModal: React.FC<SmartAppCameraCaptureModalProp
     });
   }, [activeStationIdx, driveAzimuthDeg]);
 
-  // Listen to hardware DeviceOrientationEvent if available on mobile phone
-  useEffect(() => {
-    const handleOrientation = (ev: DeviceOrientationEvent) => {
-      if (ev.alpha === null && ev.beta === null && ev.gamma === null) return;
-      const az = ev.alpha !== null ? Math.round((360 - ev.alpha) % 360) : liveImu.azimuthDeg;
-      const pitch = ev.beta !== null ? Math.round(ev.beta - 90) : liveImu.pitchDeg;
-      const roll = ev.gamma !== null ? Math.round(ev.gamma) : liveImu.rollDeg;
-      setLiveImu({
-        azimuthDeg: (az + 360) % 360,
-        pitchDeg: Math.max(-85, Math.min(85, pitch)),
-        rollDeg: Math.max(-85, Math.min(85, roll)),
-      });
-    };
-    window.addEventListener('deviceorientation', handleOrientation);
-    return () => window.removeEventListener('deviceorientation', handleOrientation);
-  }, []);
-
   const stopCameraStream = () => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());

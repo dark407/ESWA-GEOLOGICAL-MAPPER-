@@ -9,6 +9,7 @@ import {
   OverbreakUndercutAnalysis,
   QIndexParameters,
   RmrParameters,
+  RockMassClassificationMethodId,
   RockMassSummaryTable,
   RockStrataSupportSystemAnalysis,
   SavedProjectRecord,
@@ -19,6 +20,11 @@ import {
 import { loadAllContinuousStripDatasets } from './continuous3DStripEngine';
 import { computeEmpiricalSupportRecommendation } from './kinematicsSupportAndDxfEngine';
 import { calculateBieniawskiRmr } from './rockMassClassificationEngine';
+import {
+  buildISystemSupportPrescription,
+  calculateISystem,
+  ISystemInput,
+} from './iSystemClassificationEngine';
 
 /**
  * 1. ADVANCED AI OVERBREAK ROOT-CAUSE (GEOLOGICAL vs. MECHANICAL) & NEXT-ADVANCE PREDICTOR
@@ -367,7 +373,9 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
   rmrParamsArg?: RmrParameters,
   rockMassSummary?: RockMassSummaryTable,
   overbreakAnalysis?: OverbreakUndercutAnalysis,
-  savedProjectsArg: SavedProjectRecord[] = []
+  savedProjectsArg: SavedProjectRecord[] = [],
+  selectedMethod?: RockMassClassificationMethodId,
+  iSystemParams?: ISystemInput
 ): RockStrataSupportSystemAnalysis {
   const joints = Array.isArray(jointsArg) ? jointsArg : [];
   const jointSets = Array.isArray(jointSetsArg) ? jointSetsArg : [];
@@ -403,13 +411,22 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
       (rmrParams.groundwaterRating ?? 10) +
       (rmrParams.orientationAdjustmentRating ?? -5);
 
+  const isISystemActive = selectedMethod === 'I_SYSTEM';
+  const iSysRes = isISystemActive && iSystemParams ? calculateISystem(iSystemParams) : null;
+  const iSysRx =
+    isISystemActive && iSystemParams && iSysRes?.isComplete
+      ? buildISystemSupportPrescription(iSystemParams, iSysRes)
+      : null;
+
   const empSup = computeEmpiricalSupportRecommendation(
     geometry,
     qIndexParams,
     rmrParams,
     true,
     qVal,
-    rmrVal
+    rmrVal,
+    selectedMethod,
+    iSystemParams
   );
 
   // --------------------------------------------------------------------------
@@ -528,8 +545,11 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
   // B. AI SPOT BOLTING LOCATION SELECTION & BOLTS REQUIRED
   // --------------------------------------------------------------------------
   const defaultBoltLen = overrides.systematicBoltLengthM ?? empSup.boltLengthMeters;
-  const defaultBoltDia = overrides.boltDiameterMm ?? 25;
-  const defaultBoltCap = overrides.boltCapacityKn ?? 200; // 200 kN SN / resin-grouted rebar bolt
+  const defaultBoltDia =
+    overrides.boltDiameterMm ?? (iSysRx ? iSysRx.rockBoltDiameterMm : 25);
+  const defaultBoltCap =
+    overrides.boltCapacityKn ??
+    (iSysRx ? (iSysRx.rockBoltDiameterMm >= 32 ? 260 : iSysRx.rockBoltDiameterMm >= 25 ? 200 : 150) : 200); // 200 kN SN / resin-grouted rebar bolt
 
   const autoSpotLocations: SpotBoltLocationRecord[] = [];
 
@@ -681,14 +701,26 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
   const boltCapacityKn =
     overrides.systematicBoltCapacityKn ?? overrides.boltCapacityKn ?? defaultBoltCap;
   const shotcreteThicknessMm =
-    overrides.shotcreteThicknessMm ?? Math.max(50, empSup.shotcreteThicknessMm);
+    overrides.shotcreteThicknessMm ??
+    (iSysRx ? iSysRx.shotcreteCrownThicknessMm : Math.max(50, empSup.shotcreteThicknessMm));
   const wireMeshLayers =
-    overrides.wireMeshLayers ?? (rmrVal < 60 || qVal < 4 ? 1 : 0);
+    overrides.wireMeshLayers ?? (iSysRx ? (iSysRx.wireMeshEnabled ? 1 : 0) : rmrVal < 60 || qVal < 4 ? 1 : 0);
   const steelRibsSpacingM =
-    overrides.steelRibsSpacingM ?? (qVal < 0.4 || rmrVal < 35 ? 1.5 : 0);
+    overrides.steelRibsSpacingM ??
+    (iSysRx
+      ? iSysRx.ismbEnabled
+        ? iSysRx.ismbSpacingM
+        : iSysRx.latticeGirderEnabled
+        ? iSysRx.latticeGirderSpacingM
+        : 0
+      : qVal < 0.4 || rmrVal < 35
+      ? 1.5
+      : 0);
   const steelRibsPrescription =
     overrides.steelRibsPrescription ??
-    (steelRibsSpacingM > 0
+    (iSysRx
+      ? iSysRx.ribsOrPreSupportSummary
+      : steelRibsSpacingM > 0
       ? `ISMB / Lattice Girders @ ${steelRibsSpacingM.toFixed(2)}m c/c`
       : empSup.steelRibsPrescription);
 
@@ -698,7 +730,10 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
   const systematicRingsPerRound =
     overrides.systematicRingsPerRound ??
     Math.max(1, Math.round(roundLen / Math.max(0.8, systematicBoltSpacingM)));
-  const systematicBoltsTotalRound = systematicBoltsPerRing * systematicRingsPerRound;
+  const systematicBoltsTotalRound =
+    iSysRx && !iSysRx.rockBoltsEnabled && overrides.systematicBoltsPerRing === undefined
+      ? 0
+      : systematicBoltsPerRing * systematicRingsPerRound;
 
   const spotBoltsTotalRound = spotBoltLocations.reduce(
     (sum, loc) => sum + Math.max(0, Number(loc.boltsRequired) || 0),
@@ -711,11 +746,25 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
   const pBartonKpa = (200 / Math.max(0.5, jr)) * Math.pow(Math.max(0.01, qVal), -1 / 3);
   // 2) Unal / Bieniawski RMR rock load pressure: P_rmr = ((100 - RMR) / 100) * gamma * B (gamma = 26.5 kN/m^3)
   const pRmrKpa = ((100 - Math.max(10, Math.min(95, rmrVal))) / 100) * 26.5 * (spanB * 0.45);
+  // 3) Unified I-System (2021) pressure demand from (I) value, span D, and special classes
+  const pISystemKpa =
+    iSysRes?.isComplete && iSysRes.iValue !== null
+      ? iSysRes.iValue >= 80
+        ? Math.max(15, (100 - iSysRes.iValue) * 1.6)
+        : Math.max(
+            28,
+            Math.pow((100 - iSysRes.iValue) / 22, 1.85) * 42 +
+              spanB * 2.2 +
+              (iSysRx?.activeSpecialIds.includes('(I)-TD') ? 85 : 0) +
+              (iSysRx?.activeSpecialIds.includes('(I)-VP') ? 110 : 0)
+          )
+      : null;
+
   const supportPressureDemandKpa = Number(
     (
       overrides.strataDemandPressureKpa ??
       overrides.supportPressureDemandKpa ??
-      Math.max(25, pBartonKpa * 0.55 + pRmrKpa * 0.45)
+      (pISystemKpa !== null ? pISystemKpa : Math.max(25, pBartonKpa * 0.55 + pRmrKpa * 0.45))
     ).toFixed(1)
   );
 
@@ -775,7 +824,10 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
   const wedgeVolM3 = Number((0.38 * Math.pow(wedgeApexH, 3)).toFixed(2));
   const wedgeMassTonnes = Number((wedgeVolM3 * 2.68).toFixed(2)); // 2.68 t/m^3
   const wedgeDrivingWeightKn = Math.max(15, wedgeMassTonnes * 9.81);
-  const frictionAngleRad = ((28 + jr * 3.5 - ja * 1.2) * Math.PI) / 180;
+  const frictionAngleRad =
+    isISystemActive && iSysRes?.igc
+      ? (Math.max(18, Math.min(55, iSysRes.igc.phiGDeg)) * Math.PI) / 180
+      : ((28 + jr * 3.5 - ja * 1.2) * Math.PI) / 180;
   const unboltedWedgeResistKn = wedgeDrivingWeightKn * Math.tan(frictionAngleRad) * 0.68 * jw;
   const fosWedgeUnbolted = Number(
     Math.max(0.45, Math.min(1.65, unboltedWedgeResistKn / wedgeDrivingWeightKn)).toFixed(2)
@@ -797,7 +849,12 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
   const planarBlockTonnes = Number((wallH * 0.42 * roundLen * 0.65 * 2.68).toFixed(2));
   const planarDrivingKn = Math.max(20, planarBlockTonnes * 9.81 * Math.sin(dipRad));
   const planarNormalKn = Math.max(10, planarBlockTonnes * 9.81 * Math.cos(dipRad));
-  const cohesionKpa = Math.max(15, rmrVal * 2.2);
+  const cohesionKpa =
+    isISystemActive && iSysRes?.igc
+      ? Math.max(20, iSysRes.igc.cgKpa * 0.15)
+      : isISystemActive && iSysRes?.iValue !== null && iSysRes?.iValue !== undefined
+      ? Math.max(15, iSysRes.iValue * 2.2)
+      : Math.max(15, rmrVal * 2.2);
   const planarResistUnboltedKn =
     planarNormalKn * Math.tan(frictionAngleRad) + cohesionKpa * (wallH * 0.45);
   const fosPlanarUnbolted = Number(
@@ -815,9 +872,12 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
   );
 
   // 3. Gravity Keyblock / Crown Relaxation Fallout
-  const keyblockMassTonnes = Number((Math.max(1.8, (100 - rmrVal) * 0.09)).toFixed(2));
+  const effIndexScore =
+    isISystemActive && iSysRes?.isComplete && iSysRes.iValue !== null ? iSysRes.iValue : rmrVal;
+  const keyblockMassTonnes = Number((Math.max(1.8, (100 - effIndexScore) * 0.09)).toFixed(2));
   const keyblockWeightKn = keyblockMassTonnes * 9.81;
-  const archShearResistKn = keyblockWeightKn * (qVal >= 4 ? 0.95 : 0.62);
+  const archShearResistKn =
+    keyblockWeightKn * (isISystemActive && iSysRes?.iValue !== null ? (iSysRes.iValue >= 55 ? 0.95 : 0.62) : qVal >= 4 ? 0.95 : 0.62);
   const fosKeyblockUnbolted = Number((archShearResistKn / keyblockWeightKn).toFixed(2));
   const crownSpotBolts = Math.max(2, spotBoltLocations[0]?.boltsRequired || 3);
   const fosKeyblockSupported = Number(
@@ -830,7 +890,7 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
 
   // 4. Foliation / Bedding Flexural Buckling & Slabbing
   const fosBucklingUnbolted = Number(
-    Math.max(0.75, Math.min(2.1, (rmrVal / 55) * (qIndexParams.rqd / 75) * 1.05)).toFixed(2)
+    Math.max(0.75, Math.min(2.1, (effIndexScore / 55) * (qIndexParams.rqd / 75) * 1.05)).toFixed(2)
   );
   const fosBucklingSupported = Number(
     Math.min(
@@ -844,7 +904,7 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
 
   // 5. Stress-Induced Spalling / Squeezing Rock Strata Failure
   const fosStressUnbolted = Number(
-    Math.max(0.7, Math.min(2.4, (1.45 / Math.max(0.8, Math.sqrt(srf))) * (rmrVal / 50))).toFixed(2)
+    Math.max(0.7, Math.min(2.4, (1.45 / Math.max(0.8, Math.sqrt(srf))) * (effIndexScore / 50))).toFixed(2)
   );
   const fosStressSupported = Number(
     Math.min(
@@ -996,8 +1056,14 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
       failureTitle: 'Rock Strata Tangential Stress / Squeezing Stability',
       failureModeLabel: 'Rock Strata Tangential Stress / Squeezing Stability',
       locationSector: 'Full Excavation Perimeter Ring',
-      governingSetsOrStrata: `SRF = ${srf} · Q = ${qVal} · Demand = ${supportPressureDemandKpa} kPa`,
-      controllingSets: `SRF = ${srf} · Q = ${qVal} · Demand = ${supportPressureDemandKpa} kPa`,
+      governingSetsOrStrata:
+        isISystemActive && iSysRx
+          ? `${iSysRx.iClassId} ((I)=${iSysRx.iValue}%) · Demand = ${supportPressureDemandKpa} kPa`
+          : `SRF = ${srf} · Q = ${qVal} · Demand = ${supportPressureDemandKpa} kPa`,
+      controllingSets:
+        isISystemActive && iSysRx
+          ? `${iSysRx.iClassId} ((I)=${iSysRx.iValue}%) · Demand = ${supportPressureDemandKpa} kPa`
+          : `SRF = ${srf} · Q = ${qVal} · Demand = ${supportPressureDemandKpa} kPa`,
       blockMassTonnesOrStress: `Cap ${installedSupportCapacityKpa} kPa vs Req ${supportPressureDemandKpa} kPa`,
       apexHeightMeters: 0.8,
       estimatedWeightTonnes: 4.2,
@@ -1058,7 +1124,9 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
   const supportCategoryLabel =
     overrides.recommendedSupportCategory ??
     overrides.supportCategoryLabel ??
-    `${empSup.qSupportCategoryTitle} (RMR ${rmrVal} · Q=${qVal})`;
+    (isISystemActive
+      ? empSup.qSupportCategoryTitle
+      : `${empSup.qSupportCategoryTitle} (RMR ${rmrVal} · Q=${qVal})`);
 
   const strataStabilityStatus: 'ADEQUATE' | 'MARGINAL' | 'CRITICAL' =
     strataSafetyStatus === 'SAFE' ? 'ADEQUATE' : strataSafetyStatus;

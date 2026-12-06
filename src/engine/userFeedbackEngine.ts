@@ -116,7 +116,7 @@ export async function deleteFeedbackItem(feedbackId: string): Promise<void> {
  * Master Admin Direct Gmail + Fixed Password Authentication Helpers (No OTP)
  */
 export const TARGET_MASTER_EMAIL = 'akashdhanusheswar@gmail.com';
-export const MASTER_FIXED_PASSWORD = 'Akash11052003';
+export const MASTER_FIXED_PASSWORD = '11052003';
 export const ALLOWED_MASTER_EMAILS = [
   'akashdhanusheswar@gmail.com',
   'dhoniakash707@gmail.com',
@@ -145,7 +145,7 @@ export function verifyMasterFixedCredentials(
 }
 
 const LEGACY_OTP_VERIFIED_KEY = 'eswa_master_verified_session_v1';
-const MASTER_VERIFIED_TOKEN_KEY = 'eswa_master_fixed_pass_verified_v4';
+const MASTER_VERIFIED_TOKEN_KEY = 'eswa_master_fixed_pass_verified_v5';
 
 function getTodayDateKey(): string {
   try {
@@ -216,6 +216,8 @@ export function clearMasterLocalVerification() {
   if (typeof window === 'undefined') return;
   try {
     localStorage.removeItem(LEGACY_OTP_VERIFIED_KEY);
+    localStorage.removeItem('eswa_master_fixed_pass_verified_v4');
+    sessionStorage.removeItem('eswa_master_fixed_pass_verified_v4');
     localStorage.removeItem(MASTER_VERIFIED_TOKEN_KEY);
     sessionStorage.removeItem(MASTER_VERIFIED_TOKEN_KEY);
   } catch {

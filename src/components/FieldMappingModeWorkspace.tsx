@@ -49,15 +49,7 @@ import { MiningStopeFaceInspectorModal } from './MiningStopeFaceInspectorModal';
 import { TbmShieldInspectorModal } from './TbmShieldInspectorModal';
 import { ReportHeaderLogoBox } from './UniversalLogoAndSignatureAdjuster';
 import { NatmJoint3DInspectorModal, NatmReflectProjectedCutsPayload } from './NatmJoint3DInspectorModal';
-import { EswaRockMappySuperStudioPanel } from './EswaRockMappySuperStudioPanel';
 import { TunnelMonitoringModal } from './TunnelMonitoringModal';
-import {
-  RealtimeMobileSplitCompassModal,
-  detectAndroidApkOrMobileSensorEnv,
-  loadRealtimeCompassEnabledSetting,
-  saveRealtimeCompassEnabledSetting,
-  RealtimeCompassDomainMode,
-} from './RealtimeMobileSplitCompassModal';
 import {
   buildCanonicalProjectedCutTracesForRound,
   computeLinkedCrossPanelContinuationCandidates,
@@ -1386,7 +1378,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
 
   // Photogrammetry Dual-Canvas View & Realtime Sync States
   const [isPhotogrammetryDualCanvas, setIsPhotogrammetryDualCanvas] = useState<boolean>(false);
-  const [isRockMappyStudioOpen, setIsRockMappyStudioOpen] = useState<boolean>(false);
   const [syncPhotoZoomPan, setSyncPhotoZoomPan] = useState<boolean>(true);
   const [photoBrightness, setPhotoBrightness] = useState<number>(100);
   const [photoContrast, setPhotoContrast] = useState<number>(100);
@@ -2511,28 +2502,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
   const [liveDipAmount, setLiveDipAmount] = useState<number>(62);
   const [liveCrownSign, setLiveCrownSign] = useState<'+90' | '-90'>('+90');
 
-  // Optional Real-Time Mobile/Tablet Sensor Compass (Android APK) state
-  // Strictly restricted to Android APK in Underground Face Mapping (Field Mode) & Surface Mapping only
-  const androidApkSensorEnv = useMemo(() => detectAndroidApkOrMobileSensorEnv(), []);
-  const isRealtimeCompassAvailableInFieldMode =
-    androidApkSensorEnv.isAndroid || androidApkSensorEnv.isAndroidApkWebView;
-
-  const [isRealtimeCompassEnabled, setIsRealtimeCompassEnabled] = useState<boolean>(() =>
-    loadRealtimeCompassEnabledSetting()
-  );
-  const [isRealtimeCompassModalOpen, setIsRealtimeCompassModalOpen] = useState<boolean>(false);
-
-  useEffect(() => {
-    if (!isRealtimeCompassAvailableInFieldMode && isRealtimeCompassModalOpen) {
-      setIsRealtimeCompassModalOpen(false);
-    }
-  }, [isRealtimeCompassAvailableInFieldMode, isRealtimeCompassModalOpen]);
-
-  const handleToggleRealtimeCompass = useCallback((nextEnabled: boolean) => {
-    setIsRealtimeCompassEnabled(nextEnabled);
-    saveRealtimeCompassEnabledSetting(nextEnabled);
-  }, []);
-
   // Undo / Redo Stacks per Round
   const [undoStack, setUndoStack] = useState<FieldCanvasSnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<FieldCanvasSnapshot[]>([]);
@@ -3170,12 +3139,10 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       isProjectConfigModalOpen ||
       isLayerShuffleModalOpen ||
       is3DJointInspectorOpen ||
-      isRealtimeCompassModalOpen ||
       isMiningInspectorOpen ||
       isTbmInspectorOpen ||
       isFieldMonitoringModalOpen ||
       isAdvanceGeologicalAnalysisOpen ||
-      isRockMappyStudioOpen ||
       showNewFaceModal ||
       showNewLocationForm ||
       showNewProjectForm ||
@@ -3188,7 +3155,8 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     closeTopModalOrCancelDraft: () => false as boolean,
     handleUndo,
     handleRedo,
-    commitPending2DTraceToRound,
+    commitPending2DTraceToRound: (item?: typeof pending2DTrace) =>
+      commitPending2DTraceToRound(item),
     setActiveDrawSubToolForCurrentFeature,
     saveOffline: () => {
       saveFieldMappingStoreImmediate(
@@ -3221,12 +3189,10 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       isProjectConfigModalOpen ||
       isLayerShuffleModalOpen ||
       is3DJointInspectorOpen ||
-      isRealtimeCompassModalOpen ||
       isMiningInspectorOpen ||
       isTbmInspectorOpen ||
       isFieldMonitoringModalOpen ||
       isAdvanceGeologicalAnalysisOpen ||
-      isRockMappyStudioOpen ||
       showNewFaceModal ||
       showNewLocationForm ||
       showNewProjectForm ||
@@ -3241,12 +3207,10 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       if (isProjectConfigModalOpen) { setIsProjectConfigModalOpen(false); return true; }
       if (isLayerShuffleModalOpen) { setIsLayerShuffleModalOpen(false); return true; }
       if (is3DJointInspectorOpen) { setIs3DJointInspectorOpen(false); return true; }
-      if (isRealtimeCompassModalOpen) { setIsRealtimeCompassModalOpen(false); return true; }
       if (isMiningInspectorOpen) { setIsMiningInspectorOpen(false); return true; }
       if (isTbmInspectorOpen) { setIsTbmInspectorOpen(false); return true; }
       if (isFieldMonitoringModalOpen) { setIsFieldMonitoringModalOpen(false); return true; }
       if (isAdvanceGeologicalAnalysisOpen) { setIsAdvanceGeologicalAnalysisOpen(false); return true; }
-      if (isRockMappyStudioOpen) { setIsRockMappyStudioOpen(false); return true; }
       if (showNewFaceModal) { setShowNewFaceModal(false); return true; }
       if (showNewLocationForm) { setShowNewLocationForm(false); return true; }
       if (showNewProjectForm) { setShowNewProjectForm(false); return true; }
@@ -3260,7 +3224,8 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     },
     handleUndo,
     handleRedo,
-    commitPending2DTraceToRound,
+    commitPending2DTraceToRound: (item?: typeof pending2DTrace) =>
+      commitPending2DTraceToRound(item),
     setActiveDrawSubToolForCurrentFeature,
     saveOffline: () => {
       saveFieldMappingStoreImmediate(
@@ -4287,9 +4252,9 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
   };
 
   // Commit a resumable 2D trace (Pencil, Spline, or Polyline) when the user clicks "✓ Confirm" or switches tools
-  const commitPending2DTraceToRound = (
+  function commitPending2DTraceToRound(
     pendingItem = pending2DTrace
-  ) => {
+  ) {
     if (!pendingItem || !activeRound || !activeLocation) return;
     const {
       tool: pTool,
@@ -4617,7 +4582,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       }));
     }
     setPending2DTrace(null);
-  };
+  }
 
   /**
    * Resolves if a trace endpoint on `sourcePanel` stopped at/near a shared outline boundary with an adjacent tunnel portion
@@ -11759,24 +11724,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                                 >
                                   3D
                                 </button>
-                                {isRealtimeCompassAvailableInFieldMode && isRealtimeCompassEnabled && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setSelectedTraceId(tr.id);
-                                      setSelectedDipSurfaceId(null);
-                                      setLiveDipDirection(tr.dipDirection);
-                                      setLiveDipAmount(tr.dipAmount);
-                                      setIsRealtimeCompassModalOpen(true);
-                                    }}
-                                    className="px-1.5 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500 text-cyan-300 hover:text-slate-950 border border-cyan-500/40 text-[9px] font-bold cursor-pointer transition-all flex items-center gap-0.5"
-                                    title="Open Real-Time Mobile Sensor Compass (Android APK)"
-                                  >
-                                    <Compass className="w-2.5 h-2.5" />
-                                    <span>Compass</span>
-                                  </button>
-                                )}
                               </div>
                             </div>
                           );
@@ -12549,35 +12496,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                         <Redo2 className="w-3 h-3 shrink-0" />
                         <span>Redo</span>
                       </button>
-
-                      {/* Optional Real-Time Mobile Sensor Compass (Android APK - Underground Face Mapping & Surface Mapping only) */}
-                      {isRealtimeCompassAvailableInFieldMode && !isDualTracerInspectorSplit && (
-                        <div className="flex items-center gap-1 bg-slate-900 border border-cyan-500/40 rounded-lg px-1.5 py-0.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleRealtimeCompass(!isRealtimeCompassEnabled)}
-                            className={`px-1.5 py-0.5 rounded text-[9.5px] font-black uppercase cursor-pointer transition-all whitespace-nowrap ${
-                              isRealtimeCompassEnabled
-                                ? 'bg-emerald-500 text-slate-950'
-                                : 'bg-slate-800 text-slate-400'
-                            }`}
-                            title="Toggle Real-Time Mobile Sensor Compass option ON or OFF (Android APK)"
-                          >
-                            Sensor Compass: {isRealtimeCompassEnabled ? 'ON' : 'OFF'}
-                          </button>
-                          {isRealtimeCompassEnabled && (
-                            <button
-                              type="button"
-                              onClick={() => setIsRealtimeCompassModalOpen(true)}
-                              className="px-2 py-0.5 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[10px] font-black flex items-center gap-1 cursor-pointer shadow whitespace-nowrap"
-                              title="Open Two-Screen Real-Time Mobile Compass & 3D Joint Plane"
-                            >
-                              <Compass className="w-3 h-3" />
-                              <span>Real-Time Compass</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
                     </div>
                   </div>
                 )}
@@ -13154,15 +13072,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                             <span>{autoOpen3DInspector ? 'Auto 3D: ON' : 'Auto 3D: OFF'}</span>
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => setIsRockMappyStudioOpen(true)}
-                          className="px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1 border bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border-emerald-400/50 transition-all cursor-pointer shadow-xs"
-                          title="Open ESWA 5-Engine 3D Face Photogrammetry, LiDAR, Natural vs Blast Fracture AI & 63/63 Validation Studio"
-                        >
-                          <Sparkles className="w-3 h-3" />
-                          <span>3D AI Face Studio (63/63)</span>
-                        </button>
                       </>
                     )}
 
@@ -16101,19 +16010,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                   onChangeSetId={() => {}}
                   onUndo={handleUndo}
                   undoDisabled={undoStack.length === 0}
-                  isRealtimeCompassEnabled={
-                    isRealtimeCompassAvailableInFieldMode && isRealtimeCompassEnabled
-                  }
-                  onToggleRealtimeCompass={
-                    isRealtimeCompassAvailableInFieldMode
-                      ? handleToggleRealtimeCompass
-                      : undefined
-                  }
-                  onOpenRealtimeCompass={
-                    isRealtimeCompassAvailableInFieldMode
-                      ? () => setIsRealtimeCompassModalOpen(true)
-                      : undefined
-                  }
                 />
               </div>
             )}
@@ -16385,24 +16281,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                                 >
                                   {tr.inspection3D ? '3D ✓' : '3D'}
                                 </button>
-                                {isRealtimeCompassAvailableInFieldMode && isRealtimeCompassEnabled && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setSelectedTraceId(tr.id);
-                                      setSelectedDipSurfaceId(null);
-                                      setLiveDipDirection(tr.dipDirection);
-                                      setLiveDipAmount(tr.dipAmount);
-                                      setIsRealtimeCompassModalOpen(true);
-                                    }}
-                                    className="px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer transition-all bg-cyan-500/20 hover:bg-cyan-500 text-cyan-300 hover:text-slate-950 border-cyan-500/40 flex items-center gap-1"
-                                    title="Open Real-Time Mobile Sensor Compass (Android APK)"
-                                  >
-                                    <Compass className="w-3 h-3" />
-                                    <span>Compass</span>
-                                  </button>
-                                )}
                               </div>
                             </div>
                             <div className="flex flex-wrap gap-1">
@@ -17728,19 +17606,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                           }}
                           onChangeCrownDipSign={setLiveCrownSign}
                           onChangeSetId={() => {}}
-                          isRealtimeCompassEnabled={
-                            isRealtimeCompassAvailableInFieldMode && isRealtimeCompassEnabled
-                          }
-                          onToggleRealtimeCompass={
-                            isRealtimeCompassAvailableInFieldMode
-                              ? handleToggleRealtimeCompass
-                              : undefined
-                          }
-                          onOpenRealtimeCompass={
-                            isRealtimeCompassAvailableInFieldMode
-                              ? () => setIsRealtimeCompassModalOpen(true)
-                              : undefined
-                          }
                         />
                       )}
                     </>
@@ -17832,19 +17697,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                     onChangeDipAmount={handleCompassDipAmountChange}
                     onChangeCrownDipSign={handleCrownSignChange}
                     onChangeSetId={() => {}}
-                    isRealtimeCompassEnabled={
-                      isRealtimeCompassAvailableInFieldMode && isRealtimeCompassEnabled
-                    }
-                    onToggleRealtimeCompass={
-                      isRealtimeCompassAvailableInFieldMode
-                        ? handleToggleRealtimeCompass
-                        : undefined
-                    }
-                    onOpenRealtimeCompass={
-                      isRealtimeCompassAvailableInFieldMode
-                        ? () => setIsRealtimeCompassModalOpen(true)
-                        : undefined
-                    }
                   />
                 ) : (
                   <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-slate-400">
@@ -18070,19 +17922,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                     onChangeDipAmount={handleCompassDipAmountChange}
                     onChangeCrownDipSign={handleCrownSignChange}
                     onChangeSetId={() => {}}
-                    isRealtimeCompassEnabled={
-                      isRealtimeCompassAvailableInFieldMode && isRealtimeCompassEnabled
-                    }
-                    onToggleRealtimeCompass={
-                      isRealtimeCompassAvailableInFieldMode
-                        ? handleToggleRealtimeCompass
-                        : undefined
-                    }
-                    onOpenRealtimeCompass={
-                      isRealtimeCompassAvailableInFieldMode
-                        ? () => setIsRealtimeCompassModalOpen(true)
-                        : undefined
-                    }
                   />
                 )}
               </div>
@@ -19258,260 +19097,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         contractorName={activeProject?.contractorName}
         consultantName={activeProject?.consultantName}
       />
-
-      {/* Two-Screen Real-Time Mobile/Tablet Sensor Compass & 3D Joint Plane Modal (Android APK: Underground Face Mapping & Surface Mapping only) */}
-      {isRealtimeCompassAvailableInFieldMode && (() => {
-        const roundTraces = activeRound?.jointTraces || [];
-        const roundDipSurfaces = activeRound?.dipPlaneSurfaces || [];
-        const roundStructFeatures = activeRound?.structuralFeatures || [];
-
-        const activeTraceObj =
-          roundTraces.find((t) => t.id === selectedTraceId) ||
-          roundTraces[roundTraces.length - 1];
-        const activeDipSurfObj =
-          roundDipSurfaces.find((d) => d.id === selectedDipSurfaceId);
-        const activeStructFeatObj =
-          roundStructFeatures.find((f) => f.id === selectedFeatureId);
-
-        const targetPoints =
-          pending2DTrace?.points?.length
-            ? pending2DTrace.points
-            : activeTool === '4_dip_surface' && activeDipSurfObj
-            ? activeDipSurfObj.points || []
-            : activeTool === '5_geo_feature' && activeStructFeatObj
-            ? activeStructFeatObj.points || []
-            : activeTraceObj?.points || [];
-
-        const targetLabel =
-          pending2DTrace?.points?.length
-            ? `Pending Trace (${(activePanel || 'face').replace('_', ' ')})`
-            : activeTool === '4_dip_surface' && activeDipSurfObj
-            ? `Dip Surface (${activeDipSurfObj.setId || 'Unassigned'})`
-            : activeTool === '5_geo_feature' && activeStructFeatObj
-            ? `Feature ${activeStructFeatObj.label || 'Structure'}`
-            : activeTraceObj
-            ? `Joint ${activeTraceObj.setId === 'unassigned' ? 'J' : activeTraceObj.setId}`
-            : 'Traced Joint Plane';
-
-        const compassDomain: RealtimeCompassDomainMode = isVerticalShaftMode
-          ? 'SHAFT'
-          : currentIndustryMode === 'MINING'
-          ? mappingDomain === 'BENCH' || mappingDomain === 'SLOPE'
-            ? 'MINING_BENCH'
-            : 'MINING_STOPE'
-          : mappingDomain === 'SLOPE' || mappingDomain === 'BENCH'
-          ? 'SURFACE_SLOPE'
-          : mappingDomain === 'TRENCH'
-          ? 'SURFACE_TRENCH'
-          : mappingDomain === 'ROCK_SURFACE'
-          ? 'SURFACE_OUTCROP'
-          : 'TUNNEL';
-
-        return (
-          <RealtimeMobileSplitCompassModal
-            isOpen={isRealtimeCompassModalOpen}
-            onClose={() => setIsRealtimeCompassModalOpen(false)}
-            tunnelDriveAzimuthDeg={activeRound?.tunnelDriveDirection ?? 45}
-            initialDipDirectionDeg={liveDipDirection}
-            initialDipAmountDeg={liveDipAmount}
-            featureLabel={targetLabel}
-            activePanel={activePanel}
-            tracePoints2D={targetPoints}
-            domainMode={compassDomain}
-            excavationWidthM={activeLocation?.widthM || 8.5}
-            excavationHeightM={activeLocation?.heightM || 7.5}
-            excavationWallHeightM={activeLocation?.wallHeightM}
-            excavationPullLengthM={activeRound?.pullLengthMeters || 4.0}
-            excavationShape={activeLocation?.shape || 'horseshoe'}
-            onConfirmOrientation={(nextDipDir, nextDipAmt, nextStrike, options) => {
-              handleCompassDipDirectionChange(nextDipDir);
-              handleCompassDipAmountChange(nextDipAmt);
-
-              if (
-                options?.applyMode === 'TRACE_AND_DATA' &&
-                options.alignedPoints2D &&
-                options.alignedPoints2D.length >= 2
-              ) {
-                const newPts = options.alignedPoints2D.map((p) => ({
-                  x: p.x,
-                  y: p.y,
-                }));
-
-                if (pending2DTrace?.points?.length) {
-                  setPending2DTrace((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          points: newPts,
-                          dipDirection: nextDipDir,
-                          dipAmount: nextDipAmt,
-                          strike: nextStrike,
-                          editedByCompass: true,
-                        }
-                      : null
-                  );
-                } else if (activeTool === '4_dip_surface' && activeDipSurfObj) {
-                  updateActiveRound((r) => ({
-                    ...r,
-                    dipPlaneSurfaces: (r.dipPlaneSurfaces || []).map((ds) =>
-                      ds.id === activeDipSurfObj.id
-                        ? {
-                            ...ds,
-                            points: newPts,
-                            dipDirection: nextDipDir,
-                            dipAmount: nextDipAmt,
-                            strike: nextStrike,
-                            orientationMeasured: true,
-                          }
-                        : ds
-                    ),
-                  }));
-                } else if (activeTool === '5_geo_feature' && activeStructFeatObj) {
-                  updateActiveRound((r) => ({
-                    ...r,
-                    structuralFeatures: (r.structuralFeatures || []).map((ft) =>
-                      ft.id === activeStructFeatObj.id
-                        ? {
-                            ...ft,
-                            points: newPts,
-                            dipDirection: nextDipDir,
-                            dipAmount: nextDipAmt,
-                            orientationMeasured: true,
-                          }
-                        : ft
-                    ),
-                  }));
-                } else if (activeTraceObj) {
-                  updateActiveRound((r) => ({
-                    ...r,
-                    jointTraces: (r.jointTraces || []).map((tr) =>
-                      tr.id === activeTraceObj.id
-                        ? {
-                            ...tr,
-                            points: newPts,
-                            metricPoints: computePhysicalMetricPoints(
-                              newPts,
-                              tr.panel,
-                              activeLocation,
-                              r
-                            ),
-                            dipDirection: nextDipDir,
-                            dipAmount: nextDipAmt,
-                            strike: nextStrike,
-                            editedByCompass: true,
-                            orientationMeasured: true,
-                          }
-                        : tr
-                    ),
-                  }));
-                }
-
-                setStatusMessage(
-                  `Real-Time Compass aligned ${targetLabel} trace & updated data to ${String(nextDipDir).padStart(3, '0')}°/${String(nextDipAmt).padStart(2, '0')}°.`
-                );
-              } else {
-                setStatusMessage(
-                  `Real-Time Compass applied ${String(nextDipDir).padStart(3, '0')}°/${String(nextDipAmt).padStart(2, '0')}° to ${targetLabel} data (joint trace kept unchanged).`
-                );
-              }
-            }}
-          />
-        );
-      })()}
-
-      {isRockMappyStudioOpen && activeProject && activeLocation && activeRound && (
-        <div className="fixed inset-0 z-[120] bg-slate-950/90 backdrop-blur-md flex flex-col p-3 sm:p-5 overflow-y-auto">
-          <div className="max-w-7xl w-full mx-auto space-y-3">
-            <div className="flex items-center justify-between bg-slate-900 border border-emerald-500/40 rounded-xl px-4 py-2.5">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-emerald-400" />
-                <span className="text-xs sm:text-sm font-black uppercase tracking-wider text-white">
-                  ESWA Advanced 3D Tunnel Face Mapping &amp; Validation Studio (63/63 Spec)
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsRockMappyStudioOpen(false)}
-                className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-                <span>Close Studio</span>
-              </button>
-            </div>
-
-            <EswaRockMappySuperStudioPanel
-              projectName={formatDomainProjName(activeProject.projectName)}
-              locationName={formatDomainLocName(activeLocation.name)}
-              roundLabel={`CH ${activeRound.chainageFrom}m → ${activeRound.chainageTo}m`}
-              geometry={{
-                widthM: activeLocation.widthM || 8,
-                heightM: activeLocation.heightM || 7,
-                wallHeightM: activeLocation.wallHeightM || 4.2,
-                pullLengthM: activeRound.pullLengthMeters || 3.0,
-                driveAzimuthDeg: activeRound.tunnelDriveDirection ?? activeLocation.defaultDriveAzimuth ?? 0,
-                tunnelShape: activeLocation.shape || 'd_shaped',
-                customProfile: activeLocation.customGeometry?.customProfile,
-                hasLeftWall: activeLocation.hasLeftWall,
-                hasCrown: activeLocation.hasCrown,
-                hasRightWall: activeLocation.hasRightWall,
-                hasInvert: activeLocation.hasInvert,
-              }}
-              rawPhotos={activeRound.digitalTwinRawPhotos || []}
-              surfacePhotos={{}}
-              extractedFits={[]}
-              existingJointTraces={activeRound.jointTraces || []}
-              existingDipSurfaces={activeRound.dipPlaneSurfaces || []}
-              onSyncDiscontinuityToNatm={(feat) => {
-                const newTrace: FieldJointTrace = {
-                  id: `jt-ai3d-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-                  label: feat.featureCode,
-                  panel: feat.panelId,
-                  setId:
-                    feat.assignedSetId === 'J1' ||
-                    feat.assignedSetId === 'J2' ||
-                    feat.assignedSetId === 'J3'
-                      ? feat.assignedSetId
-                      : 'J1',
-                  points:
-                    feat.canvasPoints2D && feat.canvasPoints2D.length >= 2
-                      ? feat.canvasPoints2D
-                      : [
-                          { x: 210, y: 180 },
-                          { x: 310, y: 260 },
-                        ],
-                  dipDirection: Math.round(feat.dipDirectionDeg),
-                  dipAmount: Math.round(feat.dipDeg),
-                  strike: Math.round(feat.strikeRhrDeg),
-                  traceLengthM: feat.persistence.visibleTraceLengthM,
-                  editedByCompass: true,
-                };
-                updateActiveRound((r) => {
-                  const clampedPts = (newTrace.points || []).map((pt) =>
-                    clampPointToFieldPanelOutline(pt, newTrace.panel, activeLocation, r)
-                  );
-                  const metricPoints = computePhysicalMetricPoints(
-                    clampedPts,
-                    newTrace.panel,
-                    activeLocation,
-                    r
-                  );
-                  return {
-                    ...r,
-                    jointTraces: [
-                      ...(r.jointTraces || []),
-                      {
-                        ...newTrace,
-                        points: clampedPts,
-                        metricPoints,
-                      },
-                    ],
-                  };
-                });
-              }}
-            />
-          </div>
-        </div>
-      )}
 
       </div>
     </div>

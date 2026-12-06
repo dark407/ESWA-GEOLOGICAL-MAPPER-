@@ -687,6 +687,9 @@ export const BatchSheetProcessorPanel: React.FC<BatchSheetProcessorPanelProps> =
                     Standardize All: Both (RMR + Q-System)
                   </option>
                   <option value="GSI">Standardize All: GSI (Hoek &amp; Marinos)</option>
+                  <option value="I_SYSTEM">
+                    Standardize All: I-System (Bineshian 2021)
+                  </option>
                 </select>
               </label>
             </div>

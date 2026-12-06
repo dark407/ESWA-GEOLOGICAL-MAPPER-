@@ -61,6 +61,10 @@ import {
   saveStationClassificationRecord,
 } from './engine/rockMassClassificationEngine';
 import {
+  createBlankISystemInput,
+  ISystemInput,
+} from './engine/iSystemClassificationEngine';
+import {
   computeSectionToSectionVolumes,
   deleteProjectRecordFromMemory,
   deleteSavedDesignGeometry,
@@ -862,6 +866,9 @@ export default function App({
   );
   const [gsiParams, setGsiParams] = useState<GsiParameters>(
     () => initialDraft?.gsiParams || createBlankGsiParameters()
+  );
+  const [iSystemParams, setISystemParams] = useState<ISystemInput>(
+    () => initialDraft?.iSystemParams || createBlankISystemInput()
   );
   const [rockMassSummary, setRockMassSummary] = useState<RockMassSummaryTable>(() =>
     initialDraft?.rockMassSummary || createDefaultRockMassSummary()
@@ -1759,6 +1766,7 @@ export default function App({
         qParamStatus,
         rmrParams,
         gsiParams,
+        iSystemParams,
         rockMassSummary,
         lithologyRegions,
         controlPoints,
@@ -1831,6 +1839,7 @@ export default function App({
         if (targetDraft.rmrParams) setRmrParams(targetDraft.rmrParams);
         if (targetDraft.qIndexParams) setQIndexParams(targetDraft.qIndexParams);
         if (targetDraft.gsiParams) setGsiParams(targetDraft.gsiParams);
+        if (targetDraft.iSystemParams) setISystemParams(targetDraft.iSystemParams);
         if (targetDraft.photoSurfaceParams) setPhotoSurfaceParams(targetDraft.photoSurfaceParams);
         setLithologyRegions(
           Array.isArray(targetDraft.lithologyRegions) ? targetDraft.lithologyRegions : []
@@ -1863,6 +1872,7 @@ export default function App({
           setRmrParams(createDefaultRmrParameters());
           setQIndexParams(createDefaultQIndexParameters());
           setGsiParams(createDefaultGsiParameters());
+          setISystemParams(createBlankISystemInput({ structureType: 'UndS' }));
           setLithologyRegions([]);
           setControlPoints([]);
           setPlacedSymbols([]);
@@ -1900,6 +1910,7 @@ export default function App({
           setRmrParams(createDefaultRmrParameters());
           setQIndexParams(createDefaultQIndexParameters());
           setGsiParams(createDefaultGsiParameters());
+          setISystemParams(createBlankISystemInput({ structureType: 'SurS' }));
           setLithologyRegions([]);
           setControlPoints([]);
           setPlacedSymbols([]);
@@ -1925,6 +1936,7 @@ export default function App({
       qParamStatus,
       rmrParams,
       gsiParams,
+      iSystemParams,
       rockMassSummary,
       lithologyRegions,
       controlPoints,
@@ -2088,6 +2100,7 @@ export default function App({
         qParamStatus,
         rmrParams,
         gsiParams,
+        iSystemParams,
         rockMassSummary,
         lithologyRegions,
         controlPoints,
@@ -2136,6 +2149,7 @@ export default function App({
     qParamStatus,
     rmrParams,
     gsiParams,
+    iSystemParams,
     rockMassSummary,
     lithologyRegions,
     controlPoints,
@@ -2213,6 +2227,7 @@ export default function App({
         qConfirmedAt: qIndexParams.confirmedAt,
         rmrParams,
         gsiParams,
+        iSystemParams,
         dateVersion: new Date().toISOString(),
       });
     }, 400);
@@ -2229,6 +2244,7 @@ export default function App({
     qIndexParams.confirmedAt,
     rmrParams,
     gsiParams,
+    iSystemParams,
   ]);
 
   // Clean fresh workspace: do not auto-seed sample geometries or sample projects on startup
@@ -2287,6 +2303,7 @@ export default function App({
     setQParamStatus(createDefaultQParamStatus());
     setRmrParams(createDefaultRmrParameters());
     setGsiParams(createDefaultGsiParameters());
+    setISystemParams(createBlankISystemInput());
     setRockMassSummary(createDefaultRockMassSummary());
     setLithologyRegions([]);
     setControlPoints([]);
@@ -2343,6 +2360,7 @@ export default function App({
         if (parsed.qParamStatus) setQParamStatus(parsed.qParamStatus);
         if (parsed.rmrParams) setRmrParams(parsed.rmrParams);
         if (parsed.gsiParams) setGsiParams(parsed.gsiParams);
+        if (parsed.iSystemParams) setISystemParams(parsed.iSystemParams);
         if (parsed.rockMassSummary) setRockMassSummary(parsed.rockMassSummary);
         if (Array.isArray(parsed.lithologyRegions)) setLithologyRegions(parsed.lithologyRegions);
         if (Array.isArray(parsed.controlPoints)) setControlPoints(parsed.controlPoints);
@@ -2523,6 +2541,7 @@ export default function App({
       selectedClassificationMethod,
       rmrParams,
       gsiParams,
+      iSystemParams,
       qParamStatus,
       rockMassSummary,
       lithologyRegions,
@@ -2590,6 +2609,7 @@ export default function App({
     selectedClassificationMethod,
     rmrParams,
     gsiParams,
+    iSystemParams,
     qParamStatus,
     rockMassSummary,
     lithologyRegions,
@@ -2713,6 +2733,9 @@ export default function App({
     }
     if (record.gsiParams) {
       setGsiParams(record.gsiParams);
+    }
+    if (record.iSystemParams) {
+      setISystemParams(record.iSystemParams);
     }
     if (record.qParamStatus) {
       setQParamStatus(record.qParamStatus);
@@ -6844,6 +6867,8 @@ export default function App({
           onUpdateRmrParams={setRmrParams}
           gsiParams={gsiParams}
           onUpdateGsiParams={setGsiParams}
+          iSystemParams={iSystemParams}
+          onUpdateISystemParams={setISystemParams}
           rockMassSummary={rockMassSummary}
           onUpdateRockMassSummary={setRockMassSummary}
           lithologyRegions={lithologyRegions}
@@ -6923,6 +6948,7 @@ export default function App({
         onChangeSelectedClassificationMethod={setSelectedClassificationMethod}
         rmrParams={rmrParams}
         gsiParams={gsiParams}
+        iSystemParams={iSystemParams}
         rockMassSummary={rockMassSummary}
         lithologyRegions={lithologyRegions}
         controlPoints={controlPoints}
