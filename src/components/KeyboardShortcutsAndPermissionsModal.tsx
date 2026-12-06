@@ -44,9 +44,9 @@ const SHORTCUT_LIST: ShortcutItem[] = [
   // Navigation & Step Back
   {
     keys: ['Esc'],
-    action: 'Step-by-Step Back',
+    action: 'Undo / Step Back',
     category: 'NAVIGATION',
-    description: 'Close active modal, cancel drawing tool, or step back to previous workflow stage.',
+    description: 'Cancel active drawing trace, undo last mapped item on canvas, close modal, or step back.',
   },
   {
     keys: ['Android Back'],
@@ -80,6 +80,12 @@ const SHORTCUT_LIST: ShortcutItem[] = [
   },
 
   // Mapping & Tracing
+  {
+    keys: ['Esc'],
+    action: 'Undo / Cancel Active Trace',
+    category: 'MAPPING',
+    description: 'Cancel an unfinished trace/polygon or undo the last mapped joint, feature, or edit.',
+  },
   {
     keys: ['Ctrl', 'Z'],
     action: 'Undo',

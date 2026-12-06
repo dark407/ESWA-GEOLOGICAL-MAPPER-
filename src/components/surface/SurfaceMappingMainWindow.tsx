@@ -1,7 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
   ArrowRight,
-  Calculator,
   CheckCircle2,
   Database,
   Download,
@@ -14,7 +13,6 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import { OutcropGraphMappingModal } from './OutcropGraphMappingModal';
 import { formatIndustryModeLabel, IndustryMode } from '../../types/tunnel';
 import {
   exportCompleteEswaAppPackageToFile,
@@ -22,10 +20,17 @@ import {
   importEswaUniversalPackageFromFile,
 } from '../../engine/userCloudAndPackageEngine';
 import {
+  loadSavedSurfaceGeometryParameters,
   loadSurfaceMappingResumeState,
   MappingDomainType,
+  saveSurfaceGeometryParameters,
   SurfaceMappingSubType,
 } from '../../engine/surfaceMappingEngine';
+import {
+  loadFieldMappingStore,
+  saveFieldMappingStoreImmediate,
+} from '../../engine/fieldMappingEngine';
+import type { FieldWorkflowStage } from '../FieldMappingModeWorkspace';
 import { DataStorageTabId } from '../OverbreakAndProjectMemoryPanel';
 import {
   EswaAppBackgroundWatermark,
@@ -62,11 +67,11 @@ export interface SurfaceMappingMainWindowProps {
   setActiveFieldWorkflowMode: (mode: 'field_mapping' | 'photo_mapping') => void;
   setResumeFieldAtLastStage: (v: boolean) => void;
   setIsFieldMappingModeOpen: (v: boolean) => void;
+  onOpenFieldAtStage?: (stage?: FieldWorkflowStage) => void;
   setIsCoreLoggingOpen: (v: boolean) => void;
   handleOpenProjectMemoryModal: (tab: DataStorageTabId) => void;
   onOpenGlobalSettings: () => void;
   onOpenFeedback?: () => void;
-  onOpenBlastCalculator?: () => void;
   onWorkspaceDataImported?: () => void;
 }
 
@@ -92,21 +97,112 @@ export const SurfaceMappingMainWindow: React.FC<SurfaceMappingMainWindowProps> =
   setActiveFieldWorkflowMode,
   setResumeFieldAtLastStage,
   setIsFieldMappingModeOpen,
+  onOpenFieldAtStage,
   setIsCoreLoggingOpen,
   handleOpenProjectMemoryModal,
   onOpenGlobalSettings,
   onOpenFeedback,
-  onOpenBlastCalculator,
   onWorkspaceDataImported,
 }) => {
   const surfaceResumeMeta = loadSurfaceMappingResumeState();
   const packageImportInputRef = useRef<HTMLInputElement | null>(null);
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
-  const [isOutcropGraphModalOpen, setIsOutcropGraphModalOpen] = useState(false);
+  const [isOutcropQuickSetupOpen, setIsOutcropQuickSetupOpen] = useState(false);
+  const [outcropLabel, setOutcropLabel] = useState('Outcrop OC-01');
+  const [outcropWidthM, setOutcropWidthM] = useState(12);
+  const [outcropHeightM, setOutcropHeightM] = useState(8);
+  const [outcropCmScaleM, setOutcropCmScaleM] = useState(1);
+  const [outcropDipDir, setOutcropDipDir] = useState(150);
+  const [outcropDipAngle, setOutcropDipAngle] = useState(78);
   const [storageNotice, setStorageNotice] = useState<{
     text: string;
     kind: 'success' | 'error';
   } | null>(null);
+
+  const openOutcropQuickDimensionSetup = () => {
+    const saved = loadSavedSurfaceGeometryParameters('ROCK_SURFACE');
+    setOutcropLabel(saved.rockSurfaceIdLabel || saved.benchNumberLabel || 'Outcrop OC-01');
+    setOutcropWidthM(Math.max(1.5, Number(saved.rockExposureWidthMeters) || 12));
+    setOutcropHeightM(Math.max(1.5, Number(saved.rockExposureHeightMeters) || 8));
+    setOutcropCmScaleM(Math.max(0.1, Number(saved.outcropGraphCmScaleMeters) || 1));
+    setOutcropDipDir(Number.isFinite(Number(saved.faceDipDirectionDeg)) ? Number(saved.faceDipDirectionDeg) : 150);
+    setOutcropDipAngle(Math.max(15, Math.min(90, Number(saved.faceDipAngleDeg) || 78)));
+    setIsOutcropQuickSetupOpen(true);
+  };
+
+  const handleLaunchOutcropWorkspace = () => {
+    const w = Math.max(1.5, Number(outcropWidthM) || 12);
+    const h = Math.max(1.5, Number(outcropHeightM) || 8);
+    const cmScale = Math.max(0.1, Number(outcropCmScaleM) || 1);
+    const dipDir = ((Number(outcropDipDir) || 0) % 360 + 360) % 360;
+    const dipAng = Math.max(15, Math.min(90, Number(outcropDipAngle) || 78));
+    const label = outcropLabel.trim() || 'Outcrop OC-01';
+
+    const existing = loadSavedSurfaceGeometryParameters('ROCK_SURFACE');
+    const nextParams = {
+      ...existing,
+      subType: 'ROCK_SURFACE' as const,
+      rockSurfaceIdLabel: label,
+      benchNumberLabel: label,
+      rockExposureWidthMeters: w,
+      rockExposureHeightMeters: h,
+      exposureLengthMeters: w,
+      outcropGraphCmScaleMeters: cmScale,
+      faceDipDirectionDeg: dipDir,
+      faceDipAngleDeg: dipAng,
+      rockSurfaceSinglePanelOnly: true,
+      rockSurfaceLayoutMode: 'SINGLE_PANEL' as const,
+      rockSurfaceLayout: 'SINGLE_PANEL' as const,
+    };
+    saveSurfaceGeometryParameters(nextParams);
+
+    const outcropStore = loadFieldMappingStore('ROCK_SURFACE', 'tunnel');
+    const updatedStore = {
+      ...outcropStore,
+      projects: outcropStore.projects.map((p) =>
+        p.id === outcropStore.activeProjectId
+          ? {
+              ...p,
+              locations: p.locations.map((loc) =>
+                loc.id === outcropStore.activeLocationId
+                  ? {
+                      ...loc,
+                      name: label,
+                      shape: 'rectangular' as const,
+                      widthM: w,
+                      heightM: h,
+                      wallHeightM: h,
+                      defaultDriveAzimuth: dipDir,
+                      mappingDomain: 'ROCK_SURFACE' as const,
+                    }
+                  : loc
+              ),
+            }
+          : p
+      ),
+      rounds: outcropStore.rounds.map((r) =>
+        r.id === outcropStore.activeRoundId
+          ? {
+              ...r,
+              pullLengthMeters: w,
+              tunnelDriveDirection: dipDir,
+              mappingDomain: 'ROCK_SURFACE' as const,
+            }
+          : r
+      ),
+    };
+    saveFieldMappingStoreImmediate(updatedStore, 'ROCK_SURFACE', 'tunnel');
+
+    setIsOutcropQuickSetupOpen(false);
+    handleSwitchMappingDomain('ROCK_SURFACE');
+    setActiveFieldWorkflowMode('field_mapping');
+    setResumeFieldAtLastStage(false);
+    if (onOpenFieldAtStage) {
+      onOpenFieldAtStage('field_canvas');
+    } else {
+      setIsFieldMappingModeOpen(true);
+    }
+  };
 
   const handleQuickImport = async (file: File) => {
     try {
@@ -212,22 +308,6 @@ export const SurfaceMappingMainWindow: React.FC<SurfaceMappingMainWindowProps> =
           </button>
         )}
 
-        {onOpenBlastCalculator && (
-          <button
-            type="button"
-            onClick={onOpenBlastCalculator}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-white/95 border text-slate-800 shadow-sm transition-all cursor-pointer active:scale-95 hover:bg-stone-50 whitespace-nowrap shrink-0"
-            style={{ borderColor: palette.primaryHex + '45' }}
-            title="Open Standalone Next-Blast Clearance & Stand-Up Time Calculator"
-          >
-            <Calculator
-              className="w-4 h-4"
-              style={{ color: palette.accentIconColor }}
-            />
-            <span className="font-semibold">Blast Calc</span>
-          </button>
-        )}
-
         <button
           type="button"
           onClick={onOpenGlobalSettings}
@@ -303,25 +383,21 @@ export const SurfaceMappingMainWindow: React.FC<SurfaceMappingMainWindowProps> =
               </span>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                {selectedSurfaceSubType === 'ROCK_SURFACE' && (
-                  <button
-                    type="button"
-                    onClick={() => setIsOutcropGraphModalOpen(true)}
-                    className="px-2.5 py-1.5 rounded-lg font-black text-xs flex items-center justify-center gap-1.5 bg-purple-600 hover:bg-purple-500 text-white shadow-sm border border-purple-400 transition-all cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
-                    title="Open Outcrop Geological Graph Sheet (1 cm scale, boundary polygon & Cam Loch legend)"
-                  >
-                    <Ruler className="w-3.5 h-3.5" />
-                    <span>Graph Sheet</span>
-                  </button>
-                )}
-
                 <button
                   type="button"
                   onClick={() => {
+                    if (selectedSurfaceSubType === 'ROCK_SURFACE') {
+                      openOutcropQuickDimensionSetup();
+                      return;
+                    }
                     handleSwitchMappingDomain(selectedSurfaceSubType);
                     setActiveFieldWorkflowMode('field_mapping');
                     setResumeFieldAtLastStage(false);
-                    setIsFieldMappingModeOpen(true);
+                    if (onOpenFieldAtStage) {
+                      onOpenFieldAtStage(undefined);
+                    } else {
+                      setIsFieldMappingModeOpen(true);
+                    }
                   }}
                   className="px-2.5 py-1.5 rounded-lg font-bold text-xs flex items-center justify-center gap-1 bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-300 transition-all cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
                   title="Open Surface Mapping (Start Fresh)"
@@ -335,7 +411,11 @@ export const SurfaceMappingMainWindow: React.FC<SurfaceMappingMainWindowProps> =
                     handleSwitchMappingDomain(selectedSurfaceSubType);
                     setActiveFieldWorkflowMode('field_mapping');
                     setResumeFieldAtLastStage(true);
-                    setIsFieldMappingModeOpen(true);
+                    if (onOpenFieldAtStage) {
+                      onOpenFieldAtStage(undefined);
+                    } else {
+                      setIsFieldMappingModeOpen(true);
+                    }
                   }}
                   className="px-3 py-1.5 rounded-lg font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-[0_8px_24px_-4px_rgba(0,0,0,0.28)] transition-all cursor-pointer border-2 shrink-0 active:scale-95 whitespace-nowrap"
                   style={{
@@ -389,28 +469,6 @@ export const SurfaceMappingMainWindow: React.FC<SurfaceMappingMainWindowProps> =
                 })}
               </div>
             </div>
-
-            {/* Dedicated Outcrop Graph Sheet Quick Banner when Outcrop is selected */}
-            {selectedSurfaceSubType === 'ROCK_SURFACE' && (
-              <div className="pt-2 border-t border-purple-200/80 flex items-center justify-between gap-2 text-left bg-purple-50/80 p-2.5 rounded-xl border border-purple-200">
-                <div className="min-w-0">
-                  <div className="text-xs font-black text-purple-900 flex items-center gap-1.5">
-                    <Ruler className="w-3.5 h-3.5 text-purple-600 shrink-0" />
-                    <span>Outcrop Graph Sheet (Cam Loch Standard)</span>
-                  </div>
-                  <div className="text-[10.5px] text-purple-700 font-medium truncate">
-                    1 cm Grid Scale · Boundary Polygon Tool · Stacked Right Legend &amp; Bottom-Right Title Block
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsOutcropGraphModalOpen(true)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-black bg-purple-600 hover:bg-purple-500 text-white shadow-sm transition-all cursor-pointer whitespace-nowrap shrink-0 active:scale-95"
-                >
-                  Launch Graph Sheet
-                </button>
-              </div>
-            )}
           </div>
 
           {/* 2. Geological & Geotechnical Core Logging */}
@@ -592,10 +650,153 @@ export const SurfaceMappingMainWindow: React.FC<SurfaceMappingMainWindowProps> =
         </div>
       </div>
 
-      <OutcropGraphMappingModal
-        isOpen={isOutcropGraphModalOpen}
-        onClose={() => setIsOutcropGraphModalOpen(false)}
-      />
+      {/* Quick Outcrop Dimension & Millimeter Graph Scale Setup Modal */}
+      {isOutcropQuickSetupOpen && (
+        <div
+          onClick={() => setIsOutcropQuickSetupOpen(false)}
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-5 text-left text-slate-100 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Ruler className="w-4 h-4 text-cyan-400" />
+                <h3 className="text-sm font-bold text-white">
+                  Outcrop Graph Canvas Setup
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsOutcropQuickSetupOpen(false)}
+                className="text-xs font-bold text-slate-400 hover:text-white px-2 py-1 rounded cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Outcrop Exposure ID
+                </label>
+                <input
+                  type="text"
+                  value={outcropLabel}
+                  onChange={(e) => setOutcropLabel(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Width Wr (m)
+                  </label>
+                  <input
+                    type="number"
+                    min={1.5}
+                    step={0.5}
+                    value={outcropWidthM}
+                    onChange={(e) => setOutcropWidthM(parseFloat(e.target.value) || 0)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono font-bold text-white tabular-nums focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Height Hr (m)
+                  </label>
+                  <input
+                    type="number"
+                    min={1.5}
+                    step={0.5}
+                    value={outcropHeightM}
+                    onChange={(e) => setOutcropHeightM(parseFloat(e.target.value) || 0)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono font-bold text-white tabular-nums focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  Millimeter Graph Grid Scale (1 cm Box = X Meters)
+                </label>
+                <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                  {[0.5, 1, 2, 5, 10].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setOutcropCmScaleM(preset)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-mono font-bold border cursor-pointer transition-colors ${
+                        outcropCmScaleM === preset
+                          ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                          : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-500'
+                      }`}
+                    >
+                      1cm = {preset}m
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="number"
+                  min={0.1}
+                  step={0.5}
+                  value={outcropCmScaleM}
+                  onChange={(e) => setOutcropCmScaleM(parseFloat(e.target.value) || 1)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-sm font-mono font-bold text-cyan-300 tabular-nums focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Face Dip Direction (°)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={360}
+                    value={outcropDipDir}
+                    onChange={(e) => setOutcropDipDir(parseFloat(e.target.value) || 0)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono font-bold text-amber-300 tabular-nums focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Face Dip Angle (°)
+                  </label>
+                  <input
+                    type="number"
+                    min={15}
+                    max={90}
+                    value={outcropDipAngle}
+                    onChange={(e) => setOutcropDipAngle(parseFloat(e.target.value) || 78)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono font-bold text-amber-300 tabular-nums focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setIsOutcropQuickSetupOpen(false)}
+                className="px-4 py-2 rounded-lg text-xs font-bold text-slate-300 hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleLaunchOutcropWorkspace}
+                className="px-4 py-2 rounded-lg text-xs font-black bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer shadow-md"
+              >
+                Open Outcrop Canvas
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 };

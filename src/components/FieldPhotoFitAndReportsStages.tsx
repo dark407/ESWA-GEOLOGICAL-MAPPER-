@@ -6441,16 +6441,16 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
   const rightWallH = Math.max(1.5, faceGeom.splHeightM || heightH * 0.55);
   const crownArcM = Math.max(spanW, Number((faceGeom.crownLengthM || spanW * 1.22).toFixed(1)));
 
-  // Page 1 Face Box: Utilizes the full A4 vertical middle body (880x960 viewBox) while adapting to W:H aspect ratio
-  const p1SvgW = 880;
-  const p1SvgH = 960;
-  const p1MaxW = isVertShaft ? 740 : 810;
-  const p1MaxH = isVertShaft ? 740 : 860;
+  // Page 1 Face Box: Uses wide 1200x560 Horizontal Landscape for Surface Mapping or 880x960 Vertical Portrait for Tunnel/Shaft
+  const p1SvgW = isSurface ? 1200 : 880;
+  const p1SvgH = isSurface ? 560 : 960;
+  const p1MaxW = isSurface ? 1060 : isVertShaft ? 740 : 810;
+  const p1MaxH = isSurface ? 468 : isVertShaft ? 740 : 860;
   const p1Scale = Math.min(p1MaxW / spanW, p1MaxH / heightH);
-  const p1FaceW = Math.max(380, Number((spanW * p1Scale).toFixed(1)));
-  const p1FaceH = isVertShaft ? p1FaceW : Math.max(380, Number((heightH * p1Scale).toFixed(1)));
+  const p1FaceW = Math.max(isSurface ? 420 : 380, Number((spanW * p1Scale).toFixed(1)));
+  const p1FaceH = isVertShaft ? p1FaceW : Math.max(isSurface ? 260 : 380, Number((heightH * p1Scale).toFixed(1)));
   const p1FaceX = Number(((p1SvgW - p1FaceW) / 2).toFixed(1));
-  const p1FaceY = Number((46 + (p1MaxH - p1FaceH) / 2).toFixed(1));
+  const p1FaceY = Number(((isSurface ? 36 : 46) + (p1MaxH - p1FaceH) / 2).toFixed(1));
 
   // Page 2 Layout: Crown on TOP, Left Wall & Right Wall in BOTTOM side-by-side (adapted to tunnel shape & size, 880x960 viewBox)
   const p2SvgW = 880;
@@ -6594,7 +6594,7 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
         if (pngUrl) {
           const imgEl = document.createElement('img');
           imgEl.src = pngUrl;
-          imgEl.setAttribute('width', '700');
+          imgEl.setAttribute('width', isSurface ? '980' : '700');
           imgEl.style.maxWidth = '100%';
           imgEl.style.height = 'auto';
           imgEl.style.border = '1px solid #0f172a';
@@ -6618,7 +6618,7 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
         <meta charset="utf-8" />
         <title>${activeLocation.name} - 2-Page 2D Photo Report</title>
         <style>
-          @page { size: A4 portrait; margin: 8mm; }
+          @page { size: ${isSurface ? 'A4 landscape' : 'A4 portrait'}; margin: 8mm; }
           body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; font-size: 8.5pt; }
           table { width: 100%; border-collapse: collapse; margin-bottom: 3pt; }
           th, td { border: 1px solid #0f172a; padding: 2.5pt 4pt; font-size: 8pt; }
@@ -6657,9 +6657,9 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
 
     const buildPhotoReportCanvas = (pngUrl: string | null, pageNum: 1 | 2): Promise<HTMLCanvasElement> => {
       return new Promise((resolve) => {
-        const DPI_SCALE = 2.0; // Supersample 1240x1754 -> 2480x3508 (True 300 DPI ISO A4 Portrait)
-        const W = 1240;
-        const H = 1754;
+        const DPI_SCALE = 2.0; // True 300 DPI ISO A4 Landscape (3508x2480) for Surface or Portrait (2480x3508) for Tunnel
+        const W = isSurface ? 1754 : 1240;
+        const H = isSurface ? 1240 : 1754;
         const canvas = document.createElement('canvas');
         canvas.width = Math.round(W * DPI_SCALE);
         canvas.height = Math.round(H * DPI_SCALE);
@@ -6680,13 +6680,13 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
         ctx.font = 'bold 18px Arial';
         ctx.textAlign = 'center';
         ctx.fillText(
-          `2D TUNNEL PHOTOGRAPH REPORT — ${activeProject.projectName} (${activeLocation.name}) [Page ${pageNum}/2]`,
+          `${isSurface ? '2D SURFACE EXPOSURE PHOTOGRAPH REPORT' : '2D TUNNEL PHOTOGRAPH REPORT'} — ${activeProject.projectName} (${activeLocation.name}) [Page ${pageNum}/2]`,
           W / 2,
           62
         );
         ctx.font = 'bold 13px Arial';
         ctx.fillText(
-          `Client/Cons: ${activeProject.clientName || '-'} / ${activeProject.consultantName || '-'}   |   CH ${activeRound.chainageFrom}–${activeRound.chainageTo}m (Pull ${pullM.toFixed(1)}m)   |   ${activeLocation.shape.toUpperCase()} (${spanW.toFixed(1)}m×${heightH.toFixed(1)}m)`,
+          `Client/Cons: ${activeProject.clientName || '-'} / ${activeProject.consultantName || '-'}   |   ${domainMap.stationPrefix} ${stationFrom}–${stationTo}m (Span ${pullM.toFixed(1)}m)   |   ${activeLocation.shape.replace(/_/g, ' ').toUpperCase()} (${spanW.toFixed(1)}m×${heightH.toFixed(1)}m)`,
           W / 2,
           96
         );
@@ -6730,7 +6730,7 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
     exportCanvasesAsPdfDocument(
       [c1, c2],
       `RD_${activeRound.chainageFrom}_${activeRound.chainageTo}_2D_Photo_Report.pdf`,
-      'portrait'
+      isSurface ? 'landscape' : 'portrait'
     );
   };
 
@@ -6980,7 +6980,7 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
             <div className="flex items-center gap-2">
               <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-mono font-bold uppercase">
                 {isSurface
-                  ? `2-Page 2D Surface Photo Report • ${mappingDomain} MAPPING • Each Page Each Photo`
+                  ? `2-Page 2D Surface Photo Report • ${mappingDomain} MAPPING • A4 Horizontal Landscape`
                   : 'Simple 2-Page 2D Photo Report • Page 1: Tunnel Face Photo • Page 2: Crown (Top) + Left & Right Wall'}
               </span>
             </div>
@@ -7214,7 +7214,11 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
            ===================================================================== */}
         <div
           id="field-photo-report-page-1"
-          className="w-full max-w-[210mm] min-h-[297mm] mx-auto bg-white text-slate-950 rounded-sm shadow-2xl border-2 border-slate-900 p-2.5 sm:p-3.5 flex flex-col justify-between gap-1.5 print:w-[210mm] print:min-h-[297mm] print:shadow-none print:break-after-page"
+          className={`w-full mx-auto bg-white text-slate-950 rounded-sm shadow-2xl border-2 border-slate-900 p-2.5 sm:p-3.5 flex flex-col justify-between gap-1.5 print:shadow-none print:break-after-page ${
+            isSurface
+              ? 'max-w-[297mm] min-h-[210mm] surface-landscape-page print:w-[297mm] print:min-h-[210mm]'
+              : 'max-w-[210mm] min-h-[297mm] print:w-[210mm] print:min-h-[297mm]'
+          }`}
         >
           {/* TOP: Compact Basic Details (Small in size, zero wasted space) */}
           {renderCompactTopBasicDetails(1)}
@@ -7237,8 +7241,8 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
                     <span className="text-cyan-800">1A. FIELD PHOTOGRAPH (RAW)</span>
                     <span className="text-slate-500">{domainMap.stationPrefix} {stationFrom}–{stationTo}m</span>
                   </div>
-                  <div className="flex-1 min-h-[360px] flex items-center justify-center p-1 relative">
-                    <svg viewBox={`0 0 ${p1SvgW} ${p1SvgH}`} className="w-full h-full max-h-[500px]">
+                  <div className={`flex-1 flex items-center justify-center p-1 relative ${isSurface ? 'min-h-[260px]' : 'min-h-[360px]'}`}>
+                    <svg viewBox={`0 0 ${p1SvgW} ${p1SvgH}`} className={`w-full h-full ${isSurface ? 'max-h-[380px]' : 'max-h-[500px]'}`}>
                       <ReportSingleSurfacePhotoAndGeologySvg
                         panel="face"
                         location={activeLocation}
@@ -7279,8 +7283,8 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
                     <span className="text-amber-800">1B. GEOLOGICAL CAD LINE TRACE</span>
                     <span className="text-emerald-700 font-bold">{activeRound.rmrRockClass || 'RMR'} ({activeRound.rmrTotal ?? 62})</span>
                   </div>
-                  <div className="flex-1 min-h-[360px] flex items-center justify-center p-1 relative">
-                    <svg viewBox={`0 0 ${p1SvgW} ${p1SvgH}`} className="w-full h-full max-h-[500px]">
+                  <div className={`flex-1 flex items-center justify-center p-1 relative ${isSurface ? 'min-h-[260px]' : 'min-h-[360px]'}`}>
+                    <svg viewBox={`0 0 ${p1SvgW} ${p1SvgH}`} className={`w-full h-full ${isSurface ? 'max-h-[380px]' : 'max-h-[500px]'}`}>
                       <FieldMonochromeGeologicalPatterns
                         prefix="photorep-split-pat"
                         colorMode={colorMode}
@@ -7440,8 +7444,8 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
                     <span className="text-rose-800">PRE-EXCAVATION / UNSUPPORTED FACE</span>
                     <span className="text-slate-500">Day 1</span>
                   </div>
-                  <div className="flex-1 min-h-[360px] flex items-center justify-center p-1 relative">
-                    <svg viewBox={`0 0 ${p1SvgW} ${p1SvgH}`} className="w-full h-full max-h-[500px]">
+                  <div className={`flex-1 flex items-center justify-center p-1 relative ${isSurface ? 'min-h-[260px]' : 'min-h-[360px]'}`}>
+                    <svg viewBox={`0 0 ${p1SvgW} ${p1SvgH}`} className={`w-full h-full ${isSurface ? 'max-h-[380px]' : 'max-h-[500px]'}`}>
                       <ReportSingleSurfacePhotoAndGeologySvg
                         panel="face"
                         location={activeLocation}
@@ -7469,8 +7473,8 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
                     <span className="text-emerald-800">POST-STABILIZATION SUPPORTED FACE</span>
                     <span className="text-emerald-700 font-bold">Reinforced</span>
                   </div>
-                  <div className="flex-1 min-h-[360px] flex items-center justify-center p-1 relative">
-                    <svg viewBox={`0 0 ${p1SvgW} ${p1SvgH}`} className="w-full h-full max-h-[500px]">
+                  <div className={`flex-1 flex items-center justify-center p-1 relative ${isSurface ? 'min-h-[260px]' : 'min-h-[360px]'}`}>
+                    <svg viewBox={`0 0 ${p1SvgW} ${p1SvgH}`} className={`w-full h-full ${isSurface ? 'max-h-[380px]' : 'max-h-[500px]'}`}>
                       <ReportSingleSurfacePhotoAndGeologySvg
                         panel="face"
                         location={activeLocation}
@@ -7597,7 +7601,11 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
            ===================================================================== */}
         <div
           id="field-photo-report-page-2"
-          className="w-full max-w-[210mm] min-h-[297mm] mx-auto bg-white text-slate-950 rounded-sm shadow-2xl border-2 border-slate-900 p-2.5 sm:p-3.5 flex flex-col justify-between gap-1.5 print:w-[210mm] print:min-h-[297mm] print:shadow-none"
+          className={`w-full mx-auto bg-white text-slate-950 rounded-sm shadow-2xl border-2 border-slate-900 p-2.5 sm:p-3.5 flex flex-col justify-between gap-1.5 print:shadow-none ${
+            isSurface
+              ? 'max-w-[297mm] min-h-[210mm] surface-landscape-page print:w-[297mm] print:min-h-[210mm]'
+              : 'max-w-[210mm] min-h-[297mm] print:w-[210mm] print:min-h-[297mm]'
+          }`}
         >
           {/* TOP: Compact Basic Details (Small in size, zero wasted space) */}
           {renderCompactTopBasicDetails(2)}
@@ -7734,8 +7742,8 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
                         <span className="text-rose-800">2A. PRE-STABILIZATION / NATURAL EXPOSURE</span>
                         <span className="text-slate-500">{stationFrom}–{stationTo}m</span>
                       </div>
-                      <div className="flex-1 min-h-[380px] flex items-center justify-center p-1 relative">
-                        <svg viewBox={`0 0 ${p1SvgW} ${p1SvgH}`} className="w-full h-full max-h-[500px]">
+                      <div className={`flex-1 flex items-center justify-center p-1 relative ${isSurface ? 'min-h-[260px]' : 'min-h-[380px]'}`}>
+                        <svg viewBox={`0 0 ${p1SvgW} ${p1SvgH}`} className={`w-full h-full ${isSurface ? 'max-h-[380px]' : 'max-h-[500px]'}`}>
                           <ReportSingleSurfacePhotoAndGeologySvg
                             panel="face"
                             location={activeLocation}
@@ -7763,8 +7771,8 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
                         <span className="text-emerald-800">2B. STABILIZED / SOIL NAILS + MESH + SHOTCRETE</span>
                         <span className="text-emerald-700 font-bold">Reinforced</span>
                       </div>
-                      <div className="flex-1 min-h-[380px] flex items-center justify-center p-1 relative">
-                        <svg viewBox={`0 0 ${p1SvgW} ${p1SvgH}`} className="w-full h-full max-h-[500px]">
+                      <div className={`flex-1 flex items-center justify-center p-1 relative ${isSurface ? 'min-h-[260px]' : 'min-h-[380px]'}`}>
+                        <svg viewBox={`0 0 ${p1SvgW} ${p1SvgH}`} className={`w-full h-full ${isSurface ? 'max-h-[380px]' : 'max-h-[500px]'}`}>
                           <ReportSingleSurfacePhotoAndGeologySvg
                             panel="face"
                             location={activeLocation}

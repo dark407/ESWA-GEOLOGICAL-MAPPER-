@@ -213,7 +213,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             </button>
           )}
 
-          {onOpenBlastCalculator && (
+          {industryMode === 'NATM' && onOpenBlastCalculator && (
             <button
               type="button"
               onClick={onOpenBlastCalculator}

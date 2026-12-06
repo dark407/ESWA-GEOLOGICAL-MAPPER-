@@ -59,6 +59,7 @@ export interface SurfaceGeometryParameters {
   exposureHeightM?: number;
   outcropDipDeg?: number;
   outcropDipDirDeg?: number;
+  outcropGraphCmScaleMeters?: number;
 }
 
 export interface SurfacePanelLabelMap {
@@ -243,6 +244,7 @@ export function createDefaultSurfaceGeometryParameters(
       rockSurfaceLayout: 'SINGLE_PANEL',
       rockExposureWidthMeters: 12.0,
       rockExposureHeightMeters: 8.0,
+      outcropGraphCmScaleMeters: 1.0,
     };
   }
   return {

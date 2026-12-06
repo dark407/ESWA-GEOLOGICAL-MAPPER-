@@ -12,6 +12,7 @@ import {
   ZoomOut,
   Maximize2,
 } from 'lucide-react';
+import { registerEscapeHandler } from '../engine/stepBackNavigationEngine';
 import {
   BoundaryZoneRole,
   CustomTunnelProfileDefinition,
@@ -319,19 +320,6 @@ export const SimpleCadShapeBuilder: React.FC<SimpleCadShapeBuilderProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Cancel active chaining on Escape key
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setDraftStart(null);
-        setDraftArcEnd(null);
-        setDraggingEndpoint(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
   const pushHistory = useCallback((prevSegments: SimpleCadSegment[]) => {
     setHistory((h) => [...h.slice(-29), prevSegments]);
   }, []);
@@ -352,6 +340,62 @@ export const SimpleCadShapeBuilder: React.FC<SimpleCadShapeBuilderProps> = ({
       return h.slice(0, -1);
     });
   }, [draftStart, draftArcEnd]);
+
+  const simpleCadShortcutRef = useRef({
+    draggingEndpoint,
+    draftStart,
+    draftArcEnd,
+    historyLength: history.length,
+    handleUndo,
+  });
+  simpleCadShortcutRef.current = {
+    draggingEndpoint,
+    draftStart,
+    draftArcEnd,
+    historyLength: history.length,
+    handleUndo,
+  };
+
+  // Esc (capture phase) & Ctrl+Z for cancel active draft / undo last segment
+  useEffect(() => {
+    const unregisterEsc = registerEscapeHandler(
+      'simple_cad_shape_builder_esc',
+      () => {
+        const s = simpleCadShortcutRef.current;
+        if (s.draggingEndpoint) {
+          setDraggingEndpoint(null);
+          return true;
+        }
+        if (s.draftArcEnd || s.draftStart || s.historyLength > 0) {
+          s.handleUndo();
+          return true;
+        }
+        return false;
+      },
+      92
+    );
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        Boolean(target) &&
+        (target!.tagName === 'INPUT' ||
+          target!.tagName === 'TEXTAREA' ||
+          target!.tagName === 'SELECT' ||
+          target!.isContentEditable);
+      if (isTyping) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        simpleCadShortcutRef.current.handleUndo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      unregisterEsc();
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
 
   const handleClear = useCallback(() => {
     if (segments.length > 0) {
@@ -1100,6 +1144,7 @@ export const SimpleCadShapeBuilder: React.FC<SimpleCadShapeBuilderProps> = ({
             onClick={handleUndo}
             disabled={history.length === 0 && !draftStart}
             className="px-2.5 py-1.5 rounded text-xs font-bold bg-slate-800 text-slate-300 hover:bg-slate-700 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+            title="Undo (Esc / Ctrl+Z)"
           >
             <Undo2 className="w-3.5 h-3.5" />
             Undo

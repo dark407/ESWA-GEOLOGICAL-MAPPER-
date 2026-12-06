@@ -59,6 +59,13 @@ import {
   clampUcsMpa,
 } from '../engine/rockMechanicsValidator';
 import { DataRequirementLockView } from './DataRequirementLockView';
+import { FieldFemDemAnalysisStage } from './FieldFemDemAnalysisStage';
+import {
+  createDefaultExcavationRound,
+  type FieldProjectItem,
+  type FieldTunnelLocationItem,
+  type FieldExcavationRound,
+} from '../engine/fieldMappingEngine';
 
 export interface AdvancedGeologicalAnalysisModalProps {
   isOpen: boolean;
@@ -82,6 +89,10 @@ export interface AdvancedGeologicalAnalysisModalProps {
   isVerticalShaft?: boolean;
   shaftHalfSide?: 'left_half' | 'right_half';
   shaftCenterMedianStatus?: 'open' | 'closed';
+  activeProject?: FieldProjectItem;
+  activeLocation?: FieldTunnelLocationItem;
+  activeRound?: FieldExcavationRound;
+  onUpdateRound?: (updater: (prev: FieldExcavationRound) => FieldExcavationRound) => void;
   onOpenJunctionCalculator?: () => void;
   onClearJunctionFactor?: () => void;
 }
@@ -91,6 +102,7 @@ type AdvancedAnalysisTab =
   | 'WEAK_ZONE_PROJECTOR'
   | 'SEQUENTIAL_3D_RECON'
   | 'FUTURE_FORECAST'
+  | 'FEM_DEM_NUMERICAL'
   | 'WEDGE_FOS'
   | 'APPARENT_DIP_SOLVER'
   | 'APPARENT_THICKNESS_SPACING'
@@ -179,6 +191,12 @@ const SIDEBAR_CATEGORIES: SidebarCategoryGroup[] = [
     id: 'rock_mechanics',
     title: '3. Rock Mass & Support Mechanics',
     items: [
+      {
+        id: 'FEM_DEM_NUMERICAL',
+        label: 'FEM & DEM Simulation',
+        shortDesc: 'Before vs After Support Simulation',
+        icon: Activity,
+      },
       {
         id: 'HOEK_BROWN_ROCK',
         label: 'Hoek-Brown (2002)',
@@ -298,8 +316,55 @@ export const AdvancedGeologicalAnalysisModal: React.FC<AdvancedGeologicalAnalysi
   isVerticalShaft = false,
   shaftHalfSide = 'right_half',
   shaftCenterMedianStatus = 'closed',
+  activeProject,
+  activeLocation,
+  activeRound,
+  onUpdateRound,
 }) => {
   const [activeTab, setActiveTab] = useState<AdvancedAnalysisTab>('EXCAVATION_3D_LOG');
+
+  // Fallback resolution for activeProject, activeLocation, and activeRound when not directly provided
+  const resolvedProject: FieldProjectItem = useMemo(() => {
+    if (activeProject) return activeProject;
+    return {
+      id: 'default-proj',
+      projectName: settings.projectName || 'Tunnel Field Project',
+      clientName: 'Client',
+      contractorName: 'Contractor',
+      consultantName: 'Consultant',
+      createdAt: new Date().toISOString(),
+      locations: [],
+    };
+  }, [activeProject, settings.projectName]);
+
+  const resolvedLocation: FieldTunnelLocationItem = useMemo(() => {
+    if (activeLocation) return activeLocation;
+    return {
+      id: 'default-loc',
+      name: settings.tunnelName || 'Heading 1',
+      shape: 'd_shaped',
+      widthM: geometry.width || 8.5,
+      heightM: geometry.height || 7.5,
+      wallHeightM: geometry.wallHeight || 4.2,
+      crownRadiusM: geometry.crownRadius || (geometry.width || 8.5) / 2,
+      defaultDriveAzimuth: settings.driveDirection || 135,
+      defaultExcavationMode: 'NATM',
+      defaultExcavationApproach: 'full_face',
+      customGeometry: geometry,
+      customCrossSectionPoints: geometry.crossSectionPoints,
+    };
+  }, [activeLocation, settings.tunnelName, settings.driveDirection, geometry]);
+
+  const [localRound, setLocalRound] = useState<FieldExcavationRound>(() => {
+    const r = createDefaultExcavationRound('default-proj', resolvedLocation, '100.0', 3.0, 'TUNNEL');
+    if (jointSets && jointSets.length > 0) {
+      r.discontinuitySets = jointSets as any;
+    }
+    return r;
+  });
+
+  const resolvedRound = activeRound || localRound;
+  const resolvedOnUpdateRound = onUpdateRound || ((updater) => setLocalRound((prev) => updater(prev)));
 
   // Authoritative Live Data Bundle from Active Workspace
   const fedData = useMemo(() => {
@@ -2386,6 +2451,20 @@ export const AdvancedGeologicalAnalysisModal: React.FC<AdvancedGeologicalAnalysi
                         Block Classification: <strong className="text-emerald-400">{standupAndBlockAnalysis.blockClass}</strong>
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {/* ==================== 8B. INTEGRATED FEM & DEM NUMERICAL SIMULATION ==================== */}
+                {activeTab === 'FEM_DEM_NUMERICAL' && (
+                  <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2 sm:p-3 overflow-hidden shadow-xl">
+                    <FieldFemDemAnalysisStage
+                      activeProject={resolvedProject}
+                      activeLocation={resolvedLocation}
+                      activeRound={resolvedRound}
+                      mappingDomain={mappingDomain === 'tunnel' || mappingDomain === 'TUNNEL' ? 'TUNNEL' : mappingDomain}
+                      surfaceParams={surfaceParams}
+                      onUpdateRound={resolvedOnUpdateRound}
+                    />
                   </div>
                 )}
 

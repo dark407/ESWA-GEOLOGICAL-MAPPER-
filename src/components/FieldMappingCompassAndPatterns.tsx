@@ -6378,11 +6378,12 @@ export const FieldCanvasGeometryReferenceOverlay: React.FC<{
   boxY?: number;
   boxW?: number;
   boxH?: number;
-  layer: 'underlay_grid' | 'overlay_labels';
+  layer: 'underlay_grid' | 'overlay_grid' | 'overlay_labels';
   compact?: boolean;
   isActivePanel?: boolean;
   stageMode?: FieldTransformStageMode;
   mappingDomain?: 'TUNNEL' | 'BENCH' | 'TRENCH' | 'SLOPE' | 'ROCK_SURFACE';
+  graphScaleMetersPerCm?: number;
 }> = ({
   activePanel,
   location,
@@ -6396,6 +6397,7 @@ export const FieldCanvasGeometryReferenceOverlay: React.FC<{
   isActivePanel = false,
   stageMode = 'field_canvas',
   mappingDomain = 'TUNNEL',
+  graphScaleMetersPerCm = 1.0,
 }) => {
   const isSurface = mappingDomain !== 'TUNNEL';
   const effectiveLocation: FieldTunnelLocationItem = isSurface
@@ -6439,7 +6441,138 @@ export const FieldCanvasGeometryReferenceOverlay: React.FC<{
   const stepY = boxH / Math.max(0.5, panelHeightM);
   const faceSplY = bottom - (splHeightM / Math.max(0.5, tunnelH)) * boxH;
 
-  if (layer === 'underlay_grid') {
+  if (layer === 'overlay_grid' && mappingDomain !== 'ROCK_SURFACE') {
+    return null;
+  }
+
+  if (layer === 'underlay_grid' || layer === 'overlay_grid') {
+    if (mappingDomain === 'ROCK_SURFACE') {
+      const isOverlayPass = layer === 'overlay_grid';
+      const cmIntervalM = Math.max(0.1, Number(graphScaleMetersPerCm) || 1.0);
+      const cmPxX = Math.max(2, stepX * cmIntervalM);
+      const cmPxY = Math.max(2, stepY * cmIntervalM);
+      const minCmPx = Math.min(cmPxX, cmPxY);
+      const subDivs = minCmPx >= 25 ? 10 : minCmPx >= 12 ? 5 : 1;
+      const layerSlug = isOverlayPass ? 'ovl' : 'und';
+      const patternId = `outcrop-mm-grid-${layerSlug}-${round.id}-${activePanel}-${stageMode}-${Math.round(cmPxX * 10)}`;
+      const major5PatternId = `outcrop-5cm-grid-${layerSlug}-${round.id}-${activePanel}-${stageMode}-${Math.round(cmPxX * 10)}`;
+
+      return (
+        <g className="pointer-events-none" opacity={isOverlayPass ? 0.55 : 1}>
+          <defs>
+            <pattern
+              id={patternId}
+              x={left}
+              y={bottom}
+              width={cmPxX}
+              height={cmPxY}
+              patternUnits="userSpaceOnUse"
+            >
+              {subDivs > 1 && Array.from({ length: subDivs }).map((_, idx) => {
+                if (idx === 0) return null;
+                const isHalfCm = subDivs === 10 && idx === 5;
+                if (isOverlayPass && !isHalfCm) return null;
+                const sx = (cmPxX / subDivs) * idx;
+                const sy = (cmPxY / subDivs) * idx;
+                const mmStroke = isHalfCm
+                  ? isOverlayPass
+                    ? 'rgba(14, 116, 144, 0.28)'
+                    : 'rgba(14, 116, 144, 0.34)'
+                  : 'rgba(14, 116, 144, 0.16)';
+                return (
+                  <React.Fragment key={idx}>
+                    <line
+                      x1={sx}
+                      y1={0}
+                      x2={sx}
+                      y2={cmPxY}
+                      stroke={mmStroke}
+                      strokeWidth={isHalfCm ? '0.9' : '0.55'}
+                    />
+                    <line
+                      x1={0}
+                      y1={sy}
+                      x2={cmPxX}
+                      y2={sy}
+                      stroke={mmStroke}
+                      strokeWidth={isHalfCm ? '0.9' : '0.55'}
+                    />
+                  </React.Fragment>
+                );
+              })}
+              {/* 1 cm Major Grid Lines */}
+              <rect
+                x="0"
+                y="0"
+                width={cmPxX}
+                height={cmPxY}
+                fill="none"
+                stroke={isOverlayPass ? 'rgba(14, 116, 144, 0.56)' : 'rgba(14, 116, 144, 0.58)'}
+                strokeWidth={isOverlayPass ? '1.15' : '1.2'}
+              />
+            </pattern>
+            <pattern
+              id={major5PatternId}
+              x={left}
+              y={bottom}
+              width={cmPxX * 5}
+              height={cmPxY * 5}
+              patternUnits="userSpaceOnUse"
+            >
+              {/* 5 cm Accent Grid Lines */}
+              <rect
+                x="0"
+                y="0"
+                width={cmPxX * 5}
+                height={cmPxY * 5}
+                fill="none"
+                stroke={isOverlayPass ? 'rgba(3, 105, 161, 0.72)' : 'rgba(3, 105, 161, 0.75)'}
+                strokeWidth={isOverlayPass ? '1.6' : '1.7'}
+              />
+            </pattern>
+          </defs>
+
+          <rect
+            x={left}
+            y={top}
+            width={boxW}
+            height={boxH}
+            fill={`url(#${patternId})`}
+          />
+          <rect
+            x={left}
+            y={top}
+            width={boxW}
+            height={boxH}
+            fill={`url(#${major5PatternId})`}
+          />
+          {/* Subtle Reference Crosshairs at Center (underlay only) */}
+          {!isOverlayPass && (
+            <>
+              <line
+                x1={cx}
+                y1={top}
+                x2={cx}
+                y2={bottom}
+                stroke="rgba(2, 132, 199, 0.28)"
+                strokeWidth="1.1"
+                strokeDasharray="8,4"
+              />
+              <line
+                x1={left}
+                y1={cy}
+                x2={right}
+                y2={cy}
+                stroke="rgba(2, 132, 199, 0.28)"
+                strokeWidth="1.1"
+                strokeDasharray="8,4"
+              />
+            </>
+          )}
+        </g>
+      );
+    }
+
     return (
       <g className="pointer-events-none">
         {/* Center Line (CL) and SPL inside panel */}
@@ -6544,6 +6677,438 @@ export const FieldCanvasGeometryReferenceOverlay: React.FC<{
   const oppDrive = (normDrive + 180) % 360;
   const rightAz = (normDrive + 90) % 360;
   const leftAz = (normDrive + 270) % 360;
+
+  // Outcrop Graph Canvas Mode: Sharp Rectangular Border with 4-Sided Graduated Metric Rulers
+  if (mappingDomain === 'ROCK_SURFACE') {
+    const cmIntervalM = Math.max(0.1, Number(graphScaleMetersPerCm) || 1.0);
+    const cmPxX = Math.max(2, stepX * cmIntervalM);
+    const cmPxY = Math.max(2, stepY * cmIntervalM);
+    const minCmPx = Math.min(cmPxX, cmPxY);
+    const subDivs = minCmPx >= 25 ? 10 : minCmPx >= 12 ? 5 : 1;
+    const topRulerH = compact ? 16 : 22;
+    const bottomRulerH = compact ? 14 : 20;
+    const leftRulerW = compact ? 28 : 38;
+    const rightRulerW = compact ? 26 : 36;
+    const labelFontSize = compact ? 8 : 9.5;
+    const headerFontSize = compact ? 10 : 11.5;
+
+    const totalCmX = panelWidthM / cmIntervalM;
+    const totalCmY = panelHeightM / cmIntervalM;
+    const xLabelEveryCm = Math.max(1, Math.ceil(32 / Math.max(1, cmPxX)));
+    const yLabelEveryCm = Math.max(1, Math.ceil(22 / Math.max(1, cmPxY)));
+
+    const horizRulerTicks: { m: number; x: number; showLabel: boolean; isMajor5: boolean }[] = [];
+    const maxCmK_X = Math.floor(totalCmX + 1e-6);
+    for (let k = 0; k <= maxCmK_X; k += 1) {
+      const mVal = Number((k * cmIntervalM).toFixed(2));
+      const xPos = left + k * cmPxX;
+      if (xPos <= right + 0.5) {
+        horizRulerTicks.push({
+          m: mVal,
+          x: xPos,
+          showLabel:
+            k % xLabelEveryCm === 0 ||
+            (k === maxCmK_X && (maxCmK_X % xLabelEveryCm) * cmPxX >= 28),
+          isMajor5: k % 5 === 0,
+        });
+      }
+    }
+
+    const horizSubTicks: { x: number; isHalfCm: boolean }[] = [];
+    if (subDivs > 1 && cmPxX >= 14) {
+      const totalSubX = Math.floor(totalCmX * subDivs + 1e-6);
+      for (let s = 1; s <= totalSubX; s += 1) {
+        if (s % subDivs === 0) continue;
+        const xPos = left + (s * cmPxX) / subDivs;
+        if (xPos <= right - 0.5) {
+          horizSubTicks.push({
+            x: xPos,
+            isHalfCm: subDivs === 10 && s % 5 === 0,
+          });
+        }
+      }
+    }
+
+    const vertRulerTicks: { m: number; y: number; showLabel: boolean; isMajor5: boolean }[] = [];
+    const maxCmK_Y = Math.floor(totalCmY + 1e-6);
+    for (let k = 0; k <= maxCmK_Y; k += 1) {
+      const mVal = Number((k * cmIntervalM).toFixed(2));
+      const yPos = bottom - k * cmPxY;
+      if (yPos >= top - 0.5) {
+        vertRulerTicks.push({
+          m: mVal,
+          y: yPos,
+          showLabel:
+            k % yLabelEveryCm === 0 ||
+            (k === maxCmK_Y && (maxCmK_Y % yLabelEveryCm) * cmPxY >= 18),
+          isMajor5: k % 5 === 0,
+        });
+      }
+    }
+
+    const vertSubTicks: { y: number; isHalfCm: boolean }[] = [];
+    if (subDivs > 1 && cmPxY >= 14) {
+      const totalSubY = Math.floor(totalCmY * subDivs + 1e-6);
+      for (let s = 1; s <= totalSubY; s += 1) {
+        if (s % subDivs === 0) continue;
+        const yPos = bottom - (s * cmPxY) / subDivs;
+        if (yPos >= top + 0.5) {
+          vertSubTicks.push({
+            y: yPos,
+            isHalfCm: subDivs === 10 && s % 5 === 0,
+          });
+        }
+      }
+    }
+
+    const scaleBarCmCount = cmPxX < 18 ? 5 : cmPxX < 35 ? 2 : 1;
+    const scaleBarPx = Math.min(boxW * 0.35, cmPxX * scaleBarCmCount);
+    const scaleBarMeters = Number((cmIntervalM * scaleBarCmCount).toFixed(2));
+    const rulerBg = 'rgba(248, 250, 252, 0.96)';
+
+    return (
+      <g
+        className="pointer-events-none select-none"
+        fontFamily="IBM Plex Mono, monospace"
+        style={{ fontVariantNumeric: 'tabular-nums' }}
+      >
+        {/* Top Ruler Strip */}
+        <rect
+          x={left}
+          y={top - topRulerH}
+          width={boxW}
+          height={topRulerH}
+          fill={rulerBg}
+          stroke="#0F172A"
+          strokeWidth="1.2"
+        />
+        {horizSubTicks.map((st, idx) => (
+          <line
+            key={`top-sub-${idx}`}
+            x1={st.x}
+            y1={top - (st.isHalfCm ? topRulerH * 0.3 : topRulerH * 0.18)}
+            x2={st.x}
+            y2={top}
+            stroke={st.isHalfCm ? '#475569' : '#94A3B8'}
+            strokeWidth={st.isHalfCm ? '1' : '0.7'}
+          />
+        ))}
+        {horizRulerTicks.map((tk, idx) => (
+          <g key={`top-tk-${idx}`}>
+            <line
+              x1={tk.x}
+              y1={top - (tk.isMajor5 ? topRulerH * 0.52 : topRulerH * 0.38)}
+              x2={tk.x}
+              y2={top}
+              stroke="#0F172A"
+              strokeWidth={tk.isMajor5 ? '1.6' : '1.15'}
+            />
+            {tk.showLabel && (
+              <text
+                x={idx === 0 ? tk.x + 2.5 : tk.x > right - 14 ? tk.x - 2 : tk.x}
+                y={top - topRulerH + (compact ? 7.5 : 9.5)}
+                textAnchor={
+                  idx === 0
+                    ? 'start'
+                    : tk.x > right - 14
+                    ? 'end'
+                    : 'middle'
+                }
+                fontSize={labelFontSize}
+                fontWeight={tk.isMajor5 ? '900' : '700'}
+                fill="#0F172A"
+              >
+                {tk.m}m
+              </text>
+            )}
+          </g>
+        ))}
+
+        {/* Bottom Ruler Strip */}
+        <rect
+          x={left}
+          y={bottom}
+          width={boxW}
+          height={bottomRulerH}
+          fill={rulerBg}
+          stroke="#0F172A"
+          strokeWidth="1.2"
+        />
+        {horizSubTicks.map((st, idx) => (
+          <line
+            key={`bot-sub-${idx}`}
+            x1={st.x}
+            y1={bottom}
+            x2={st.x}
+            y2={bottom + (st.isHalfCm ? bottomRulerH * 0.32 : bottomRulerH * 0.2)}
+            stroke={st.isHalfCm ? '#475569' : '#94A3B8'}
+            strokeWidth={st.isHalfCm ? '1' : '0.7'}
+          />
+        ))}
+        {horizRulerTicks.map((tk, idx) => (
+          <g key={`bot-tk-${idx}`}>
+            <line
+              x1={tk.x}
+              y1={bottom}
+              x2={tk.x}
+              y2={bottom + (tk.isMajor5 ? bottomRulerH * 0.52 : bottomRulerH * 0.38)}
+              stroke="#0F172A"
+              strokeWidth={tk.isMajor5 ? '1.6' : '1.15'}
+            />
+            {tk.showLabel && (
+              <text
+                x={idx === 0 ? tk.x + 2.5 : tk.x > right - 14 ? tk.x - 2 : tk.x}
+                y={bottom + bottomRulerH - (compact ? 2.5 : 4)}
+                textAnchor={
+                  idx === 0
+                    ? 'start'
+                    : tk.x > right - 14
+                    ? 'end'
+                    : 'middle'
+                }
+                fontSize={labelFontSize}
+                fontWeight={tk.isMajor5 ? '900' : '700'}
+                fill="#0F172A"
+              >
+                {tk.m}m
+              </text>
+            )}
+          </g>
+        ))}
+
+        {/* Left Side Ruler Strip */}
+        <rect
+          x={left - leftRulerW}
+          y={top}
+          width={leftRulerW}
+          height={boxH}
+          fill={rulerBg}
+          stroke="#0F172A"
+          strokeWidth="1.2"
+        />
+        {vertSubTicks.map((st, idx) => (
+          <line
+            key={`left-sub-${idx}`}
+            x1={left - (st.isHalfCm ? 6 : 3.5)}
+            y1={st.y}
+            x2={left}
+            y2={st.y}
+            stroke={st.isHalfCm ? '#475569' : '#94A3B8'}
+            strokeWidth={st.isHalfCm ? '1' : '0.7'}
+          />
+        ))}
+        {vertRulerTicks.map((tk, idx) => (
+          <g key={`left-tk-${idx}`}>
+            <line
+              x1={left - (tk.isMajor5 ? 10 : 7)}
+              y1={tk.y}
+              x2={left}
+              y2={tk.y}
+              stroke="#0F172A"
+              strokeWidth={tk.isMajor5 ? '1.6' : '1.15'}
+            />
+            {tk.showLabel && (
+              <text
+                x={left - (tk.isMajor5 ? 12 : 9)}
+                y={idx === 0 ? tk.y - 2 : tk.y < top + 10 ? tk.y + 7.5 : tk.y + 3}
+                textAnchor="end"
+                fontSize={labelFontSize}
+                fontWeight={tk.isMajor5 ? '900' : '700'}
+                fill="#0F172A"
+              >
+                {tk.m}m
+              </text>
+            )}
+          </g>
+        ))}
+
+        {/* Right Side Ruler Strip */}
+        <rect
+          x={right}
+          y={top}
+          width={rightRulerW}
+          height={boxH}
+          fill={rulerBg}
+          stroke="#0F172A"
+          strokeWidth="1.2"
+        />
+        {vertSubTicks.map((st, idx) => (
+          <line
+            key={`right-sub-${idx}`}
+            x1={right}
+            y1={st.y}
+            x2={right + (st.isHalfCm ? 6 : 3.5)}
+            y2={st.y}
+            stroke={st.isHalfCm ? '#475569' : '#94A3B8'}
+            strokeWidth={st.isHalfCm ? '1' : '0.7'}
+          />
+        ))}
+        {vertRulerTicks.map((tk, idx) => (
+          <g key={`right-tk-${idx}`}>
+            <line
+              x1={right}
+              y1={tk.y}
+              x2={right + (tk.isMajor5 ? 10 : 7)}
+              y2={tk.y}
+              stroke="#0F172A"
+              strokeWidth={tk.isMajor5 ? '1.6' : '1.15'}
+            />
+            {tk.showLabel && (
+              <text
+                x={right + (tk.isMajor5 ? 12 : 9)}
+                y={idx === 0 ? tk.y - 2 : tk.y < top + 10 ? tk.y + 7.5 : tk.y + 3}
+                textAnchor="start"
+                fontSize={labelFontSize}
+                fontWeight={tk.isMajor5 ? '900' : '700'}
+                fill="#0F172A"
+              >
+                {tk.m}m
+              </text>
+            )}
+          </g>
+        ))}
+
+        {/* 4 Corner Ruler Junction Boxes */}
+        <rect
+          x={left - leftRulerW}
+          y={top - topRulerH}
+          width={leftRulerW}
+          height={topRulerH}
+          fill="#E2E8F0"
+          stroke="#0F172A"
+          strokeWidth="1.2"
+        />
+        <text
+          x={left - leftRulerW / 2}
+          y={top - topRulerH / 2 + 3.5}
+          textAnchor="middle"
+          fontSize={compact ? '7.5' : '8.5'}
+          fontWeight="900"
+          fill="#0F172A"
+        >
+          1cm
+        </text>
+
+        <rect
+          x={right}
+          y={top - topRulerH}
+          width={rightRulerW}
+          height={topRulerH}
+          fill="#E2E8F0"
+          stroke="#0F172A"
+          strokeWidth="1.2"
+        />
+        <text
+          x={right + rightRulerW / 2}
+          y={top - topRulerH / 2 + 3.5}
+          textAnchor="middle"
+          fontSize={compact ? '7.5' : '8.5'}
+          fontWeight="900"
+          fill="#0F172A"
+        >
+          mm
+        </text>
+
+        <rect
+          x={left - leftRulerW}
+          y={bottom}
+          width={leftRulerW}
+          height={bottomRulerH}
+          fill="#E2E8F0"
+          stroke="#0F172A"
+          strokeWidth="1.2"
+        />
+        <text
+          x={left - leftRulerW / 2}
+          y={bottom + bottomRulerH / 2 + 3}
+          textAnchor="middle"
+          fontSize={compact ? '7.5' : '8.5'}
+          fontWeight="900"
+          fill="#0F172A"
+        >
+          0,0
+        </text>
+
+        <rect
+          x={right}
+          y={bottom}
+          width={rightRulerW}
+          height={bottomRulerH}
+          fill="#E2E8F0"
+          stroke="#0F172A"
+          strokeWidth="1.2"
+        />
+        <text
+          x={right + rightRulerW / 2}
+          y={bottom + bottomRulerH / 2 + 3}
+          textAnchor="middle"
+          fontSize={compact ? '7.5' : '8.5'}
+          fontWeight="900"
+          fill="#0F172A"
+        >
+          m
+        </text>
+
+        {/* Sharp Rectangular Outer Border */}
+        <rect
+          x={left}
+          y={top}
+          width={boxW}
+          height={boxH}
+          fill="none"
+          stroke={isActivePanel ? '#0284C7' : '#0F172A'}
+          strokeWidth="2.2"
+        />
+
+        {/* Top Graph Sheet Title & Scale Header */}
+        <text
+          x={cx}
+          y={top - topRulerH - (compact ? 8 : 11)}
+          textAnchor="middle"
+          fontSize={headerFontSize}
+          fontWeight="900"
+          fill="#0F172A"
+          stroke={haloColor}
+          strokeWidth="3"
+          paintOrder="stroke"
+        >
+          {`OUTCROP GRAPH · ${panelWidthM.toFixed(1)}m W × ${panelHeightM.toFixed(1)}m H · 1 cm = ${cmIntervalM} m (${subDivs} div) · DIP DIR ${String(normDrive).padStart(3, '0')}°`}
+        </text>
+
+        {/* Bottom Graphic Scale Bar & Dimensions */}
+        {!compact && (
+          <g transform={`translate(${left}, ${bottom + bottomRulerH + 10})`}>
+            <rect x={0} y={0} width={scaleBarPx} height={5} fill="#0F172A" />
+            <rect
+              x={0}
+              y={0}
+              width={scaleBarPx / 2}
+              height={5}
+              fill="#FFFFFF"
+              stroke="#0F172A"
+              strokeWidth="1"
+            />
+            <text x={scaleBarPx + 8} y={5} fontSize="10" fontWeight="800" fill="#0F172A" stroke={haloColor} strokeWidth="2.5" paintOrder="stroke">
+              {`0 — ${scaleBarMeters}m (${scaleBarCmCount} cm)`}
+            </text>
+            <text
+              x={boxW}
+              y={5}
+              textAnchor="end"
+              fontSize="10"
+              fontWeight="800"
+              fill={tickColor}
+              stroke={haloColor}
+              strokeWidth="2.5"
+              paintOrder="stroke"
+            >
+              {`SPAN W = ${panelWidthM.toFixed(2)}m · HEIGHT H = ${panelHeightM.toFixed(2)}m`}
+            </text>
+          </g>
+        )}
+      </g>
+    );
+  }
 
   if (activePanel === 'face') {
     if (isVerticalShaftLocation(effectiveLocation)) {

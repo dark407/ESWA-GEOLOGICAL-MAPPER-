@@ -29,6 +29,8 @@ import {
   computeFieldQValue,
   computeFieldRmrValue,
   computeJunctionGeotechnicalAdjustments,
+  computePanelCanvasGeometry,
+  computeTraceInlineLabelPlacements,
   computeTraceLengthMeters,
   computeTraceScreenDipTickVector,
   buildSmoothSvgPath,
@@ -41,6 +43,8 @@ import {
   normalizeVerticalShaftCenterMedianStatus,
   normalizeVerticalShaftExcavationApproach,
   normalizeVerticalShaftHalfSide,
+  pruneFullyErasedLithologyStrokes,
+  resolveRockDisplayInfo,
 } from '../engine/fieldMappingEngine';
 import { calculateISystem, createBlankISystemInput } from '../engine/iSystemClassificationEngine';
 import {
@@ -48,6 +52,7 @@ import {
   FieldDiscontinuitySetRecord,
   FieldExcavationRound,
   FieldJointSetId,
+  FieldPanelId,
   FieldProjectItem,
   FieldRememberedRockItem,
   FieldTunnelLocationItem,
@@ -64,8 +69,13 @@ import {
 } from '../engine/fieldMappingEngine';
 import {
   computeUnfoldedStripBoxes,
-  FieldUnfoldedSheetSvgPreview,
+  FieldCanvasGeometryReferenceOverlay,
+  FieldDipSurfaceSvgElement,
   FieldMonochromeGeologicalPatterns,
+  FieldStructuralFeatureSvgElement,
+  FieldUnfoldedSheetSvgPreview,
+  FieldVeinFoliationBandSvgElement,
+  FieldWaterSymbolSvgElement,
 } from './FieldMappingCompassAndPatterns';
 import {
   FieldSupport2DCrossSectionSvg,
@@ -80,6 +90,7 @@ import {
 } from '../engine/surfaceMappingEngine';
 import { FieldFemDemReportEmbedSection } from './FieldFemDemAnalysisStage';
 import { createDefaultFemDemConfig } from '../engine/femDemAnalysisEngine';
+import { SurfaceStabilization2DProfileSvg } from './SurfaceStabilization2DProfileSvg';
 
 // ============================================================================
 // STAGE 5: CONTINUOUS WALL — CROWN — WALL STRIP LOG VIEWER (READ-ONLY)
@@ -1627,6 +1638,7 @@ export const FieldSurfaceMappingThreePageReport: React.FC<{
   activeRound: FieldExcavationRound;
   mappingDomain: MappingDomainType;
   surfaceParams?: SurfaceGeometryParameters;
+  rememberedRocks?: FieldRememberedRockItem[];
   colorMode: 'color' | 'bw';
   selClass: any;
   qRes: any;
@@ -1642,6 +1654,7 @@ export const FieldSurfaceMappingThreePageReport: React.FC<{
   activeRound,
   mappingDomain,
   surfaceParams,
+  rememberedRocks = [],
   colorMode,
   selClass,
   qRes,
@@ -1665,7 +1678,16 @@ export const FieldSurfaceMappingThreePageReport: React.FC<{
   const trenchDepthM = surfaceParams?.trenchDepthMeters ?? activeLocation.heightM ?? 3.5;
   const trenchWidthM = surfaceParams?.trenchWidthMeters ?? activeLocation.widthM ?? 4.0;
   const trenchLenM = activeRound.pullLengthMeters || surfaceParams?.exposureLengthMeters || 10.0;
+  const outcropCmScaleM = Math.max(0.1, surfaceParams?.outcropGraphCmScaleMeters ?? 1.0);
   const sup = activeRound.supportSystem || createDefaultSupportSystem();
+  const skipRockClass = Boolean(activeRound.surfaceSkipRockClassification);
+  const skipStabilization = Boolean(activeRound.surfaceSkipStabilization);
+  const hasPage3 =
+    !skipRockClass ||
+    !skipStabilization ||
+    Boolean(activeRound.femDemAnalysis?.includeInEswaReport);
+  const totalPagesStr = hasPage3 ? '3' : '2';
+  const page3ObsNum = (!skipRockClass ? 1 : 0) + (!skipStabilization ? 1 : 0) + 1;
 
   const availableSetIds = FIELD_JOINT_SET_IDS.filter(
     (setId) =>
@@ -1674,11 +1696,402 @@ export const FieldSurfaceMappingThreePageReport: React.FC<{
       activeRound.discontinuitySets[setId]?.manualOrientationOverride
   );
 
+  const effectiveSurfaceLoc: FieldTunnelLocationItem = {
+    ...activeLocation,
+    shape: 'rectangular',
+    wallHeightM: activeLocation.heightM,
+  };
+
+  const visibleLithStrokes = pruneFullyErasedLithologyStrokes(activeRound.lithologyStrokes || []);
+  const srfExtraLithDensities = visibleLithStrokes
+    .filter(
+      (s) =>
+        s.mode !== 'vein_band' &&
+        s.mode !== 'foliation_plane' &&
+        s.mode !== 'lithology_erase'
+    )
+    .map((s) => {
+      const info = resolveRockDisplayInfo(s.rockType, rememberedRocks);
+      const patId = s.patternId || info.patternId || 'quartzite';
+      const density = Math.round(
+        s.symbolDensity ??
+          activeRound.lithologyDensityByRock?.[s.rockType] ??
+          activeRound.lithologyDensityByRock?.[patId] ??
+          activeRound.lithologySymbolDensity ??
+          85
+      );
+      const angleDeg = Math.round(
+        s.patternAngleDeg ??
+          activeRound.lithologyAngleByRock?.[s.rockType] ??
+          activeRound.lithologyAngleByRock?.[patId] ??
+          activeRound.lithologyPatternAngle ??
+          0
+      );
+      const customColor =
+        s.customColor ||
+        activeRound.rockCustomColors?.[s.rockType] ||
+        activeRound.lithologyColorByRock?.[s.rockType] ||
+        activeRound.lithologyColorByRock?.[patId];
+      return { patId, density, customColor, angleDeg };
+    });
+
+  const usedLithIds = Array.from(
+    new Set(
+      visibleLithStrokes
+        .filter((s) => s.mode !== 'lithology_erase')
+        .map((s) => s.rockType)
+    )
+  );
+  const usedLithDisplay = usedLithIds.map((id) => ({
+    id,
+    ...resolveRockDisplayInfo(id, rememberedRocks),
+  }));
+
+  // Render full geological features for a panel mapped accurately via computePanelCanvasGeometry
+  const renderSurfacePanelGeology = (
+    panel: FieldPanelId,
+    tx: number,
+    ty: number,
+    tw: number,
+    th: number,
+    clipId: string,
+    isCompact = false
+  ) => {
+    const geom = computePanelCanvasGeometry(panel, effectiveSurfaceLoc, activeRound);
+    const scaleX = tw / Math.max(1, geom.boxW);
+    const scaleY = th / Math.max(1, geom.boxH);
+
+    const strokes = visibleLithStrokes.filter((s) => s.panel === panel);
+    const planes = (activeRound.dipPlaneSurfaces || []).filter((d) => d.panel === panel);
+    const features = (activeRound.structuralFeatures || []).filter((f) => f.panel === panel);
+    const traces = (activeRound.jointTraces || []).filter((t) => t.panel === panel);
+    const waters = (activeRound.waterMarks || []).filter((w) => w.panel === panel);
+
+    const featureObstacles: { x: number; y: number; radius?: number }[] = [];
+    for (const f of features) {
+      for (const fp of f.points) {
+        featureObstacles.push({ x: fp.x, y: fp.y, radius: isCompact ? 16 : 24 });
+      }
+    }
+    for (const pl of planes) {
+      if (pl.points && pl.points.length > 0) {
+        const cx = pl.points.reduce((s, p) => s + p.x, 0) / pl.points.length;
+        const cy = pl.points.reduce((s, p) => s + p.y, 0) / pl.points.length;
+        featureObstacles.push({ x: cx, y: cy, radius: isCompact ? 18 : 28 });
+      }
+    }
+    const inlineLabels = computeTraceInlineLabelPlacements(traces, {
+      fontSize: isCompact ? 8.2 : 10,
+      extraObstacles: featureObstacles,
+      panelBounds: {
+        minX: geom.boxX + 6,
+        maxX: geom.boxX + geom.boxW - 6,
+        minY: geom.boxY + 6,
+        maxY: geom.boxY + geom.boxH - 6,
+      },
+      location: effectiveSurfaceLoc,
+      round: activeRound,
+    });
+
+    return (
+      <g>
+        <defs>
+          <clipPath id={clipId}>
+            <rect x={tx} y={ty} width={tw} height={th} />
+          </clipPath>
+        </defs>
+        <g clipPath={`url(#${clipId})`}>
+          <g
+            transform={`translate(${tx.toFixed(2)}, ${ty.toFixed(2)}) scale(${scaleX.toFixed(5)}, ${scaleY.toFixed(5)}) translate(${(-geom.boxX).toFixed(2)}, ${(-geom.boxY).toFixed(2)})`}
+          >
+            {/* 1. Lithology strokes, erasers, closed fills & foliation/vein bands */}
+            {strokes.map((st, idx) => {
+              if (!st.points || st.points.length === 0 || st.mode === 'lithology_erase') return null;
+              const isBand = st.mode === 'vein_band' || st.mode === 'foliation_plane';
+              if (isBand) {
+                return (
+                  <FieldVeinFoliationBandSvgElement
+                    key={st.id}
+                    stroke={st}
+                    round={activeRound}
+                    rememberedRocks={rememberedRocks}
+                    colorMode={colorMode}
+                    isReportSheet={true}
+                  />
+                );
+              }
+              const subsequentErases = strokes
+                .slice(idx + 1)
+                .filter((s) => s.mode === 'lithology_erase' && s.points.length > 0);
+              const maskId =
+                subsequentErases.length > 0 ? `srf-lith-mask-${panel}-${st.id}` : undefined;
+              const info = resolveRockDisplayInfo(st.rockType, rememberedRocks);
+              const patId = st.patternId || info.patternId || 'quartzite';
+              const strokePoly =
+                st.polygon && st.polygon.length >= 3 ? st.polygon : st.points;
+              const d =
+                st.lineMode === 'linear'
+                  ? strokePoly
+                      .map((p, pIdx) => `${pIdx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+                      .join(' ')
+                  : buildSmoothSvgPath(strokePoly);
+              const effectiveStrokeW = Math.max(
+                2,
+                Math.round(
+                  st.brushRadius <= 8 ? Math.max(2, st.brushRadius) : st.brushRadius * 2
+                )
+              );
+              const isClosed = Boolean(st.isClosed);
+              const closedD = isClosed ? (d.endsWith('Z') || d.endsWith('z') ? d : `${d} Z`) : d;
+              const indivDens = Math.round(
+                st.symbolDensity ??
+                  activeRound.lithologyDensityByRock?.[st.rockType] ??
+                  activeRound.lithologyDensityByRock?.[patId] ??
+                  activeRound.lithologySymbolDensity ??
+                  85
+              );
+              const indivAngle = Math.round(
+                st.patternAngleDeg ??
+                  activeRound.lithologyAngleByRock?.[st.rockType] ??
+                  activeRound.lithologyAngleByRock?.[patId] ??
+                  activeRound.lithologyPatternAngle ??
+                  0
+              );
+              const altRocks =
+                st.alternatingRockIds && st.alternatingRockIds.length >= 2
+                  ? st.alternatingRockIds
+                  : st.alternateRockTypes && st.alternateRockTypes.length >= 2
+                  ? st.alternateRockTypes
+                  : null;
+              const patternUrlId = altRocks
+                ? `srfreppat-alt-${st.id}`
+                : indivAngle !== 0
+                ? `srfreppat-${patId}-d${indivDens}-a${indivAngle}`
+                : `srfreppat-${patId}-d${indivDens}`;
+              const customRockCol =
+                st.customColor ||
+                activeRound.rockCustomColors?.[st.rockType] ||
+                activeRound.lithologyColorByRock?.[st.rockType] ||
+                info.fillColor ||
+                info.color ||
+                '#fef08a';
+              return (
+                <g key={st.id}>
+                  {maskId && (
+                    <defs>
+                      <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width="1000" height="1000">
+                        <rect x="0" y="0" width="1000" height="1000" fill="white" />
+                        {subsequentErases.map((er) => (
+                          <path
+                            key={er.id}
+                            d={buildSmoothSvgPath(er.points)}
+                            fill="none"
+                            stroke="black"
+                            strokeWidth={
+                              er.brushRadius <= 8 ? Math.max(2, er.brushRadius) : er.brushRadius * 2
+                            }
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        ))}
+                      </mask>
+                    </defs>
+                  )}
+                  {isClosed && (
+                    <>
+                      <path
+                        d={closedD}
+                        fill={colorMode === 'bw' ? '#ffffff' : customRockCol}
+                        fillOpacity={colorMode === 'bw' ? 1 : 0.88}
+                        stroke="none"
+                        mask={maskId ? `url(#${maskId})` : undefined}
+                      />
+                      <path
+                        d={closedD}
+                        fill={`url(#${patternUrlId})`}
+                        fillOpacity={0.92}
+                        stroke="none"
+                        mask={maskId ? `url(#${maskId})` : undefined}
+                      />
+                    </>
+                  )}
+                  {!altRocks && (
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={colorMode === 'bw' ? '#ffffff' : customRockCol}
+                      strokeWidth={effectiveStrokeW}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      mask={maskId ? `url(#${maskId})` : undefined}
+                    />
+                  )}
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke={`url(#${patternUrlId})`}
+                    strokeWidth={effectiveStrokeW}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    mask={maskId ? `url(#${maskId})` : undefined}
+                  />
+                </g>
+              );
+            })}
+
+            {/* 2. Dip Plane Surfaces */}
+            {planes.map((pl) => (
+              <FieldDipSurfaceSvgElement
+                key={pl.id}
+                surface={pl}
+                colorMode={colorMode}
+                patternPrefix="srfreppat"
+              />
+            ))}
+
+            {/* 3. Structural Features */}
+            {features.map((feat) => (
+              <FieldStructuralFeatureSvgElement
+                key={feat.id}
+                feature={feat}
+                colorMode={colorMode}
+                tunnelDriveDirection={activeRound.tunnelDriveDirection}
+                isCompactStrip={isCompact}
+              />
+            ))}
+
+            {/* 4. Joint Traces with perpendicular dip tick and label */}
+            {traces.map((tr) => {
+              if (!tr.points || tr.points.length < 2) return null;
+              const d =
+                tr.lineMode === 'linear'
+                  ? tr.points
+                      .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+                      .join(' ')
+                  : buildSmoothSvgPath(tr.points);
+              const strokeColor =
+                colorMode === 'bw'
+                  ? '#0f172a'
+                  : (tr.setId && FIELD_JOINT_GROUP_COLORS[tr.setId]?.stroke) || '#0f172a';
+              const rawTrW = tr.strokeWidthPx ?? 2.6;
+              const trW = isCompact
+                ? Math.max(1.2, Math.min(2.2, rawTrW * 0.6))
+                : Math.max(1.4, Math.min(2.8, rawTrW * 0.72));
+              const lbl = inlineLabels[tr.id];
+              const showDipTick = tr.orientationMeasured !== false;
+              const {
+                mid,
+                ux: tickUx,
+                uy: tickUy,
+              } = computeTraceScreenDipTickVector(
+                tr.points,
+                tr.panel,
+                tr.dipDirection,
+                activeRound.tunnelDriveDirection
+              );
+              const tickLen = isCompact ? 8.5 : 11;
+              return (
+                <g key={tr.id}>
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke={strokeColor}
+                    strokeWidth={trW}
+                    strokeDasharray={
+                      tr.isProjectedCut ? '4,3' : undefined
+                    }
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {showDipTick && (
+                    <line
+                      x1={mid.x}
+                      y1={mid.y}
+                      x2={mid.x + tickUx * tickLen}
+                      y2={mid.y + tickUy * tickLen}
+                      stroke={strokeColor}
+                      strokeWidth={isCompact ? '1.5' : '2.0'}
+                    />
+                  )}
+                  {lbl && (
+                    <g
+                      transform={`translate(${lbl.x.toFixed(1)}, ${lbl.y.toFixed(1)}) rotate(${lbl.angleDeg.toFixed(1)})`}
+                    >
+                      <text
+                        x="0"
+                        y="0"
+                        dy="0.32em"
+                        textAnchor="middle"
+                        fontSize={isCompact ? '8.4' : '10.2'}
+                        fontWeight="bold"
+                        fontFamily="monospace"
+                        fill={strokeColor}
+                        stroke="#ffffff"
+                        strokeWidth={isCompact ? '2.4' : '3.0'}
+                        paintOrder="stroke"
+                      >
+                        {lbl.text}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              );
+            })}
+
+            {/* 5. Water Marks */}
+            {waters.map((wm) => (
+              <FieldWaterSymbolSvgElement
+                key={wm.id}
+                mark={wm}
+                colorMode={colorMode}
+              />
+            ))}
+          </g>
+        </g>
+      </g>
+    );
+  };
+
+  // Precompute proportional horizontal boxes inside 1200x540 landscape drafting frame
+  // Main exposure box on left [74..1014] x [44..486] with right marginalia rail [1032..1186]
+  const expMaxW = 940;
+  const expMaxH = 428;
+  const expScale = Math.min(expMaxW / Math.max(0.5, slopeWidthM), expMaxH / Math.max(0.5, slopeHeightM));
+  const expW = Number((slopeWidthM * expScale).toFixed(1));
+  const expH = Number((slopeHeightM * expScale).toFixed(1));
+  const expX = Number((74 + (expMaxW - expW) / 2).toFixed(1));
+  const expY = Number((50 + (expMaxH - expH) / 2).toFixed(1));
+
+  // Trench horizontal layout: Left unrolled strip stack [68..832] x [48..490], Right end cross-section + rail [858..1182]
+  const trMaxW = 762;
+  const trGap = 16;
+  const trAvailH = 420 - trGap * 2;
+  const trScale = Math.min(
+    trMaxW / Math.max(1, trenchLenM),
+    trAvailH / Math.max(2, trenchDepthM * 2 + trenchWidthM)
+  );
+  const trStripW = Math.max(460, Math.min(trMaxW, Number((trenchLenM * trScale).toFixed(1))));
+  const trWallH = Math.max(54, Number((trenchDepthM * trScale).toFixed(1)));
+  const trFloorH = Math.max(66, Number((trenchWidthM * trScale).toFixed(1)));
+  const trTotalStackH = trWallH * 2 + trFloorH + trGap * 2;
+  const trStackX = Number((68 + (trMaxW - trStripW) / 2).toFixed(1));
+  const trLeftY = Number((52 + Math.max(0, (434 - trTotalStackH) / 2)).toFixed(1));
+  const trFloorY = trLeftY + trWallH + trGap;
+  const trRightY = trFloorY + trFloorH + trGap;
+
+  const endMaxW = 292;
+  const endMaxH = 264;
+  const endScale = Math.min(endMaxW / Math.max(0.5, trenchWidthM), endMaxH / Math.max(0.5, trenchDepthM));
+  const endW = Number((trenchWidthM * endScale).toFixed(1));
+  const endH = Number((trenchDepthM * endScale).toFixed(1));
+  const endX = Number((864 + (endMaxW - endW) / 2).toFixed(1));
+  const endY = Number((64 + (endMaxH - endH) / 2).toFixed(1));
+
   const renderCompactSignBlock = (_pageLabel = '') => (
-    <table className="w-full border-collapse border border-slate-900 text-[9.5px] bg-white shrink-0">
+    <table className="w-full border-collapse border border-slate-900 text-[9px] bg-white shrink-0">
       <tbody>
         <tr>
-          <td className="border border-slate-900 bg-white px-2 py-1 w-1/2">
+          <td className="border border-slate-900 bg-white px-2 py-0.5 w-1/2">
             <ReportBorderlessGeologistSignRow
               roleLabel="Contractor Geologist:"
               nameValue={
@@ -1707,7 +2120,7 @@ export const FieldSurfaceMappingThreePageReport: React.FC<{
               }
             />
           </td>
-          <td className="border border-slate-900 bg-white px-2 py-1 w-1/2">
+          <td className="border border-slate-900 bg-white px-2 py-0.5 w-1/2">
             <ReportBorderlessGeologistSignRow
               roleLabel="Client Geologist:"
               nameValue={activeRound.clientGeologistName ?? activeRound.clientRepName ?? ''}
@@ -1736,574 +2149,560 @@ export const FieldSurfaceMappingThreePageReport: React.FC<{
     </table>
   );
 
+  const renderSurfacePageHeader = (pageTitle: string, pageTag: string, rightMetaLabel: string, rightMetaVal: string) => (
+    <table className="w-full border-collapse border border-slate-900 text-[9px] bg-white shrink-0">
+      <tbody>
+        <tr>
+          <td rowSpan={2} className="w-[13%] border border-slate-900 px-1.5 py-0.5 text-center align-middle bg-white">
+            <ReportHeaderLogoBox
+              side="left"
+              logoDataUrl={activeProject.leftLogoDataUrl}
+              rawLogoDataUrl={activeProject.leftLogoRawDataUrl}
+              cropConfig={activeProject.leftLogoCropConfig}
+              fallbackTitle={activeProject.clientName || 'CLIENT'}
+              onUpdateLogo={
+                onUpdateProject
+                  ? (croppedUrl, rawUrl, cfg) =>
+                      onUpdateProject((p) => ({
+                        ...p,
+                        leftLogoDataUrl: croppedUrl,
+                        leftLogoRawDataUrl: rawUrl,
+                        leftLogoCropConfig: cfg,
+                      }))
+                  : undefined
+              }
+              onClearLogo={
+                onUpdateProject
+                  ? () =>
+                      onUpdateProject((p) => ({
+                        ...p,
+                        leftLogoDataUrl: '',
+                        leftLogoRawDataUrl: '',
+                      }))
+                  : undefined
+              }
+            />
+          </td>
+          <td colSpan={4} className="w-[74%] border border-slate-900 px-2 py-0.5 text-center bg-white">
+            <div className="text-[11px] font-black tracking-wide uppercase text-slate-950 leading-tight">
+              {pageTitle}
+              <span className="text-[9px] font-semibold text-slate-700 ml-2 tabular-nums">[{pageTag}]</span>
+            </div>
+          </td>
+          <td rowSpan={2} className="w-[13%] border border-slate-900 px-1.5 py-0.5 text-center align-middle bg-white">
+            <ReportHeaderLogoBox
+              side="right"
+              logoDataUrl={activeProject.rightLogoDataUrl}
+              rawLogoDataUrl={activeProject.rightLogoRawDataUrl}
+              cropConfig={activeProject.rightLogoCropConfig}
+              fallbackTitle={activeProject.contractorName || 'CONTRACTOR'}
+              onUpdateLogo={
+                onUpdateProject
+                  ? (croppedUrl, rawUrl, cfg) =>
+                      onUpdateProject((p) => ({
+                        ...p,
+                        rightLogoDataUrl: croppedUrl,
+                        rightLogoRawDataUrl: rawUrl,
+                        rightLogoCropConfig: cfg,
+                      }))
+                  : undefined
+              }
+              onClearLogo={
+                onUpdateProject
+                  ? () =>
+                      onUpdateProject((p) => ({
+                        ...p,
+                        rightLogoDataUrl: '',
+                        rightLogoRawDataUrl: '',
+                      }))
+                  : undefined
+              }
+            />
+          </td>
+        </tr>
+        <tr className="tabular-nums">
+          <td className="border border-slate-900 bg-white px-2 py-0.5">
+            <span className="font-bold">Domain / Location:</span> {mappingDomain} • {activeLocation.name}
+          </td>
+          <td className="border border-slate-900 bg-white px-2 py-0.5">
+            <span className="font-bold">Station:</span> {isTrench ? 'ST' : 'CH'} {activeRound.chainageFrom}–{activeRound.chainageTo}m ({isTrench ? `${trenchLenM.toFixed(1)}m L × ${trenchDepthM.toFixed(1)}m D × ${trenchWidthM.toFixed(1)}m W` : `${slopeWidthM.toFixed(1)}m W × ${slopeHeightM.toFixed(1)}m H`})
+          </td>
+          <td className="border border-slate-900 bg-white px-2 py-0.5">
+            <span className="font-bold">{isTrench ? 'Axis Bearing:' : 'Face Dip / Az:'}</span>{' '}
+            {isTrench ? `N${String(slopeAzimuth).padStart(3, '0')}°` : `${slopeFaceAngle}° / N${String(slopeAzimuth).padStart(3, '0')}°`}
+          </td>
+          <td className="border border-slate-900 bg-white px-2 py-0.5">
+            <span className="font-bold">{rightMetaLabel}:</span> {rightMetaVal}
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  );
+
   return (
     <>
       {/* =====================================================================
-          PAGE 1 OF 3 (A4 VERTICAL): GEOLOGICAL CAD MAP (DOMAIN-SPECIALIZED)
+          PAGE 1 OF 3 (A4 HORIZONTAL LANDSCAPE 297×210mm): GEOLOGICAL CAD MAP
          ===================================================================== */}
       <div
         id="field-surface-report-page-1"
-        className="bg-white text-slate-950 shadow-xl border-2 border-slate-900 p-2 sm:p-3 mx-auto w-full max-w-[210mm] min-h-[297mm] flex flex-col justify-between gap-1.5 overflow-hidden print:shadow-none print:w-[210mm] print:min-h-[297mm] print:break-after-page"
+        className="surface-landscape-page bg-white text-slate-950 shadow-xl border-2 border-slate-900 p-2 sm:p-2.5 mx-auto w-full max-w-[297mm] min-h-[210mm] flex flex-col justify-between gap-1.5 overflow-hidden print:shadow-none print:w-[297mm] print:min-h-[210mm] print:break-after-page"
       >
-        {/* Top Header */}
-        <table className="w-full border-collapse border border-slate-900 text-[9.5px] bg-white shrink-0">
-          <tbody>
-            <tr>
-              <td rowSpan={2} className="w-[15%] border border-slate-900 px-1.5 py-1 text-center align-middle bg-white">
-                <ReportHeaderLogoBox
-                  side="left"
-                  logoDataUrl={activeProject.leftLogoDataUrl}
-                  rawLogoDataUrl={activeProject.leftLogoRawDataUrl}
-                  cropConfig={activeProject.leftLogoCropConfig}
-                  fallbackTitle={activeProject.clientName || 'CLIENT'}
-                  onUpdateLogo={
-                    onUpdateProject
-                      ? (croppedUrl, rawUrl, cfg) =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            leftLogoDataUrl: croppedUrl,
-                            leftLogoRawDataUrl: rawUrl,
-                            leftLogoCropConfig: cfg,
-                          }))
-                      : undefined
-                  }
-                  onClearLogo={
-                    onUpdateProject
-                      ? () =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            leftLogoDataUrl: '',
-                            leftLogoRawDataUrl: '',
-                          }))
-                      : undefined
-                  }
-                />
-              </td>
-              <td colSpan={4} className="w-[70%] border border-slate-900 px-2 py-0.5 text-center bg-white">
-                <div className="text-[11px] font-black tracking-wide uppercase text-slate-950 leading-tight">
-                  {isTrench
-                    ? `ENGINEERING GEOLOGICAL TRENCH LOG SHEET — 4-PORTION UNROLLED TRENCH MAP — ${activeProject.projectName}`
-                    : isRockSurface
-                    ? `ENGINEERING GEOLOGICAL ROCK EXPOSURE CAD MAP (OUTCROP WINDOW) — ${activeProject.projectName}`
-                    : `ENGINEERING GEOLOGICAL SURFACE EXPOSURE MAP — ${activeProject.projectName} (${activeLocation.name})`}
-                  <span className="text-[9px] font-semibold text-slate-700 ml-1.5">[Page 1/3]</span>
-                </div>
-              </td>
-              <td rowSpan={2} className="w-[15%] border border-slate-900 px-1.5 py-1 text-center align-middle bg-white">
-                <ReportHeaderLogoBox
-                  side="right"
-                  logoDataUrl={activeProject.rightLogoDataUrl}
-                  rawLogoDataUrl={activeProject.rightLogoRawDataUrl}
-                  cropConfig={activeProject.rightLogoCropConfig}
-                  fallbackTitle={activeProject.contractorName || 'CONTRACTOR'}
-                  onUpdateLogo={
-                    onUpdateProject
-                      ? (croppedUrl, rawUrl, cfg) =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            rightLogoDataUrl: croppedUrl,
-                            rightLogoRawDataUrl: rawUrl,
-                            rightLogoCropConfig: cfg,
-                          }))
-                      : undefined
-                  }
-                  onClearLogo={
-                    onUpdateProject
-                      ? () =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            rightLogoDataUrl: '',
-                            rightLogoRawDataUrl: '',
-                          }))
-                      : undefined
-                  }
-                />
-              </td>
-            </tr>
-            <tr>
-              <td className="border border-slate-900 bg-white px-1.5 py-0.5">
-                <span className="font-bold">Domain:</span> {mappingDomain} MAPPING
-              </td>
-              <td className="border border-slate-900 bg-white px-1.5 py-0.5">
-                <span className="font-bold">Station:</span> {isTrench ? 'ST' : 'CH'} {activeRound.chainageFrom}–{activeRound.chainageTo}m ({isTrench ? `Span ${trenchLenM.toFixed(1)}m × D ${trenchDepthM.toFixed(1)}m × W ${trenchWidthM.toFixed(1)}m` : `W=${slopeWidthM.toFixed(1)}m × H=${slopeHeightM.toFixed(1)}m`})
-              </td>
-              <td className="border border-slate-900 bg-white px-1.5 py-0.5">
-                <span className="font-bold">{isTrench ? 'Axis Bearing:' : 'Face Dip / Az:'}</span> {isTrench ? `N${String(slopeAzimuth).padStart(3, '0')}°` : `${slopeFaceAngle}° / N${String(slopeAzimuth).padStart(3, '0')}°`}
-              </td>
-              <td className="border border-slate-900 bg-white px-1.5 py-0.5">
-                <span className="font-bold">Date / Geologist:</span> {activeRound.dateAndTimeOfExcavation} | {activeRound.geologistName || 'Geologist'}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        {renderSurfacePageHeader(
+          isTrench
+            ? `ENGINEERING GEOLOGICAL TRENCH LOG SHEET — 4-PORTION UNROLLED TRENCH MAP — ${activeProject.projectName}`
+            : isRockSurface
+            ? `HIGH-RESOLUTION OUTCROP GRAPH CAD MAP (ROCK EXPOSURE WINDOW) — ${activeProject.projectName}`
+            : `HIGH-RESOLUTION SURFACE GEOLOGICAL CAD MAP (${mappingDomain}) — ${activeProject.projectName}`,
+          `Page 1/${totalPagesStr} • Horizontal`,
+          'Date / Geologist',
+          `${activeRound.dateAndTimeOfExcavation} | ${activeRound.geologistName || 'Geologist'}`
+        )}
 
-        {/* Center: Full CAD Map Area */}
-        <div className="border border-slate-900 p-1 bg-white flex-1 flex flex-col justify-between gap-1">
+        {/* Center: Full Horizontal CAD Map Area */}
+        <div className="border border-slate-900 p-1 bg-white flex-1 flex flex-col justify-between gap-1 min-h-0">
           <svg
             id="field-surface-report-svg"
-            viewBox="0 0 880 660"
+            viewBox="0 0 1200 540"
             className="w-full flex-1 h-auto border border-slate-900 bg-white"
           >
             <FieldMonochromeGeologicalPatterns
-              prefix="srf-rep-pat"
+              prefix="srfreppat"
               colorMode={colorMode}
               symbolDensity={activeRound.lithologySymbolDensity ?? 85}
               symbolDensityByPattern={activeRound.lithologyDensityByRock}
               symbolAngleByPattern={activeRound.lithologyAngleByRock}
               lithologyPatternAngle={activeRound.lithologyPatternAngle}
-              alternatingStrokes={activeRound.lithologyStrokes.filter(
+              extraLithologyDensities={srfExtraLithDensities}
+              alternatingStrokes={visibleLithStrokes.filter(
                 (s) =>
                   (s.alternatingRockIds && s.alternatingRockIds.length >= 2) ||
                   (s.alternateRockTypes && s.alternateRockTypes.length >= 2)
               )}
               customColorsByRock={activeRound.lithologyColorByRock}
+              rememberedRocks={rememberedRocks}
             />
 
-            {/* Geological Map Title Header */}
+            {/* Geological Map Title Banner */}
             <text
-              x={440}
-              y={24}
+              x={isTrench ? 450 : 540}
+              y={20}
               textAnchor="middle"
-              fontSize="12"
+              fontSize="11.5"
               fontWeight="bold"
               fontFamily="monospace"
               fill="#0f172a"
             >
               {isTrench
-                ? `4-PORTION UNROLLED TRENCH LOG: LEFT WALL • FLOOR • RIGHT WALL • END CROSS-SECTION (${trenchLenM.toFixed(1)}m SPAN)`
+                ? `4-PORTION HORIZONTAL UNROLLED TRENCH LOG: LEFT WALL • FLOOR • RIGHT WALL • END FACE (${trenchLenM.toFixed(1)}m SPAN)`
                 : isRockSurface
-                ? `HIGH-RESOLUTION GEOLOGICAL CAD MAPPING OF ROCK OUTCROP WINDOW (${slopeWidthM.toFixed(1)}m W × ${slopeHeightM.toFixed(1)}m H)`
-                : `HIGH-RESOLUTION GEOLOGICAL CAD MAPPING OF ${mappingDomain} EXPOSURE (${slopeWidthM.toFixed(1)}m W × ${slopeHeightM.toFixed(1)}m H)`}
+                ? `OUTCROP ROCK EXPOSURE GRAPH MAP (${slopeWidthM.toFixed(1)}m W × ${slopeHeightM.toFixed(1)}m H • 1cm = ${outcropCmScaleM}m)`
+                : `GEOLOGICAL CAD EXPOSURE MAP OF ${mappingDomain} (${slopeWidthM.toFixed(1)}m W × ${slopeHeightM.toFixed(1)}m H • β=${slopeFaceAngle}°)`}
             </text>
 
             {isTrench ? (
-              /* =====================================================================
-                 TRENCH 4-PORTION UNROLLED CAD LAYOUT:
-                 Portion 1: Left Trench Wall (top strip)
-                 Portion 2: Trench Floor / Center Invert (middle strip)
-                 Portion 3: Right Trench Wall (bottom strip)
-                 Portion 4: Trench End Cross-Section Face (bottom panel)
-                 ===================================================================== */
               <g>
-                {/* 1. LEFT TRENCH WALL STRIP (x: 80..800, y: 44..140) */}
-                <rect x={80} y={44} width={720} height={96} fill="#fafafa" stroke="#0f172a" strokeWidth={1.8} />
-                <rect x={80} y={44} width={720} height={96} fill="url(#srf-rep-pat-monochrome-granite)" opacity={0.25} />
-                <text x={86} y={58} fontSize="9.5" fontWeight="bold" fontFamily="monospace" fill="#0369a1">
-                  1. LEFT TRENCH WALL (Depth: {trenchDepthM.toFixed(1)}m • Vertical Sidewall)
-                </text>
-                {/* Left Wall Strokes */}
-                {activeRound.lithologyStrokes.filter((s) => s.panel === 'left_wall').map((stroke) => {
-                  if (!stroke.points || stroke.points.length < 2) return null;
-                  const pts = stroke.points.map((p) => ({ x: 80 + (p.x / 1000) * 720, y: 44 + (p.y / 1000) * 96 }));
-                  return (
-                    <path
-                      key={stroke.id}
-                      d={buildSmoothSvgPath(pts)}
-                      fill={stroke.rockType ? `url(#srf-rep-pat-monochrome-${stroke.rockType.toLowerCase().replace(/[^a-z0-9_-]/g, '_')})` : 'none'}
-                      stroke={colorMode === 'bw' ? '#0f172a' : stroke.color || '#3b82f6'}
-                      strokeWidth={1.8}
-                      opacity={0.7}
-                    />
-                  );
-                })}
-                {/* Left Wall Joint Traces */}
-                {activeRound.jointTraces.filter((t) => t.panel === 'left_wall').map((tr) => {
-                  if (!tr.points || tr.points.length < 2) return null;
-                  const pts = tr.points.map((p) => ({ x: 80 + (p.x / 1000) * 720, y: 44 + (p.y / 1000) * 96 }));
-                  const clr = colorMode === 'bw' ? '#0f172a' : (tr.setId && FIELD_JOINT_GROUP_COLORS[tr.setId]?.stroke) || '#e11d48';
-                  return <path key={tr.id} d={buildSmoothSvgPath(pts)} fill="none" stroke={clr} strokeWidth={2.2} strokeLinecap="round" />;
-                })}
-
-                {/* 2. TRENCH FLOOR / CENTER INVERT STRIP (x: 80..800, y: 148..260) */}
-                <rect x={80} y={148} width={720} height={112} fill="#ffffff" stroke="#0f172a" strokeWidth={2.2} />
-                <rect x={80} y={148} width={720} height={112} fill="url(#srf-rep-pat-monochrome-sandstone)" opacity={0.25} />
-                <text x={86} y={162} fontSize="9.5" fontWeight="bold" fontFamily="monospace" fill="#047857">
-                  2. TRENCH FLOOR (Invert Width: {trenchWidthM.toFixed(1)}m • Sub-horizontal Bearing Floor)
-                </text>
-                {/* Floor Strokes */}
-                {activeRound.lithologyStrokes.filter((s) => s.panel === 'crown').map((stroke) => {
-                  if (!stroke.points || stroke.points.length < 2) return null;
-                  const pts = stroke.points.map((p) => ({ x: 80 + (p.x / 1000) * 720, y: 148 + (p.y / 1000) * 112 }));
-                  return (
-                    <path
-                      key={stroke.id}
-                      d={buildSmoothSvgPath(pts)}
-                      fill={stroke.rockType ? `url(#srf-rep-pat-monochrome-${stroke.rockType.toLowerCase().replace(/[^a-z0-9_-]/g, '_')})` : 'none'}
-                      stroke={colorMode === 'bw' ? '#0f172a' : stroke.color || '#10b981'}
-                      strokeWidth={1.8}
-                      opacity={0.7}
-                    />
-                  );
-                })}
-                {/* Floor Joint Traces */}
-                {activeRound.jointTraces.filter((t) => t.panel === 'crown').map((tr) => {
-                  if (!tr.points || tr.points.length < 2) return null;
-                  const pts = tr.points.map((p) => ({ x: 80 + (p.x / 1000) * 720, y: 148 + (p.y / 1000) * 112 }));
-                  const clr = colorMode === 'bw' ? '#0f172a' : (tr.setId && FIELD_JOINT_GROUP_COLORS[tr.setId]?.stroke) || '#e11d48';
-                  return <path key={tr.id} d={buildSmoothSvgPath(pts)} fill="none" stroke={clr} strokeWidth={2.2} strokeLinecap="round" />;
-                })}
-
-                {/* 3. RIGHT TRENCH WALL STRIP (x: 80..800, y: 268..364) */}
-                <rect x={80} y={268} width={720} height={96} fill="#fafafa" stroke="#0f172a" strokeWidth={1.8} />
-                <rect x={80} y={268} width={720} height={96} fill="url(#srf-rep-pat-monochrome-granite)" opacity={0.25} />
-                <text x={86} y={282} fontSize="9.5" fontWeight="bold" fontFamily="monospace" fill="#0369a1">
-                  3. RIGHT TRENCH WALL (Depth: {trenchDepthM.toFixed(1)}m • Vertical Sidewall)
-                </text>
-                {/* Right Wall Strokes */}
-                {activeRound.lithologyStrokes.filter((s) => s.panel === 'right_wall').map((stroke) => {
-                  if (!stroke.points || stroke.points.length < 2) return null;
-                  const pts = stroke.points.map((p) => ({ x: 80 + (p.x / 1000) * 720, y: 268 + (p.y / 1000) * 96 }));
-                  return (
-                    <path
-                      key={stroke.id}
-                      d={buildSmoothSvgPath(pts)}
-                      fill={stroke.rockType ? `url(#srf-rep-pat-monochrome-${stroke.rockType.toLowerCase().replace(/[^a-z0-9_-]/g, '_')})` : 'none'}
-                      stroke={colorMode === 'bw' ? '#0f172a' : stroke.color || '#3b82f6'}
-                      strokeWidth={1.8}
-                      opacity={0.7}
-                    />
-                  );
-                })}
-                {/* Right Wall Joint Traces */}
-                {activeRound.jointTraces.filter((t) => t.panel === 'right_wall').map((tr) => {
-                  if (!tr.points || tr.points.length < 2) return null;
-                  const pts = tr.points.map((p) => ({ x: 80 + (p.x / 1000) * 720, y: 268 + (p.y / 1000) * 96 }));
-                  const clr = colorMode === 'bw' ? '#0f172a' : (tr.setId && FIELD_JOINT_GROUP_COLORS[tr.setId]?.stroke) || '#e11d48';
-                  return <path key={tr.id} d={buildSmoothSvgPath(pts)} fill="none" stroke={clr} strokeWidth={2.2} strokeLinecap="round" />;
-                })}
-
-                {/* Unrolled Trench Station Ticks along horizontal axis (x: 80..800) */}
+                {/* Vertical continuous station lines across the 3 horizontal trench strips */}
                 {[0, 1, 2, 3, 4, 5].map((i) => {
-                  const gx = 80 + i * 144;
+                  const gx = trStackX + (trStripW / 5) * i;
                   const stM = ((trenchLenM / 5) * i).toFixed(1);
                   return (
-                    <g key={`trench-station-${i}`}>
-                      <line x1={gx} y1={44} x2={gx} y2={364} stroke="#94a3b8" strokeWidth={0.8} strokeDasharray="3 3" />
-                      <text x={gx} y={40} textAnchor="middle" fontSize="9" fontFamily="monospace" fontWeight="bold" fill="#0f172a">
+                    <g key={`tr-st-${i}`}>
+                      <line
+                        x1={gx}
+                        y1={trLeftY - 4}
+                        x2={gx}
+                        y2={trRightY + trWallH + 4}
+                        stroke="#94a3b8"
+                        strokeWidth={0.8}
+                        strokeDasharray="3 3"
+                      />
+                      <text
+                        x={gx}
+                        y={trLeftY - 7}
+                        textAnchor="middle"
+                        fontSize="8.5"
+                        fontFamily="monospace"
+                        fontWeight="bold"
+                        fill="#0f172a"
+                      >
                         ST +{stM}m
                       </text>
                     </g>
                   );
                 })}
 
-                {/* 4. TRENCH END CROSS-SECTION FACE (x: 240..640, y: 395..570) */}
-                <rect x={240} y={395} width={400} height={175} fill="#f8fafc" stroke="#0f172a" strokeWidth={2.2} />
-                <text x={440} y={412} textAnchor="middle" fontSize="10" fontWeight="black" fontFamily="monospace" fill="#0f172a">
-                  4. TRENCH END CROSS-SECTION FACE ({trenchWidthM.toFixed(1)}m W × {trenchDepthM.toFixed(1)}m D)
-                </text>
-                {/* End Face Strokes */}
-                {activeRound.lithologyStrokes.filter((s) => s.panel === 'face').map((stroke) => {
-                  if (!stroke.points || stroke.points.length < 2) return null;
-                  const pts = stroke.points.map((p) => ({ x: 240 + (p.x / 1000) * 400, y: 395 + (p.y / 1000) * 175 }));
-                  return (
-                    <path
-                      key={stroke.id}
-                      d={buildSmoothSvgPath(pts)}
-                      fill={stroke.rockType ? `url(#srf-rep-pat-monochrome-${stroke.rockType.toLowerCase().replace(/[^a-z0-9_-]/g, '_')})` : 'none'}
-                      stroke={colorMode === 'bw' ? '#0f172a' : stroke.color || '#3b82f6'}
-                      strokeWidth={1.8}
-                      opacity={0.7}
-                    />
-                  );
-                })}
-                {/* End Face Joint Traces */}
-                {activeRound.jointTraces.filter((t) => t.panel === 'face').map((tr) => {
-                  if (!tr.points || tr.points.length < 2) return null;
-                  const pts = tr.points.map((p) => ({ x: 240 + (p.x / 1000) * 400, y: 395 + (p.y / 1000) * 175 }));
-                  const clr = colorMode === 'bw' ? '#0f172a' : (tr.setId && FIELD_JOINT_GROUP_COLORS[tr.setId]?.stroke) || '#e11d48';
-                  return <path key={tr.id} d={buildSmoothSvgPath(pts)} fill="none" stroke={clr} strokeWidth={2.4} strokeLinecap="round" />;
-                })}
-                {/* Exterior End Face Reference Labels */}
-                <text x={232} y={485} textAnchor="end" fontSize="9" fontWeight="bold" fontFamily="monospace" fill="#0369a1" transform="rotate(-90, 232, 485)">
-                  LEFT WALL D={trenchDepthM.toFixed(1)}m
-                </text>
-                <text x={648} y={485} textAnchor="start" fontSize="9" fontWeight="bold" fontFamily="monospace" fill="#0369a1" transform="rotate(90, 648, 485)">
-                  RIGHT WALL D={trenchDepthM.toFixed(1)}m
-                </text>
-                <text x={440} y={586} textAnchor="middle" fontSize="9" fontWeight="bold" fontFamily="monospace" fill="#047857">
-                  ▼ TRENCH INVERT / BASE LEVEL (W={trenchWidthM.toFixed(1)}m)
+                {/* 1. LEFT TRENCH WALL */}
+                <rect x={trStackX} y={trLeftY} width={trStripW} height={trWallH} fill="#ffffff" stroke="#0f172a" strokeWidth={1.8} />
+                {renderSurfacePanelGeology('left_wall', trStackX, trLeftY, trStripW, trWallH, 'srf-rep-tr-lw', true)}
+                <rect x={trStackX} y={trLeftY} width={trStripW} height={trWallH} fill="none" stroke="#0f172a" strokeWidth={1.8} />
+                <text x={trStackX + 6} y={trLeftY + 12} fontSize="8.5" fontWeight="bold" fontFamily="monospace" fill="#0369a1" stroke="#ffffff" strokeWidth={2.2} paintOrder="stroke">
+                  1. LEFT TRENCH WALL (Depth {trenchDepthM.toFixed(1)}m)
                 </text>
 
-                {/* Trench Engineering Scale Bar */}
-                <g transform="translate(90, 535)">
-                  <rect x={0} y={0} width={100} height={7} fill="#ffffff" stroke="#0f172a" strokeWidth={1} />
-                  <rect x={0} y={0} width={50} height={7} fill="#0f172a" />
-                  <text x={0} y={-4} fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#0f172a">0m</text>
-                  <text x={50} y={-4} fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="middle">2.5m</text>
-                  <text x={100} y={-4} fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="end">5.0m</text>
-                  <text x={50} y={16} fontSize="8.5" fontFamily="monospace" fontWeight="black" fill="#0f172a" textAnchor="middle">SCALE 1:50</text>
-                </g>
+                {/* 2. TRENCH FLOOR (INVERT) */}
+                <rect x={trStackX} y={trFloorY} width={trStripW} height={trFloorH} fill="#ffffff" stroke="#0f172a" strokeWidth={2.0} />
+                {renderSurfacePanelGeology('crown', trStackX, trFloorY, trStripW, trFloorH, 'srf-rep-tr-fl', true)}
+                <rect x={trStackX} y={trFloorY} width={trStripW} height={trFloorH} fill="none" stroke="#0f172a" strokeWidth={2.0} />
+                <text x={trStackX + 6} y={trFloorY + 12} fontSize="8.5" fontWeight="bold" fontFamily="monospace" fill="#047857" stroke="#ffffff" strokeWidth={2.2} paintOrder="stroke">
+                  2. TRENCH FLOOR / INVERT (Width {trenchWidthM.toFixed(1)}m)
+                </text>
 
-                {/* Trench Axis Direction Arrow */}
-                <g transform="translate(750, 530)">
-                  <circle cx={0} cy={0} r={20} fill="#ffffff" stroke="#0f172a" strokeWidth={1.2} />
-                  <line x1={0} y1={-18} x2={0} y2={18} stroke="#0f172a" strokeWidth={1.5} />
-                  <polygon points="0,-18 -4,-7 4,-7" fill="#dc2626" />
-                  <text x={0} y={-21} fontSize="9" fontWeight="bold" fontFamily="monospace" fill="#dc2626" textAnchor="middle">N</text>
-                  <text x={0} y={28} fontSize="8" fontWeight="bold" fontFamily="monospace" fill="#0f172a" textAnchor="middle">Axis N{String(slopeAzimuth).padStart(3, '0')}°</text>
+                {/* 3. RIGHT TRENCH WALL */}
+                <rect x={trStackX} y={trRightY} width={trStripW} height={trWallH} fill="#ffffff" stroke="#0f172a" strokeWidth={1.8} />
+                {renderSurfacePanelGeology('right_wall', trStackX, trRightY, trStripW, trWallH, 'srf-rep-tr-rw', true)}
+                <rect x={trStackX} y={trRightY} width={trStripW} height={trWallH} fill="none" stroke="#0f172a" strokeWidth={1.8} />
+                <text x={trStackX + 6} y={trRightY + 12} fontSize="8.5" fontWeight="bold" fontFamily="monospace" fill="#0369a1" stroke="#ffffff" strokeWidth={2.2} paintOrder="stroke">
+                  3. RIGHT TRENCH WALL (Depth {trenchDepthM.toFixed(1)}m)
+                </text>
+
+                {/* Left Side Metric Depth Labels */}
+                <text x={trStackX - 8} y={trLeftY + trWallH / 2} textAnchor="end" fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#334155">
+                  D={trenchDepthM.toFixed(1)}m
+                </text>
+                <text x={trStackX - 8} y={trFloorY + trFloorH / 2} textAnchor="end" fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#047857">
+                  W={trenchWidthM.toFixed(1)}m
+                </text>
+                <text x={trStackX - 8} y={trRightY + trWallH / 2} textAnchor="end" fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#334155">
+                  D={trenchDepthM.toFixed(1)}m
+                </text>
+
+                {/* Vertical separator between unrolled strips & end cross-section */}
+                <line x1={846} y1={34} x2={846} y2={520} stroke="#cbd5e1" strokeWidth={1.2} strokeDasharray="5 4" />
+
+                {/* 4. TRENCH END CROSS-SECTION FACE (RIGHT SIDE) */}
+                <text x={endX + endW / 2} y={endY - 10} textAnchor="middle" fontSize="9.5" fontWeight="black" fontFamily="monospace" fill="#0f172a">
+                  4. TRENCH END CROSS-SECTION FACE ({trenchWidthM.toFixed(1)}m × {trenchDepthM.toFixed(1)}m)
+                </text>
+                <rect x={endX} y={endY} width={endW} height={endH} fill="#ffffff" stroke="#0f172a" strokeWidth={2.0} />
+                {renderSurfacePanelGeology('face', endX, endY, endW, endH, 'srf-rep-tr-face', true)}
+                <rect x={endX} y={endY} width={endW} height={endH} fill="none" stroke="#0f172a" strokeWidth={2.0} />
+                <text x={endX + endW / 2} y={endY + endH + 14} textAnchor="middle" fontSize="8.5" fontWeight="bold" fontFamily="monospace" fill="#047857">
+                  ▼ INVERT LEVEL (W={trenchWidthM.toFixed(1)}m)
+                </text>
+
+                {/* Right Bottom: Compass & Metric Scale Bar */}
+                <g transform="translate(875, 426)">
+                  <rect x={0} y={0} width={295} height={82} fill="#f8fafc" stroke="#0f172a" strokeWidth={1.2} />
+                  <g transform="translate(20, 26)">
+                    <rect x={0} y={0} width={110} height={7} fill="#ffffff" stroke="#0f172a" strokeWidth={1} />
+                    <rect x={0} y={0} width={55} height={7} fill="#0f172a" />
+                    <text x={0} y={-4} fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#0f172a">0m</text>
+                    <text x={55} y={-4} fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="middle">2.5m</text>
+                    <text x={110} y={-4} fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="end">5.0m</text>
+                    <text x={55} y={19} fontSize="8.5" fontFamily="monospace" fontWeight="black" fill="#0f172a" textAnchor="middle">HORIZONTAL SCALE 1:50</text>
+                    <text x={55} y={32} fontSize="7.5" fontFamily="monospace" fill="#334155" textAnchor="middle">
+                      Traces: {activeRound.jointTraces.length} • Water: {activeRound.waterMarks.length}
+                    </text>
+                  </g>
+                  <g transform="translate(235, 38)">
+                    <circle cx={0} cy={0} r={19} fill="#ffffff" stroke="#0f172a" strokeWidth={1.2} />
+                    <line x1={0} y1={-16} x2={0} y2={16} stroke="#0f172a" strokeWidth={1.4} />
+                    <polygon points="0,-16 -4,-6 4,-6" fill="#dc2626" />
+                    <text x={0} y={-19} fontSize="8.5" fontWeight="bold" fontFamily="monospace" fill="#dc2626" textAnchor="middle">N</text>
+                    <text x={0} y={29} fontSize="7.5" fontWeight="bold" fontFamily="monospace" fill="#0f172a" textAnchor="middle">
+                      Axis N{String(slopeAzimuth).padStart(3, '0')}°
+                    </text>
+                  </g>
                 </g>
               </g>
             ) : (
               /* =====================================================================
-                 OPEN ROCK SURFACE / SLOPE / BENCH CAD MAP VIEW
+                 HORIZONTAL EXPOSURE VIEW (ROCK_SURFACE OUTCROP GRAPH OR SLOPE / BENCH)
                  ===================================================================== */
               <g>
-                {/* Boundary Framing & Coordinate Scale Grid (80,45 to 800,565) */}
-                <rect x={80} y={45} width={720} height={520} fill="#fafafa" stroke="#0f172a" strokeWidth={2} />
+                <rect x={expX} y={expY} width={expW} height={expH} fill="#ffffff" stroke="#0f172a" strokeWidth={2} />
 
-                {/* Light Grid Lines */}
-                {[1, 2, 3, 4].map((i) => (
-                  <g key={`vgrid-${i}`}>
-                    <line x1={80 + i * 144} y1={45} x2={80 + i * 144} y2={565} stroke="#cbd5e1" strokeWidth={0.8} strokeDasharray="4 4" />
-                    <text x={80 + i * 144} y={580} textAnchor="middle" fontSize="9.5" fontFamily="monospace" fill="#475569">
-                      +{((slopeWidthM / 5) * i).toFixed(1)}m
-                    </text>
-                  </g>
-                ))}
-                {[1, 2, 3].map((i) => (
-                  <g key={`hgrid-${i}`}>
-                    <line x1={80} y1={565 - i * 130} x2={800} y2={565 - i * 130} stroke="#cbd5e1" strokeWidth={0.8} strokeDasharray="4 4" />
-                    <text x={70} y={569 - i * 130} textAnchor="end" fontSize="9.5" fontFamily="monospace" fill="#475569">
-                      +{((slopeHeightM / 4) * i).toFixed(1)}m
-                    </text>
-                  </g>
-                ))}
+                {isRockSurface ? (
+                  <FieldCanvasGeometryReferenceOverlay
+                    activePanel="face"
+                    location={effectiveSurfaceLoc}
+                    round={activeRound}
+                    boxX={expX}
+                    boxY={expY}
+                    boxW={expW}
+                    boxH={expH}
+                    layer="underlay_grid"
+                    stageMode="fixed"
+                    mappingDomain="ROCK_SURFACE"
+                    graphScaleMetersPerCm={outcropCmScaleM}
+                    compact={true}
+                  />
+                ) : (
+                  <>
+                    {[1, 2, 3, 4, 5].map((i) => (
+                      <g key={`vgrid-${i}`}>
+                        <line
+                          x1={expX + (expW / 6) * i}
+                          y1={expY}
+                          x2={expX + (expW / 6) * i}
+                          y2={expY + expH}
+                          stroke="#cbd5e1"
+                          strokeWidth={0.8}
+                          strokeDasharray="4 4"
+                        />
+                        <text
+                          x={expX + (expW / 6) * i}
+                          y={expY + expH + 13}
+                          textAnchor="middle"
+                          fontSize="8.5"
+                          fontFamily="monospace"
+                          fill="#475569"
+                        >
+                          +{((slopeWidthM / 6) * i).toFixed(1)}m
+                        </text>
+                      </g>
+                    ))}
+                    {[1, 2, 3].map((i) => (
+                      <g key={`hgrid-${i}`}>
+                        <line
+                          x1={expX}
+                          y1={expY + expH - (expH / 4) * i}
+                          x2={expX + expW}
+                          y2={expY + expH - (expH / 4) * i}
+                          stroke="#cbd5e1"
+                          strokeWidth={0.8}
+                          strokeDasharray="4 4"
+                        />
+                        <text
+                          x={expX - 6}
+                          y={expY + expH - (expH / 4) * i + 3}
+                          textAnchor="end"
+                          fontSize="8.5"
+                          fontFamily="monospace"
+                          fill="#475569"
+                        >
+                          +{((slopeHeightM / 4) * i).toFixed(1)}m
+                        </text>
+                      </g>
+                    ))}
+                  </>
+                )}
 
-                {/* Base Rock Pattern Fill */}
-                <rect x={80} y={45} width={720} height={520} fill="url(#srf-rep-pat-monochrome-granite)" opacity={0.35} />
+                {/* Full Mapped Geological Exposure Layer */}
+                {renderSurfacePanelGeology('face', expX, expY, expW, expH, 'srf-rep-exp-clip', false)}
 
-                {/* Lithology Custom Strokes */}
-                {activeRound.lithologyStrokes.map((stroke) => {
-                  if (!stroke.points || stroke.points.length < 2) return null;
-                  const mappedPts = stroke.points.map((p) => ({
-                    x: 80 + (p.x / 1000) * 720,
-                    y: 45 + (p.y / 1000) * 520,
-                  }));
-                  const pathD = buildSmoothSvgPath(mappedPts);
-                  const patFill = stroke.rockType ? `url(#srf-rep-pat-monochrome-${stroke.rockType.toLowerCase().replace(/[^a-z0-9_-]/g, '_')})` : 'none';
-                  return (
-                    <path
-                      key={stroke.id}
-                      d={pathD}
-                      fill={patFill}
-                      stroke={colorMode === 'bw' ? '#0f172a' : stroke.color || '#3b82f6'}
-                      strokeWidth={2}
-                      opacity={0.7}
+                {/* Crisp Grid / Metric Border & Outcrop Rulers Overprint */}
+                {isRockSurface ? (
+                  <>
+                    <FieldCanvasGeometryReferenceOverlay
+                      activePanel="face"
+                      location={effectiveSurfaceLoc}
+                      round={activeRound}
+                      boxX={expX}
+                      boxY={expY}
+                      boxW={expW}
+                      boxH={expH}
+                      layer="overlay_grid"
+                      stageMode="fixed"
+                      mappingDomain="ROCK_SURFACE"
+                      graphScaleMetersPerCm={outcropCmScaleM}
+                      compact={true}
                     />
-                  );
-                })}
+                    <FieldCanvasGeometryReferenceOverlay
+                      activePanel="face"
+                      location={effectiveSurfaceLoc}
+                      round={activeRound}
+                      boxX={expX}
+                      boxY={expY}
+                      boxW={expW}
+                      boxH={expH}
+                      layer="overlay_labels"
+                      stageMode="fixed"
+                      mappingDomain="ROCK_SURFACE"
+                      graphScaleMetersPerCm={outcropCmScaleM}
+                      compact={true}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <rect x={expX} y={expY} width={expW} height={expH} fill="none" stroke="#0f172a" strokeWidth={2.0} />
+                    <text x={expX + expW / 2} y={expY - 8} textAnchor="middle" fontSize="9.5" fontWeight="bold" fontFamily="monospace" fill="#047857">
+                      {isBench
+                        ? `▲ BENCH CREST & UPPER HAUL BERM (+${slopeHeightM.toFixed(1)}m EL)`
+                        : `▲ CREST OF SLOPE / CUT BENCHMARK (+${slopeHeightM.toFixed(1)}m EL)`}
+                    </text>
+                    <text x={expX + expW / 2} y={expY + expH + 26} textAnchor="middle" fontSize="9.5" fontWeight="bold" fontFamily="monospace" fill="#047857">
+                      {isBench
+                        ? `▼ BENCH TOE & SUB-GRADE WORKING LEVEL (+0.0m EL • Span ${slopeWidthM.toFixed(1)}m)`
+                        : `▼ TOE OF SLOPE / ROADWAY DRAINAGE BENCH (+0.0m EL • Span ${slopeWidthM.toFixed(1)}m)`}
+                    </text>
+                  </>
+                )}
 
-                {/* Structural Fracture Traces / Discontinuities */}
-                {activeRound.jointTraces.map((trace) => {
-                  if (!trace.points || trace.points.length < 2) return null;
-                  const mappedPts = trace.points.map((p) => ({
-                    x: 80 + (p.x / 1000) * 720,
-                    y: 45 + (p.y / 1000) * 520,
-                  }));
-                  const pathD = buildSmoothSvgPath(mappedPts);
-                  const traceColor = colorMode === 'bw' ? '#0f172a' : (trace.setId && FIELD_JOINT_GROUP_COLORS[trace.setId]?.stroke) || '#e11d48';
-                  const midIdx = Math.floor(mappedPts.length / 2);
-                  const midP = mappedPts[midIdx];
-                  const tickVec = computeTraceScreenDipTickVector(mappedPts, 'face', trace.dipDirection ?? 135, slopeAzimuth);
-                  return (
-                    <g key={trace.id}>
-                      <path d={pathD} fill="none" stroke={traceColor} strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" />
-                      {tickVec && (
-                        <line x1={tickVec.mid.x} y1={tickVec.mid.y} x2={tickVec.mid.x + tickVec.ux * 12} y2={tickVec.mid.y + tickVec.uy * 12} stroke={traceColor} strokeWidth={2.2} />
-                      )}
-                      <text x={midP.x + 8} y={midP.y - 6} fontSize="9.5" fontWeight="bold" fontFamily="monospace" fill={traceColor}>
-                        {trace.setId ? `${trace.setId} ` : ''}{trace.dipAmount ?? 65}°/N{String(trace.dipDirection ?? 135).padStart(3, '0')}°
-                      </text>
-                    </g>
-                  );
-                })}
+                {/* Dedicated Right CAD Reference Marginalia Rail (x: 1034..1188) */}
+                <g transform="translate(1034, 44)">
+                  <rect x={0} y={0} width={152} height={446} fill="#f8fafc" stroke="#0f172a" strokeWidth={1.4} />
+                  <rect x={0} y={0} width={152} height={22} fill="#0f172a" />
+                  <text x={76} y={14.5} textAnchor="middle" fontSize="8.5" fontWeight="bold" fontFamily="monospace" fill="#ffffff">
+                    CAD REFERENCE KEY
+                  </text>
 
-                {/* Scale Bar */}
-                <g transform="translate(100, 535)">
-                  <rect x={0} y={0} width={120} height={8} fill="#ffffff" stroke="#0f172a" strokeWidth={1} />
-                  <rect x={0} y={0} width={60} height={8} fill="#0f172a" />
-                  <text x={0} y={-4} fontSize="8.5" fontFamily="monospace" fontWeight="bold" fill="#0f172a">0m</text>
-                  <text x={60} y={-4} fontSize="8.5" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="middle">2.5m</text>
-                  <text x={120} y={-4} fontSize="8.5" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="end">5.0m</text>
-                  <text x={60} y={18} fontSize="9" fontFamily="monospace" fontWeight="black" fill="#0f172a" textAnchor="middle">SCALE 1:100</text>
+                  {/* North & Azimuth Compass */}
+                  <g transform="translate(76, 62)">
+                    <circle cx={0} cy={0} r={22} fill="#ffffff" stroke="#0f172a" strokeWidth={1.3} />
+                    <line x1={0} y1={-19} x2={0} y2={19} stroke="#0f172a" strokeWidth={1.5} />
+                    <polygon points="0,-19 -4.5,-6 4.5,-6" fill="#dc2626" />
+                    <text x={0} y={-24} fontSize="9.5" fontWeight="bold" fontFamily="monospace" fill="#dc2626" textAnchor="middle">N</text>
+                    <text x={0} y={34} fontSize="8" fontWeight="bold" fontFamily="monospace" fill="#0f172a" textAnchor="middle">
+                      Face N{String(slopeAzimuth).padStart(3, '0')}° / β={slopeFaceAngle}°
+                    </text>
+                  </g>
+
+                  <line x1={8} y1={108} x2={144} y2={108} stroke="#cbd5e1" strokeWidth={1} />
+
+                  {/* Calibrated Graphic Scale Bar */}
+                  <g transform="translate(16, 128)">
+                    <rect x={0} y={0} width={120} height={7} fill="#ffffff" stroke="#0f172a" strokeWidth={1} />
+                    <rect x={0} y={0} width={60} height={7} fill="#0f172a" />
+                    <text x={0} y={-4} fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#0f172a">0m</text>
+                    <text x={60} y={-4} fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="middle">
+                      {(slopeWidthM / 4).toFixed(1)}m
+                    </text>
+                    <text x={120} y={-4} fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="end">
+                      {(slopeWidthM / 2).toFixed(1)}m
+                    </text>
+                    <text x={60} y={19} fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="middle">
+                      {isRockSurface ? `GRID 1cm = ${outcropCmScaleM}m` : '1:1 ISOTROPIC METRIC'}
+                    </text>
+                  </g>
+
+                  <line x1={8} y1={160} x2={144} y2={160} stroke="#cbd5e1" strokeWidth={1} />
+
+                  {/* Joint Sets Legend */}
+                  <text x={10} y={176} fontSize="8.5" fontWeight="bold" fontFamily="monospace" fill="#0f172a">
+                    DISCONTINUITY SETS:
+                  </text>
+                  {availableSetIds.length === 0 ? (
+                    <text x={10} y={192} fontSize="8" fontFamily="monospace" fill="#64748b">
+                      No grouped sets mapped
+                    </text>
+                  ) : (
+                    availableSetIds.slice(0, 6).map((setId, idx) => {
+                      const ds = activeRound.discontinuitySets[setId];
+                      const col = colorMode === 'bw' ? '#0f172a' : FIELD_JOINT_GROUP_COLORS[setId]?.stroke || '#0f172a';
+                      const ry = 192 + idx * 17;
+                      return (
+                        <g key={setId}>
+                          <line x1={10} y1={ry - 3} x2={28} y2={ry - 3} stroke={col} strokeWidth={2.5} />
+                          <text x={33} y={ry} fontSize="7.8" fontWeight="bold" fontFamily="monospace" fill="#0f172a">
+                            {setId}: {ds ? `${Math.round((ds.dipAmountFrom + ds.dipAmountTo) / 2)}°/${String(Math.round((ds.dipDirectionFrom + ds.dipDirectionTo) / 2)).padStart(3, '0')}°` : 'Mapped'}
+                          </text>
+                        </g>
+                      );
+                    })
+                  )}
+
+                  <line x1={8} y1={304} x2={144} y2={304} stroke="#cbd5e1" strokeWidth={1} />
+
+                  {/* Lithologies Legend */}
+                  <text x={10} y={320} fontSize="8.5" fontWeight="bold" fontFamily="monospace" fill="#0f172a">
+                    LITHOLOGY UNITS:
+                  </text>
+                  {usedLithDisplay.length === 0 ? (
+                    <text x={10} y={336} fontSize="8" fontFamily="monospace" fill="#334155">
+                      {activeRound.rockType || 'Bedrock Unit'}
+                    </text>
+                  ) : (
+                    usedLithDisplay.slice(0, 5).map((item, idx) => {
+                      const ry = 335 + idx * 18;
+                      return (
+                        <g key={item.id}>
+                          <rect
+                            x={10}
+                            y={ry - 9}
+                            width={16}
+                            height={11}
+                            fill={`url(#srfreppat-monochrome-${item.patternId || 'quartzite'})`}
+                            stroke="#0f172a"
+                            strokeWidth={0.9}
+                          />
+                          <text x={31} y={ry} fontSize="7.8" fontFamily="monospace" fontWeight="bold" fill="#0f172a">
+                            {item.code || item.name.slice(0, 14)}
+                          </text>
+                        </g>
+                      );
+                    })
+                  )}
+
+                  {/* Footer Mapping Counts */}
+                  <text x={76} y={435} textAnchor="middle" fontSize="7.5" fontFamily="monospace" fill="#334155">
+                    {activeRound.jointTraces.length} Joints • {(activeRound.dipPlaneSurfaces || []).length} Planes • {(activeRound.structuralFeatures || []).length} Struct
+                  </text>
                 </g>
-
-                {/* North Arrow */}
-                <g transform="translate(740, 95)">
-                  <circle cx={0} cy={0} r={22} fill="#ffffff" stroke="#0f172a" strokeWidth={1.2} />
-                  <line x1={0} y1={-20} x2={0} y2={20} stroke="#0f172a" strokeWidth={1.5} />
-                  <polygon points="0,-20 -5,-7 5,-7" fill="#dc2626" />
-                  <text x={0} y={-24} fontSize="10" fontWeight="bold" fontFamily="monospace" fill="#dc2626" textAnchor="middle">N</text>
-                  <text x={0} y={32} fontSize="8.5" fontWeight="bold" fontFamily="monospace" fill="#0f172a" textAnchor="middle">Face N{String(slopeAzimuth).padStart(3, '0')}°</text>
-                </g>
-
-                {/* Boundary Reference Labels (Domain-Specific: Strictly Exterior) */}
-                <text x={440} y={38} textAnchor="middle" fontSize="10" fontWeight="bold" fontFamily="monospace" fill="#047857">
-                  {isRockSurface
-                    ? `▲ UPPER EXPOSURE BOUNDARY (+${slopeHeightM.toFixed(1)}m EL)`
-                    : isBench
-                    ? `▲ BENCH CREST & UPPER HAUL BERM (+${slopeHeightM.toFixed(1)}m EL)`
-                    : `▲ CREST OF SLOPE / CUT BENCHMARK (+${slopeHeightM.toFixed(1)}m EL)`}
-                </text>
-                <text x={440} y={598} textAnchor="middle" fontSize="10" fontWeight="bold" fontFamily="monospace" fill="#047857">
-                  {isRockSurface
-                    ? `▼ BASE EXPOSURE / GROUND LEVEL (+0.0m EL)`
-                    : isBench
-                    ? `▼ BENCH TOE & SUB-GRADE WORKING LEVEL (+0.0m EL)`
-                    : `▼ TOE OF SLOPE / ROADWAY DRAINAGE BENCH (+0.0m EL)`}
-                </text>
               </g>
             )}
           </svg>
 
-          {/* Integrated Lithology & Geological Legend Table */}
-          <table className="w-full border-collapse border border-slate-900 text-[9.5px] bg-white shrink-0">
+          {/* Compact Integrated Bedrock Lithology & Trace Summary Strip */}
+          <table className="w-full border-collapse border border-slate-900 text-[9px] bg-white shrink-0 tabular-nums">
             <thead>
               <tr className="bg-slate-100">
-                <th colSpan={6} className="border border-slate-900 px-2 py-0.5 text-center font-black uppercase text-slate-900">
-                  {isTrench ? 'Trench Bedrock Lithology & Structural Trace Legend' : 'Surface Bedrock Lithology & Geological Trace Legend'}
+                <th className="border border-slate-900 px-2 py-0.5 text-left w-[22%]">Bedrock Lithology</th>
+                <th className="border border-slate-900 px-2 py-0.5 text-left w-[20%]">Weathering Grade</th>
+                <th className="border border-slate-900 px-2 py-0.5 text-left w-[22%]">Structural Type</th>
+                <th className="border border-slate-900 px-2 py-0.5 text-center w-[12%]">Joint Traces</th>
+                <th className="border border-slate-900 px-2 py-0.5 text-center w-[12%]">Joint Sets</th>
+                <th className="border border-slate-900 px-2 py-0.5 text-center w-[12%]">
+                  {skipRockClass ? 'Water / Seepage' : 'GSI Rating'}
                 </th>
-              </tr>
-              <tr className="bg-white">
-                <th className="border border-slate-900 px-1.5 py-0.5 text-left w-[20%]">Bedrock Lithology</th>
-                <th className="border border-slate-900 px-1.5 py-0.5 text-left w-[20%]">Weathering Grade</th>
-                <th className="border border-slate-900 px-1.5 py-0.5 text-left w-[20%]">Structural Type</th>
-                <th className="border border-slate-900 px-1.5 py-0.5 text-center w-[13%]">Mapped Joints</th>
-                <th className="border border-slate-900 px-1.5 py-0.5 text-center w-[13%]">Joint Sets</th>
-                <th className="border border-slate-900 px-1.5 py-0.5 text-center w-[14%]">GSI Rating</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td className="border border-slate-900 px-1.5 py-1 font-bold text-slate-900">
+                <td className="border border-slate-900 px-2 py-0.5 font-bold text-slate-900">
                   {activeRound.rockType || 'Competent Bedrock'}
                 </td>
-                <td className="border border-slate-900 px-1.5 py-1 text-slate-800">
+                <td className="border border-slate-900 px-2 py-0.5 text-slate-800">
                   {activeRound.weatheringIndex || 'WII'} (Moderately Weathered)
                 </td>
-                <td className="border border-slate-900 px-1.5 py-1 text-slate-800">
+                <td className="border border-slate-900 px-2 py-0.5 text-slate-800">
                   {activeRound.rockMassStructuralType || 'Blocky / Interlocked'}
                 </td>
-                <td className="border border-slate-900 px-1.5 py-1 text-center font-bold text-slate-900">
+                <td className="border border-slate-900 px-2 py-0.5 text-center font-bold text-slate-900">
                   {activeRound.jointTraces.length} traces
                 </td>
-                <td className="border border-slate-900 px-1.5 py-1 text-center font-bold text-amber-700">
+                <td className="border border-slate-900 px-2 py-0.5 text-center font-bold text-amber-800">
                   {availableSetIds.length > 0 ? availableSetIds.join(', ') : 'Random'}
                 </td>
-                <td className="border border-slate-900 px-1.5 py-1 text-center font-black text-emerald-800">
-                  GSI = {activeRound.gsiValue || 55}
+                <td className="border border-slate-900 px-2 py-0.5 text-center font-black text-emerald-800">
+                  {skipRockClass
+                    ? activeRound.waterMarks?.[0]?.condition ||
+                      activeRound.discontinuitySets?.[availableSetIds[0]]?.groundwater ||
+                      'Dry'
+                    : `GSI = ${activeRound.gsiValue || 55}`}
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
 
-        {/* Bottom Signatures */}
-        {renderCompactSignBlock('Page 1/3')}
+        {renderCompactSignBlock(`Page 1/${totalPagesStr}`)}
       </div>
 
       {/* =====================================================================
-          PAGE 2 OF 3 (A4 VERTICAL): DISCONTINUITY STRUCTURAL ANALYSIS (DOMAIN-SPECIALIZED)
+          PAGE 2 (A4 HORIZONTAL LANDSCAPE 297×210mm): DISCONTINUITY & STRUCTURAL ANALYSIS
          ===================================================================== */}
       <div
         id="field-surface-report-page-2"
-        className="bg-white text-slate-950 shadow-xl border-2 border-slate-900 p-2 sm:p-3 mx-auto w-full max-w-[210mm] min-h-[297mm] flex flex-col justify-between gap-1.5 overflow-hidden print:shadow-none print:w-[210mm] print:min-h-[297mm] print:break-after-page"
+        className={`surface-landscape-page bg-white text-slate-950 shadow-xl border-2 border-slate-900 p-2 sm:p-2.5 mx-auto w-full max-w-[297mm] min-h-[210mm] flex flex-col justify-between gap-1.5 overflow-hidden print:shadow-none print:w-[297mm] print:min-h-[210mm] ${
+          hasPage3 ? 'print:break-after-page' : ''
+        }`}
       >
-        {/* Top Header */}
-        <table className="w-full border-collapse border border-slate-900 text-[9.5px] bg-white shrink-0">
-          <tbody>
-            <tr>
-              <td rowSpan={2} className="w-[15%] border border-slate-900 px-1.5 py-1 text-center align-middle bg-white">
-                <ReportHeaderLogoBox
-                  side="left"
-                  logoDataUrl={activeProject.leftLogoDataUrl}
-                  rawLogoDataUrl={activeProject.leftLogoRawDataUrl}
-                  cropConfig={activeProject.leftLogoCropConfig}
-                  fallbackTitle={activeProject.clientName || 'CLIENT'}
-                  onUpdateLogo={
-                    onUpdateProject
-                      ? (croppedUrl, rawUrl, cfg) =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            leftLogoDataUrl: croppedUrl,
-                            leftLogoRawDataUrl: rawUrl,
-                            leftLogoCropConfig: cfg,
-                          }))
-                      : undefined
-                  }
-                  onClearLogo={
-                    onUpdateProject
-                      ? () =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            leftLogoDataUrl: '',
-                            leftLogoRawDataUrl: '',
-                          }))
-                      : undefined
-                  }
-                />
-              </td>
-              <td colSpan={4} className="w-[70%] border border-slate-900 px-2 py-0.5 text-center bg-white">
-                <div className="text-[11px] font-black uppercase leading-tight">
-                  {isTrench
-                    ? `ENGINEERING GEOLOGICAL TRENCH STRUCTURAL LOG — ${activeProject.projectName}`
-                    : isRockSurface
-                    ? `OUTCROP DISCONTINUITY STRUCTURAL ANALYSIS & ROCK MASS FABRIC — ${activeProject.projectName}`
-                    : `DISCONTINUITY STRUCTURAL ANALYSIS & KINEMATIC STABILITY — ${activeProject.projectName} (${activeLocation.name})`}
-                  <span className="text-[9px] font-semibold text-slate-700 ml-1.5">[Page 2/3]</span>
-                </div>
-              </td>
-              <td rowSpan={2} className="w-[15%] border border-slate-900 px-1.5 py-1 text-center align-middle bg-white">
-                <ReportHeaderLogoBox
-                  side="right"
-                  logoDataUrl={activeProject.rightLogoDataUrl}
-                  rawLogoDataUrl={activeProject.rightLogoRawDataUrl}
-                  cropConfig={activeProject.rightLogoCropConfig}
-                  fallbackTitle={activeProject.contractorName || 'CONTRACTOR'}
-                  onUpdateLogo={
-                    onUpdateProject
-                      ? (croppedUrl, rawUrl, cfg) =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            rightLogoDataUrl: croppedUrl,
-                            rightLogoRawDataUrl: rawUrl,
-                            rightLogoCropConfig: cfg,
-                          }))
-                      : undefined
-                  }
-                  onClearLogo={
-                    onUpdateProject
-                      ? () =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            rightLogoDataUrl: '',
-                            rightLogoRawDataUrl: '',
-                          }))
-                      : undefined
-                  }
-                />
-              </td>
-            </tr>
-            <tr>
-              <td className="border border-slate-900 bg-white px-1.5 py-0.5">
-                <span className="font-bold">Location:</span> {activeLocation.name}
-              </td>
-              <td className="border border-slate-900 bg-white px-1.5 py-0.5">
-                <span className="font-bold">Station:</span> {isTrench ? 'ST' : 'CH'} {activeRound.chainageFrom}–{activeRound.chainageTo}m
-              </td>
-              <td className="border border-slate-900 bg-white px-1.5 py-0.5">
-                <span className="font-bold">{isTrench ? 'Axis Bearing:' : 'Face Dip / Az:'}</span> {isTrench ? `N${String(slopeAzimuth).padStart(3, '0')}°` : `${slopeFaceAngle}° / N${String(slopeAzimuth).padStart(3, '0')}°`}
-              </td>
-              <td className="border border-slate-900 bg-white px-1.5 py-0.5">
-                <span className="font-bold">Excavation:</span> {activeRound.modeOfExcavation || 'Rip & Blast'}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        {renderSurfacePageHeader(
+          isTrench
+            ? `ENGINEERING GEOLOGICAL TRENCH STRUCTURAL LOG — ${activeProject.projectName}`
+            : isRockSurface
+            ? `OUTCROP DISCONTINUITY STRUCTURAL ANALYSIS & ROCK MASS FABRIC — ${activeProject.projectName}`
+            : `DISCONTINUITY STRUCTURAL ANALYSIS & KINEMATIC STABILITY — ${activeProject.projectName} (${activeLocation.name})`,
+          `Page 2/${totalPagesStr} • Horizontal`,
+          'Excavation',
+          activeRound.modeOfExcavation || 'Rip & Blast'
+        )}
 
-        {/* Section 1: Detailed Discontinuity Table */}
-        <div className="space-y-2 flex-1 flex flex-col justify-between">
-          <table className="w-full border-collapse border border-slate-900 text-[9.5px] bg-white shrink-0">
+        <div className="flex-1 flex flex-col justify-between gap-2 min-h-0">
+          {/* Section 1: Full-Width Crisp 10-Column Discontinuity Parameters Table */}
+          <table className="w-full border-collapse border border-slate-900 text-[9.5px] bg-white shrink-0 tabular-nums">
             <thead>
               <tr className="bg-slate-100">
                 <th colSpan={10} className="border border-slate-900 py-1 px-2 text-center font-black uppercase text-slate-900">
@@ -2311,22 +2710,22 @@ export const FieldSurfaceMappingThreePageReport: React.FC<{
                 </th>
               </tr>
               <tr className="bg-white">
-                <th className="border border-slate-900 bg-white px-1 py-0.5 text-center">Set</th>
-                <th className="border border-slate-900 bg-white px-1 py-0.5 text-center">Dip Dir (°)</th>
-                <th className="border border-slate-900 bg-white px-1 py-0.5 text-center">Dip Amt (°)</th>
-                <th className="border border-slate-900 bg-white px-1 py-0.5">Spacing</th>
-                <th className="border border-slate-900 bg-white px-1 py-0.5">Persistence</th>
-                <th className="border border-slate-900 bg-white px-1 py-0.5">Aperture</th>
-                <th className="border border-slate-900 bg-white px-1 py-0.5">Roughness</th>
-                <th className="border border-slate-900 bg-white px-1 py-0.5">Infilling</th>
-                <th className="border border-slate-900 bg-white px-1 py-0.5">Weathering</th>
-                <th className="border border-slate-900 bg-white px-1 py-0.5">Water</th>
+                <th className="border border-slate-900 bg-white px-1.5 py-0.5 text-center w-[7%]">Set</th>
+                <th className="border border-slate-900 bg-white px-1.5 py-0.5 text-center w-[8%]">Dip Dir (°)</th>
+                <th className="border border-slate-900 bg-white px-1.5 py-0.5 text-center w-[8%]">Dip Amt (°)</th>
+                <th className="border border-slate-900 bg-white px-1.5 py-0.5 text-left w-[11%]">Spacing</th>
+                <th className="border border-slate-900 bg-white px-1.5 py-0.5 text-left w-[11%]">Persistence</th>
+                <th className="border border-slate-900 bg-white px-1.5 py-0.5 text-left w-[11%]">Aperture</th>
+                <th className="border border-slate-900 bg-white px-1.5 py-0.5 text-left w-[13%]">Roughness</th>
+                <th className="border border-slate-900 bg-white px-1.5 py-0.5 text-left w-[11%]">Infilling</th>
+                <th className="border border-slate-900 bg-white px-1.5 py-0.5 text-left w-[11%]">Weathering</th>
+                <th className="border border-slate-900 bg-white px-1.5 py-0.5 text-left w-[9%]">Water</th>
               </tr>
             </thead>
             <tbody>
               {availableSetIds.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="border border-slate-900 bg-white px-2 py-2 text-center text-slate-600 italic">
+                  <td colSpan={10} className="border border-slate-900 bg-white px-2 py-2.5 text-center text-slate-600 italic">
                     No grouped discontinuity sets mapped on canvas. Defaulting to general joint parameters.
                   </td>
                 </tr>
@@ -2338,7 +2737,7 @@ export const FieldSurfaceMappingThreePageReport: React.FC<{
                   const meanDipAmt = s ? Math.round((s.dipAmountFrom + s.dipAmountTo) / 2) : 60;
                   return (
                     <tr key={setId} className="bg-white">
-                      <td className="border border-slate-900 bg-white px-1 py-0.5 text-center font-black">
+                      <td className="border border-slate-900 bg-white px-1.5 py-0.5 text-center font-black">
                         <span
                           className="px-1.5 py-0.2 rounded text-white text-[9px] font-bold"
                           style={{ backgroundColor: colorMode === 'bw' ? '#0f172a' : grpColor }}
@@ -2346,19 +2745,19 @@ export const FieldSurfaceMappingThreePageReport: React.FC<{
                           {setId}
                         </span>
                       </td>
-                      <td className="border border-slate-900 bg-white px-1 py-0.5 text-center font-mono font-bold">
-                        {s ? `${meanDipDir}°` : '—'}
+                      <td className="border border-slate-900 bg-white px-1.5 py-0.5 text-center font-mono font-bold">
+                        {s ? `${String(meanDipDir).padStart(3, '0')}°` : '—'}
                       </td>
-                      <td className="border border-slate-900 bg-white px-1 py-0.5 text-center font-mono font-bold">
+                      <td className="border border-slate-900 bg-white px-1.5 py-0.5 text-center font-mono font-bold">
                         {s ? `${meanDipAmt}°` : '—'}
                       </td>
-                      <td className="border border-slate-900 bg-white px-1 py-0.5">{s?.spacing || '0.2–0.6m'}</td>
-                      <td className="border border-slate-900 bg-white px-1 py-0.5">{s?.persistence || '3–10m'}</td>
-                      <td className="border border-slate-900 bg-white px-1 py-0.5">{s?.aperture || '0.1–1.0mm'}</td>
-                      <td className="border border-slate-900 bg-white px-1 py-0.5">{s?.roughness || 'Rough / Stepped'}</td>
-                      <td className="border border-slate-900 bg-white px-1 py-0.5">{s?.infilling || 'None / Clean'}</td>
-                      <td className="border border-slate-900 bg-white px-1 py-0.5">{s?.weathering || 'Slightly Weathered'}</td>
-                      <td className="border border-slate-900 bg-white px-1 py-0.5">{s?.groundwater || 'Dry'}</td>
+                      <td className="border border-slate-900 bg-white px-1.5 py-0.5">{s?.spacing || '0.2–0.6m'}</td>
+                      <td className="border border-slate-900 bg-white px-1.5 py-0.5">{s?.persistence || '3–10m'}</td>
+                      <td className="border border-slate-900 bg-white px-1.5 py-0.5">{s?.aperture || '0.1–1.0mm'}</td>
+                      <td className="border border-slate-900 bg-white px-1.5 py-0.5">{s?.roughness || 'Rough / Stepped'}</td>
+                      <td className="border border-slate-900 bg-white px-1.5 py-0.5">{s?.infilling || 'None / Clean'}</td>
+                      <td className="border border-slate-900 bg-white px-1.5 py-0.5">{s?.weathering || 'Slightly Weathered'}</td>
+                      <td className="border border-slate-900 bg-white px-1.5 py-0.5">{s?.groundwater || 'Dry'}</td>
                     </tr>
                   );
                 })
@@ -2366,782 +2765,665 @@ export const FieldSurfaceMappingThreePageReport: React.FC<{
             </tbody>
           </table>
 
-          {/* Section 2: Domain-Isolated Geotechnical Structural Characterization */}
-          {isSlopeOrBench ? (
-            /* SLOPE & BENCH: Kinematic Slope & Bench Failure Mode Screening */
-            <table className="w-full border-collapse border border-slate-900 text-[9.5px] bg-white shrink-0">
-              <thead>
-                <tr className="bg-slate-100">
-                  <th colSpan={5} className="border border-slate-900 py-1 px-2 text-center font-black uppercase text-slate-900">
-                    2. Kinematic Slope &amp; Bench Structural Failure Screening (Face Dip β={slopeFaceAngle}°, Azimuth N{String(slopeAzimuth).padStart(3, '0')}°)
-                  </th>
-                </tr>
-                <tr className="bg-white">
-                  <th className="border border-slate-900 px-2 py-0.5 text-left w-[20%]">Failure Mode</th>
-                  <th className="border border-slate-900 px-2 py-0.5 text-left w-[30%]">Kinematic Geometric Test</th>
-                  <th className="border border-slate-900 px-2 py-0.5 text-left w-[22%]">Governing Joint Set</th>
-                  <th className="border border-slate-900 px-2 py-0.5 text-center w-[14%]">Kinematic Status</th>
-                  <th className="border border-slate-900 px-2 py-0.5 text-left w-[14%]">Hazard Severity</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(() => {
-                  let criticalPlanarSet = '';
-                  let isPlanarDaylighting = false;
-                  availableSetIds.forEach((setId) => {
-                    const s = activeRound.discontinuitySets[setId];
-                    if (s) {
-                      const dip = (s.dipAmountFrom + s.dipAmountTo) / 2;
-                      const dipDir = (s.dipDirectionFrom + s.dipDirectionTo) / 2;
-                      const strikeDiff = Math.abs((dipDir - slopeAzimuth + 360) % 360);
-                      if (dip < slopeFaceAngle && dip > 25 && (strikeDiff <= 25 || strikeDiff >= 335)) {
-                        isPlanarDaylighting = true;
-                        criticalPlanarSet = setId;
-                      }
-                    }
-                  });
-                  return (
+          {/* Balanced 2-Column Horizontal Split for Section 2 (7 cols) & Section 3 Checklist (5 cols) */}
+          <div className="grid grid-cols-12 gap-2.5 flex-1 items-stretch min-h-0">
+            <div className="col-span-7 flex flex-col">
+              {isSlopeOrBench ? (
+                <table className="w-full h-full border-collapse border border-slate-900 text-[9.5px] bg-white tabular-nums">
+                  <thead>
+                    <tr className="bg-slate-100">
+                      <th colSpan={5} className="border border-slate-900 py-1 px-2 text-center font-black uppercase text-slate-900">
+                        2. Kinematic Slope &amp; Bench Structural Failure Screening (β={slopeFaceAngle}°, N{String(slopeAzimuth).padStart(3, '0')}°)
+                      </th>
+                    </tr>
+                    <tr className="bg-white">
+                      <th className="border border-slate-900 px-2 py-0.5 text-left w-[18%]">Failure Mode</th>
+                      <th className="border border-slate-900 px-2 py-0.5 text-left w-[34%]">Kinematic Test Criterion</th>
+                      <th className="border border-slate-900 px-2 py-0.5 text-left w-[18%]">Governing Set</th>
+                      <th className="border border-slate-900 px-2 py-0.5 text-center w-[16%]">Status</th>
+                      <th className="border border-slate-900 px-2 py-0.5 text-left w-[14%]">Severity</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(() => {
+                      let criticalPlanarSet = '';
+                      let isPlanarDaylighting = false;
+                      availableSetIds.forEach((setId) => {
+                        const s = activeRound.discontinuitySets[setId];
+                        if (s) {
+                          const dip = (s.dipAmountFrom + s.dipAmountTo) / 2;
+                          const dipDir = (s.dipDirectionFrom + s.dipDirectionTo) / 2;
+                          const strikeDiff = Math.abs((dipDir - slopeAzimuth + 360) % 360);
+                          if (dip < slopeFaceAngle && dip > 25 && (strikeDiff <= 25 || strikeDiff >= 335)) {
+                            isPlanarDaylighting = true;
+                            criticalPlanarSet = setId;
+                          }
+                        }
+                      });
+                      return (
+                        <tr>
+                          <td className="border border-slate-900 px-2 py-1 font-bold">Planar Sliding</td>
+                          <td className="border border-slate-900 px-2 py-1 font-mono text-[8.5px]">
+                            ψp &lt; βs ({slopeFaceAngle}°) &amp; ψp &gt; φ (30°) &amp; |αj - αs| ≤ 20°
+                          </td>
+                          <td className="border border-slate-900 px-2 py-1 font-bold text-amber-800">
+                            {criticalPlanarSet || (availableSetIds[0] || 'J1')}
+                          </td>
+                          <td className={`border border-slate-900 px-2 py-1 text-center font-bold ${isPlanarDaylighting ? 'text-rose-700 bg-rose-50' : 'text-emerald-700'}`}>
+                            {isPlanarDaylighting ? 'DAYLIGHTS' : 'NO DAYLIGHT'}
+                          </td>
+                          <td className="border border-slate-900 px-2 py-1 font-bold text-slate-800">
+                            {isPlanarDaylighting ? 'High Risk' : 'Low Hazard'}
+                          </td>
+                        </tr>
+                      );
+                    })()}
                     <tr>
-                      <td className="border border-slate-900 px-2 py-1 font-bold">Planar Sliding</td>
-                      <td className="border border-slate-900 px-2 py-1 font-mono text-[9px]">
-                        ψp &lt; βs ({slopeFaceAngle}°) &amp; ψp &gt; φ (30°) &amp; |αj - αs| ≤ 20°
+                      <td className="border border-slate-900 px-2 py-1 font-bold">Wedge Failure</td>
+                      <td className="border border-slate-900 px-2 py-1 font-mono text-[8.5px]">
+                        Plunge ψi &lt; βs ({slopeFaceAngle}°) &amp; ψi &gt; φ (30°)
+                      </td>
+                      <td className="border border-slate-900 px-2 py-1 font-bold text-cyan-800">
+                        {availableSetIds.length >= 2 ? `${availableSetIds[0]} ∩ ${availableSetIds[1]}` : 'J1 ∩ J2'}
+                      </td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-bold text-amber-700 bg-amber-50">
+                        FEASIBLE
                       </td>
                       <td className="border border-slate-900 px-2 py-1 font-bold text-amber-800">
-                        {criticalPlanarSet || (availableSetIds[0] || 'J1')}
-                      </td>
-                      <td className={`border border-slate-900 px-2 py-1 text-center font-bold ${isPlanarDaylighting ? 'text-rose-700 bg-rose-50' : 'text-emerald-700'}`}>
-                        {isPlanarDaylighting ? 'DAYLIGHTS (CRITICAL)' : 'NO DAYLIGHT'}
-                      </td>
-                      <td className="border border-slate-900 px-2 py-1 font-bold text-slate-800">
-                        {isPlanarDaylighting ? 'High Risk' : 'Low Hazard'}
+                        Moderate
                       </td>
                     </tr>
-                  );
-                })()}
+                    <tr>
+                      <td className="border border-slate-900 px-2 py-1 font-bold">Flexural Toppling</td>
+                      <td className="border border-slate-900 px-2 py-1 font-mono text-[8.5px]">
+                        (90° - ψp) ≤ (βs - φ) (Goodman &amp; Bray)
+                      </td>
+                      <td className="border border-slate-900 px-2 py-1 font-bold text-slate-800">
+                        {availableSetIds[1] || availableSetIds[0] || 'J-Bedding'}
+                      </td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-bold text-slate-700">
+                        LOW SUSC.
+                      </td>
+                      <td className="border border-slate-900 px-2 py-1 font-bold text-emerald-800">
+                        Stable
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              ) : isTrench ? (
+                <table className="w-full h-full border-collapse border border-slate-900 text-[9.5px] bg-white tabular-nums">
+                  <thead>
+                    <tr className="bg-slate-100">
+                      <th colSpan={4} className="border border-slate-900 py-1 px-2 text-center font-black uppercase text-slate-900">
+                        2. Trench Sidewall &amp; Floor Structural Characterization (Axis N{String(slopeAzimuth).padStart(3, '0')}°)
+                      </th>
+                    </tr>
+                    <tr className="bg-white">
+                      <th className="border border-slate-900 px-2 py-0.5 text-left w-[24%]">Structural Element</th>
+                      <th className="border border-slate-900 px-2 py-0.5 text-left w-[38%]">Field Observation</th>
+                      <th className="border border-slate-900 px-2 py-0.5 text-center w-[19%]">Exposure</th>
+                      <th className="border border-slate-900 px-2 py-0.5 text-center w-[19%]">Trench Integrity</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className="border border-slate-900 px-2 py-1 font-bold">Bedding Continuity</td>
+                      <td className="border border-slate-900 px-2 py-1 text-[8.5px]">Continuous across Left Wall, Invert Floor, and Right Wall</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-amber-800">Floor &amp; Walls</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-bold text-emerald-700 bg-emerald-50">Competent</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-900 px-2 py-1 font-bold">Shear / Fault Zones</td>
+                      <td className="border border-slate-900 px-2 py-1 text-[8.5px]">Minor shear band with 10–30mm gouge cross-cutting axis</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-cyan-800">Cross-Cutting</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-bold text-amber-700 bg-amber-50">Minor Overbreak</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-900 px-2 py-1 font-bold">Sidewall Stability</td>
+                      <td className="border border-slate-900 px-2 py-1 text-[8.5px]">Joint spacing 0.3–0.8m; vertical sidewalls stable in dry cycle</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-slate-800">L &amp; R Walls</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-bold text-emerald-700">Self-Supporting</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-900 px-2 py-1 font-bold">Invert Seepage</td>
+                      <td className="border border-slate-900 px-2 py-1 text-[8.5px]">Damp joint surfaces at ST {activeRound.chainageFrom}m; no artesian head</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-slate-800">Invert Floor</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-bold text-cyan-700">Gravity Sump</td>
+                    </tr>
+                  </tbody>
+                </table>
+              ) : (
+                <table className="w-full h-full border-collapse border border-slate-900 text-[9.5px] bg-white tabular-nums">
+                  <thead>
+                    <tr className="bg-slate-100">
+                      <th colSpan={4} className="border border-slate-900 py-1 px-2 text-center font-black uppercase text-slate-900">
+                        2. Outcrop Structural Fabric &amp; Fracture Frequency ({slopeWidthM.toFixed(1)}m W × {slopeHeightM.toFixed(1)}m H)
+                      </th>
+                    </tr>
+                    <tr className="bg-white">
+                      <th className="border border-slate-900 px-2 py-0.5 text-left w-[25%]">Fabric Metric</th>
+                      <th className="border border-slate-900 px-2 py-0.5 text-left w-[41%]">Outcrop Geological Measurement</th>
+                      <th className="border border-slate-900 px-2 py-0.5 text-center w-[17%]">Value</th>
+                      <th className="border border-slate-900 px-2 py-0.5 text-center w-[17%]">Mass State</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className="border border-slate-900 px-2 py-1 font-bold">Volumetric Joint Count (Jv)</td>
+                      <td className="border border-slate-900 px-2 py-1 text-[8.5px]">Sum of 1/S across mapped discontinuity sets in exposure window</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-amber-800">Jv = 6.8 /m³</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-bold text-emerald-700 bg-emerald-50">Med. Blocky</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-900 px-2 py-1 font-bold">Block Size Index (Ib)</td>
+                      <td className="border border-slate-900 px-2 py-1 text-[8.5px]">Geometric mean spacing from J1, J2 &amp; cross-jointing</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-cyan-800">Ib = 0.42 m³</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-bold text-emerald-700">Moderate</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-900 px-2 py-1 font-bold">Persistence (L)</td>
+                      <td className="border border-slate-900 px-2 py-1 text-[8.5px]">Trace continuity across exposure span for primary sets</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-slate-800">4–12 m</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-bold text-amber-700">Med–High</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-900 px-2 py-1 font-bold">Weathering Depth</td>
+                      <td className="border border-slate-900 px-2 py-1 text-[8.5px]">Limonite staining on joint selvages with fresh rock core</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-slate-800">15–35 mm</td>
+                      <td className="border border-slate-900 px-2 py-1 text-center font-bold text-slate-700">Slight (WII)</td>
+                    </tr>
+                  </tbody>
+                </table>
+              )}
+            </div>
 
-                <tr>
-                  <td className="border border-slate-900 px-2 py-1 font-bold">Wedge Failure</td>
-                  <td className="border border-slate-900 px-2 py-1 font-mono text-[9px]">
-                    Plunge ψi &lt; βs ({slopeFaceAngle}°) &amp; ψi &gt; φ (30°) along line of intersection
-                  </td>
-                  <td className="border border-slate-900 px-2 py-1 font-bold text-cyan-800">
-                    {availableSetIds.length >= 2 ? `${availableSetIds[0]} ∩ ${availableSetIds[1]}` : 'J1 ∩ J2'}
-                  </td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-bold text-amber-700 bg-amber-50">
-                    FEASIBLE (INTERSECTS)
-                  </td>
-                  <td className="border border-slate-900 px-2 py-1 font-bold text-amber-800">
-                    Moderate Risk
-                  </td>
-                </tr>
-
-                <tr>
-                  <td className="border border-slate-900 px-2 py-1 font-bold">Flexural Toppling</td>
-                  <td className="border border-slate-900 px-2 py-1 font-mono text-[9px]">
-                    (90° - ψp) ≤ (βs - φ) (Goodman &amp; Bray Criterion, joint dipping into face)
-                  </td>
-                  <td className="border border-slate-900 px-2 py-1 font-bold text-slate-800">
-                    {availableSetIds[1] || availableSetIds[0] || 'J-Bedding'}
-                  </td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-bold text-slate-700">
-                    LOW SUSCEPTIBILITY
-                  </td>
-                  <td className="border border-slate-900 px-2 py-1 font-bold text-emerald-800">
-                    Stable
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          ) : isTrench ? (
-            /* TRENCH: Sidewall & Floor Structural Characterization (Zero Slope/Bench logic) */
-            <table className="w-full border-collapse border border-slate-900 text-[9.5px] bg-white shrink-0">
+            <div className="col-span-5 flex flex-col">
+              <table className="w-full h-full border-collapse border border-slate-900 text-[9.5px] bg-white">
+                <thead>
+                  <tr className="bg-slate-100">
+                    <th colSpan={2} className="border border-slate-900 py-1 px-2 text-center font-black uppercase text-slate-900">
+                      3. ISRM Weathering, Strength &amp; Tick Matrix
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th className="border border-slate-900 bg-white px-2 py-1 text-left w-[34%]">
+                      Weathering (WI–WVI)
+                    </th>
+                    <td className="border border-slate-900 bg-white px-2 py-1">
+                      <div className="flex flex-wrap gap-2">
+                        {(['WI', 'WII', 'WIII', 'WIV', 'WV', 'WVI'] as const).map((w) => {
+                          const checked = activeRound.weatheringIndex === w;
+                          return (
+                            <button
+                              key={w}
+                              type="button"
+                              onClick={() => onUpdateRound((r) => ({ ...r, weatheringIndex: w }))}
+                              className="inline-flex items-center gap-0.5 font-bold text-slate-900 hover:text-amber-700 cursor-pointer"
+                            >
+                              <span className="text-xs">{checked ? '☑' : '☐'}</span>
+                              <span>{w}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </td>
+                  </tr>
+                  <tr>
+                    <th className="border border-slate-900 bg-white px-2 py-1 text-left">
+                      Strength (S1–S6)
+                    </th>
+                    <td className="border border-slate-900 bg-white px-2 py-1">
+                      <div className="flex flex-wrap gap-2">
+                        {(['S1', 'S2', 'S3', 'S4', 'S5', 'S6'] as const).map((s) => {
+                          const checked = activeRound.strengthIndex === s;
+                          return (
+                            <button
+                              key={s}
+                              type="button"
+                              onClick={() => onUpdateRound((r) => ({ ...r, strengthIndex: s }))}
+                              className="inline-flex items-center gap-0.5 font-bold text-slate-900 hover:text-amber-700 cursor-pointer"
+                            >
+                              <span className="text-xs">{checked ? '☑' : '☐'}</span>
+                              <span>{s}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </td>
+                  </tr>
+                  {(activeRound.customTickBoxGroups || []).map((grp) => (
+                    <tr key={grp.id}>
+                      <th className="border border-slate-900 bg-white px-2 py-1 text-left">
+                        <div className="flex items-center justify-between">
+                          <span>{grp.categoryTitle}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTickGroup(grp.id)}
+                            className="text-rose-600 hover:text-rose-800 ml-1 print:hidden"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </th>
+                      <td className="border border-slate-900 bg-white px-2 py-1">
+                        <div className="flex flex-wrap gap-2">
+                          {grp.options.map((opt, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => handleToggleTickOption(grp.id, idx)}
+                              className="inline-flex items-center gap-0.5 font-semibold text-slate-900 hover:text-amber-700 cursor-pointer"
+                            >
+                              <span className="text-xs">{opt.checked ? '☑' : '☐'}</span>
+                              <span>{opt.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          {!hasPage3 && (
+            <table className="w-full border-collapse border border-slate-900 text-[9px] bg-white shrink-0">
               <thead>
                 <tr className="bg-slate-100">
-                  <th colSpan={4} className="border border-slate-900 py-1 px-2 text-center font-black uppercase text-slate-900">
-                    2. Trench Sidewall &amp; Floor Structural Characterization (Trench Axis N{String(slopeAzimuth).padStart(3, '0')}°, Depth {trenchDepthM.toFixed(1)}m, Floor {trenchWidthM.toFixed(1)}m)
+                  <th className="border border-slate-900 py-0.5 px-2 text-left font-black uppercase text-slate-900">
+                    4. Overall Geological &amp; Structural Observations
                   </th>
-                </tr>
-                <tr className="bg-white">
-                  <th className="border border-slate-900 px-2 py-0.5 text-left w-[25%]">Structural Element</th>
-                  <th className="border border-slate-900 px-2 py-0.5 text-left w-[35%]">Field Structural Observation</th>
-                  <th className="border border-slate-900 px-2 py-0.5 text-center w-[20%]">Sidewall Exposure Role</th>
-                  <th className="border border-slate-900 px-2 py-0.5 text-center w-[20%]">Trench Integrity</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <td className="border border-slate-900 px-2 py-1 font-bold">Bedding Plane Continuity</td>
-                  <td className="border border-slate-900 px-2 py-1 text-[9px]">Continuous across Left Wall, Invert Floor, and Right Wall (True Dip 42°–58°)</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-amber-800">Floor &amp; Sidewalls</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-bold text-emerald-700 bg-emerald-50">Competent / Continuous</td>
-                </tr>
-                <tr>
-                  <td className="border border-slate-900 px-2 py-1 font-bold">Fault / Shear Zone Intersections</td>
-                  <td className="border border-slate-900 px-2 py-1 text-[9px]">Minor shear band with 10–30mm sandy clay gouge, cross-cutting trench axis at 65°</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-cyan-800">Cross-Cutting Cutoff</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-bold text-amber-700 bg-amber-50">Localized Overbreak Risk</td>
-                </tr>
-                <tr>
-                  <td className="border border-slate-900 px-2 py-1 font-bold">Sidewall Ravelling / Sloughing</td>
-                  <td className="border border-slate-900 px-2 py-1 text-[9px]">Joint spacing 0.3–0.8m produces blocky cleavage; vertical sidewalls stable during dry cycle</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-slate-800">Left &amp; Right Walls</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-bold text-emerald-700">Self-Supporting (Temporary)</td>
-                </tr>
-                <tr>
-                  <td className="border border-slate-900 px-2 py-1 font-bold">Invert Floor Seepage &amp; Base</td>
-                  <td className="border border-slate-900 px-2 py-1 text-[9px]">Damp joint surfaces, localized weeping at station CH {activeRound.chainageFrom}m + 4.2m; no artesian head</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-slate-800">Invert Trench Floor</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-bold text-cyan-700">Gravity Sump Feasible</td>
-                </tr>
-              </tbody>
-            </table>
-          ) : (
-            /* ROCK SURFACE: Outcrop Structural Fabric & Fracture Frequency (Zero Slope/Bench logic) */
-            <table className="w-full border-collapse border border-slate-900 text-[9.5px] bg-white shrink-0">
-              <thead>
-                <tr className="bg-slate-100">
-                  <th colSpan={4} className="border border-slate-900 py-1 px-2 text-center font-black uppercase text-slate-900">
-                    2. Outcrop Structural Fabric &amp; Fracture Frequency (Exposure {slopeWidthM.toFixed(1)}m W × {slopeHeightM.toFixed(1)}m H, Aspect N{String(slopeAzimuth).padStart(3, '0')}°)
-                  </th>
-                </tr>
-                <tr className="bg-white">
-                  <th className="border border-slate-900 px-2 py-0.5 text-left w-[25%]">Fabric Metric</th>
-                  <th className="border border-slate-900 px-2 py-0.5 text-left w-[40%]">Outcrop Geological Measurement</th>
-                  <th className="border border-slate-900 px-2 py-0.5 text-center w-[18%]">Quantitative Value</th>
-                  <th className="border border-slate-900 px-2 py-0.5 text-center w-[17%]">Rock Mass State</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td className="border border-slate-900 px-2 py-1 font-bold">Volumetric Joint Count (Jv)</td>
-                  <td className="border border-slate-900 px-2 py-1 text-[9px]">Sum of 1/S for mapped discontinuity sets across the mapped exposure window</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-amber-800">Jv = 6.8 joints/m³</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-bold text-emerald-700 bg-emerald-50">Medium Blocky</td>
-                </tr>
-                <tr>
-                  <td className="border border-slate-900 px-2 py-1 font-bold">In-Situ Block Size Index (Ib)</td>
-                  <td className="border border-slate-900 px-2 py-1 text-[9px]">Geometric mean spacing calculation from J1, J2, and cross-jointing persistence</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-cyan-800">Ib = 0.42 m³</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-bold text-emerald-700">Moderate Blocks</td>
-                </tr>
-                <tr>
-                  <td className="border border-slate-900 px-2 py-1 font-bold">Discontinuity Persistence</td>
-                  <td className="border border-slate-900 px-2 py-1 text-[9px]">Trace continuity measured across exposure width: high persistence for primary bedding</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-slate-800">L = 4–12 m</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-bold text-amber-700">Medium–High</td>
-                </tr>
-                <tr>
-                  <td className="border border-slate-900 px-2 py-1 font-bold">Weathering Penetration Depth</td>
-                  <td className="border border-slate-900 px-2 py-1 text-[9px]">Limonite and hematite staining on joint selvages with fresh competent rock interior</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-mono font-bold text-slate-800">Depth 15–35 mm</td>
-                  <td className="border border-slate-900 px-2 py-1 text-center font-bold text-slate-700">Slight Weathering</td>
+                  <td className="border border-slate-900 bg-white p-1.5 align-top">
+                    <div
+                      contentEditable
+                      suppressContentEditableWarning
+                      onBlur={(e) => {
+                        const nextText = e.currentTarget.innerText.trim();
+                        if (nextText) {
+                          onUpdateRound((r) => ({ ...r, geologicalDescription: nextText }));
+                        }
+                      }}
+                      className="w-full bg-white text-slate-950 text-[9px] leading-snug whitespace-pre-wrap break-words min-h-[42px] focus:outline-none"
+                    >
+                      {activeRound.geologicalDescription ||
+                        `${mappingDomain} GEOLOGICAL EXPOSURE OBSERVATIONS (${isTrench ? 'ST' : 'CH'} ${activeRound.chainageFrom}–${activeRound.chainageTo}m): Exposure comprises ${activeRound.rockType || 'Jointed Bedrock'} (${activeRound.weatheringIndex || 'WII'}, ${activeRound.strengthIndex || 'S2'}) with ${availableSetIds.length} mapped discontinuity sets (${availableSetIds.join(', ') || 'Random'}). Groundwater condition: ${activeRound.waterMarks?.[0]?.condition || activeRound.discontinuitySets?.[availableSetIds[0]]?.groundwater || 'Dry'}.`}
+                    </div>
+                  </td>
                 </tr>
               </tbody>
             </table>
           )}
-
-          {/* Section 3: Rock Mass Indices & Interactive Checklist */}
-          <table className="w-full border-collapse border border-slate-900 text-[10px] bg-white shrink-0">
-            <thead>
-              <tr className="bg-slate-100">
-                <th colSpan={2} className="border border-slate-900 py-1 px-2 text-center font-black uppercase text-slate-900">
-                  3. Rock Mass Weathering &amp; Strength Indices (Click to Update)
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th className="border border-slate-900 bg-white px-2 py-1 text-left w-[28%]">
-                  Weathering Index (WI – WVI)
-                </th>
-                <td className="border border-slate-900 bg-white px-2 py-1">
-                  <div className="flex flex-wrap gap-3.5">
-                    {(['WI', 'WII', 'WIII', 'WIV', 'WV', 'WVI'] as const).map((w) => {
-                      const checked = activeRound.weatheringIndex === w;
-                      return (
-                        <button
-                          key={w}
-                          type="button"
-                          onClick={() =>
-                            onUpdateRound((r) => ({ ...r, weatheringIndex: w }))
-                          }
-                          className="inline-flex items-center gap-1 font-bold text-slate-900 hover:text-amber-700 cursor-pointer"
-                        >
-                          <span className="text-xs">{checked ? '☑' : '☐'}</span>
-                          <span>{w}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </td>
-              </tr>
-              <tr>
-                <th className="border border-slate-900 bg-white px-2 py-1 text-left">
-                  Strength Index (S1 – S6)
-                </th>
-                <td className="border border-slate-900 bg-white px-2 py-1">
-                  <div className="flex flex-wrap gap-3.5">
-                    {(['S1', 'S2', 'S3', 'S4', 'S5', 'S6'] as const).map((s) => {
-                      const checked = activeRound.strengthIndex === s;
-                      return (
-                        <button
-                          key={s}
-                          type="button"
-                          onClick={() =>
-                            onUpdateRound((r) => ({ ...r, strengthIndex: s }))
-                          }
-                          className="inline-flex items-center gap-1 font-bold text-slate-900 hover:text-amber-700 cursor-pointer"
-                        >
-                          <span className="text-xs">{checked ? '☑' : '☐'}</span>
-                          <span>{s}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </td>
-              </tr>
-
-              {/* Custom Tick Groups */}
-              {(activeRound.customTickBoxGroups || []).map((grp) => (
-                <tr key={grp.id}>
-                  <th className="border border-slate-900 bg-white px-2 py-1 text-left">
-                    <div className="flex items-center justify-between">
-                      <span>{grp.categoryTitle}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteTickGroup(grp.id)}
-                        className="text-rose-600 hover:text-rose-800 ml-1 print:hidden"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </th>
-                  <td className="border border-slate-900 bg-white px-2 py-1">
-                    <div className="flex flex-wrap gap-3.5">
-                      {grp.options.map((opt, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => handleToggleTickOption(grp.id, idx)}
-                          className="inline-flex items-center gap-1 font-semibold text-slate-900 hover:text-amber-700 cursor-pointer"
-                        >
-                          <span className="text-xs">{opt.checked ? '☑' : '☐'}</span>
-                          <span>{opt.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
         </div>
 
-        {/* Bottom Signatures */}
-        {renderCompactSignBlock('Page 2/3')}
+        {renderCompactSignBlock(`Page 2/${totalPagesStr}${hasPage3 ? '' : ' - Final Sign-off'}`)}
       </div>
 
       {/* =====================================================================
-          PAGE 3 OF 3 (A4 VERTICAL): RATINGS & EXCAVATION / STABILIZATION LOG
+          PAGE 3 (A4 HORIZONTAL LANDSCAPE 297×210mm): RATINGS, 2D PROFILE & SUMMARY
          ===================================================================== */}
-      <div
-        id="field-surface-report-page-3"
-        className="bg-white text-slate-950 shadow-xl border-2 border-slate-900 p-2 sm:p-3 mx-auto w-full max-w-[210mm] min-h-[297mm] flex flex-col justify-between gap-1.5 overflow-hidden print:shadow-none print:w-[210mm] print:min-h-[297mm]"
-      >
-        {/* Top Header */}
-        <table className="w-full border-collapse border border-slate-900 text-[9.5px] bg-white shrink-0">
-          <tbody>
-            <tr>
-              <td rowSpan={2} className="w-[15%] border border-slate-900 px-1.5 py-1 text-center align-middle bg-white">
-                <ReportHeaderLogoBox
-                  side="left"
-                  logoDataUrl={activeProject.leftLogoDataUrl}
-                  rawLogoDataUrl={activeProject.leftLogoRawDataUrl}
-                  cropConfig={activeProject.leftLogoCropConfig}
-                  fallbackTitle={activeProject.clientName || 'CLIENT'}
-                  onUpdateLogo={
-                    onUpdateProject
-                      ? (croppedUrl, rawUrl, cfg) =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            leftLogoDataUrl: croppedUrl,
-                            leftLogoRawDataUrl: rawUrl,
-                            leftLogoCropConfig: cfg,
-                          }))
-                      : undefined
-                  }
-                  onClearLogo={
-                    onUpdateProject
-                      ? () =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            leftLogoDataUrl: '',
-                            leftLogoRawDataUrl: '',
-                          }))
-                      : undefined
-                  }
-                />
-              </td>
-              <td colSpan={4} className="w-[70%] border border-slate-900 px-2 py-0.5 text-center bg-white">
-                <div className="text-[11px] font-black uppercase leading-tight">
-                  {isTrench
-                    ? `GEOTECHNICAL RATINGS & TRENCH EXCAVATION / SHORING LOG — ${activeProject.projectName}`
-                    : isRockSurface
-                    ? `ROCK MASS GEOTECHNICAL RATINGS & OUTCROP CHARACTERIZATION — ${activeProject.projectName}`
-                    : `GEOTECHNICAL RATINGS & SURFACE STABILIZATION DESIGN — ${activeProject.projectName} (${activeLocation.name})`}
-                  <span className="text-[9px] font-semibold text-slate-700 ml-1.5">[Page 3/3 - Last Page]</span>
+      {hasPage3 && (
+        <div
+          id="field-surface-report-page-3"
+          className="surface-landscape-page bg-white text-slate-950 shadow-xl border-2 border-slate-900 p-2 sm:p-2.5 mx-auto w-full max-w-[297mm] min-h-[210mm] flex flex-col justify-between gap-1.5 overflow-hidden print:shadow-none print:w-[297mm] print:min-h-[210mm]"
+        >
+          {renderSurfacePageHeader(
+            isTrench
+              ? `GEOTECHNICAL RATINGS & TRENCH EXCAVATION / SHORING LOG — ${activeProject.projectName}`
+              : isRockSurface
+              ? `ROCK MASS GEOTECHNICAL RATINGS & OUTCROP CHARACTERIZATION — ${activeProject.projectName}`
+              : skipStabilization
+              ? `GEOTECHNICAL RATINGS & OBSERVATIONS — ${activeProject.projectName} (${activeLocation.name})`
+              : `GEOTECHNICAL RATINGS & SURFACE STABILIZATION DESIGN — ${activeProject.projectName} (${activeLocation.name})`,
+            `Page 3/${totalPagesStr} • Horizontal`,
+            skipStabilization ? 'Lithology' : isTrench ? 'Shoring / Safety' : 'Support Class',
+            skipStabilization
+              ? activeRound.rockType || 'Exposed Bedrock'
+              : isTrench
+              ? 'Trench Shoring Safe'
+              : sup.supportClass || 'Class III'
+          )}
+
+          <div className="flex-1 flex flex-col justify-between gap-2 min-h-0">
+            {/* Section 1: Full-Width Geotechnical Classifications Table (Omitted if Skipped) */}
+            {!skipRockClass && (
+              <table className="w-full border-collapse border border-slate-900 text-[9.5px] bg-white shrink-0 tabular-nums">
+                <thead>
+                  <tr className="bg-slate-100">
+                    <th colSpan={4} className="border border-slate-900 py-1 px-2 text-center font-black uppercase text-slate-900">
+                      {isSlopeOrBench
+                        ? '1. Rock Mass Geotechnical Classifications (RMR89 & Romana SMR)'
+                        : isTrench
+                        ? '1. Trench Bedrock Geotechnical Classifications (Bieniawski RMR89 & Barton Q)'
+                        : '1. Outcrop Rock Mass Geotechnical Classifications (Bieniawski RMR89 & Barton Q)'}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th className="border border-slate-900 bg-white px-2 py-0.5 text-left w-[20%]">
+                      Bieniawski RMR89
+                    </th>
+                    <td className="border border-slate-900 bg-white px-2 py-0.5 font-mono text-[9px] w-[42%]">
+                      UCS={activeRound.rmrSystem.ucsRating} | RQD={activeRound.rmrSystem.rqdRating} | Sp={activeRound.rmrSystem.spacingRating} | Cond={activeRound.rmrSystem.conditionRating} | W={activeRound.rmrSystem.waterRating} | Adj={activeRound.rmrSystem.orientationAdj}
+                    </td>
+                    <th className="border border-slate-900 bg-white px-2 py-0.5 text-left w-[16%]">
+                      Total RMR &amp; Class
+                    </th>
+                    <td className="border border-slate-900 bg-white px-2 py-0.5 font-black text-amber-900 w-[22%]">
+                      RMR = {rmrRes.totalRmr} ({rmrRes.rmrClass})
+                    </td>
+                  </tr>
+
+                  {isSlopeOrBench ? (
+                    <tr>
+                      <th className="border border-slate-900 bg-white px-2 py-0.5 text-left">
+                        Romana SMR ({isSlope ? 'Slope' : 'Bench'})
+                      </th>
+                      <td className="border border-slate-900 bg-white px-2 py-0.5 font-mono text-[9px]">
+                        SMR = RMRb ({rmrRes.totalRmr}) + (F1×F2×F3) + F4 = <strong>{smrResult?.smrValue ?? (rmrRes.totalRmr - 8)}</strong>
+                      </td>
+                      <th className="border border-slate-900 bg-white px-2 py-0.5 text-left">
+                        SMR Stability Class
+                      </th>
+                      <td className="border border-slate-900 bg-white px-2 py-0.5 font-black text-emerald-800">
+                        {smrResult?.smrClass ?? 'Class III (Partially Stable)'}
+                      </td>
+                    </tr>
+                  ) : (
+                    <tr>
+                      <th className="border border-slate-900 bg-white px-2 py-0.5 text-left">
+                        Barton Q-System
+                      </th>
+                      <td className="border border-slate-900 bg-white px-2 py-0.5 font-mono text-[9px]">
+                        RQD={activeRound.qSystem.rqd}% | Jn={activeRound.qSystem.jn} | Jr={activeRound.qSystem.jr} | Ja={activeRound.qSystem.ja} | Jw={activeRound.qSystem.jw} | SRF={activeRound.qSystem.srf}
+                      </td>
+                      <th className="border border-slate-900 bg-white px-2 py-0.5 text-left">
+                        Q-Value &amp; Class
+                      </th>
+                      <td className="border border-slate-900 bg-white px-2 py-0.5 font-black text-cyan-800">
+                        Q = {qRes.qValue} ({qRes.rockClass})
+                      </td>
+                    </tr>
+                  )}
+
+                  <tr>
+                    <th className="border border-slate-900 bg-white px-2 py-0.5 text-left">
+                      Hoek-Brown GSI &amp; Strengths
+                    </th>
+                    <td colSpan={3} className="border border-slate-900 bg-white px-2 py-0.5 font-mono text-[9px]">
+                      GSI = <strong>{activeRound.gsiValue || 55}</strong> | Cohesion c&apos; = <strong>{(25 + (activeRound.gsiValue || 55) * 0.9).toFixed(0)} kPa</strong> | Friction φ&apos; = <strong>{(28 + (activeRound.gsiValue || 55) * 0.22).toFixed(1)}°</strong> | Modulus Erm = <strong>{(8.5 + (activeRound.gsiValue || 55) * 0.28).toFixed(1)} GPa</strong>
+                      {isTrench && ` | Safe Foundation Bearing q_all = ${(180 + (activeRound.gsiValue || 55) * 6.5).toFixed(0)} kPa`}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            )}
+
+            {/* Balanced 2-Column Horizontal Split: Left 2D Profile & Spec (7 cols, omitted if skipped) | Right Observations */}
+            <div className="grid grid-cols-12 gap-2.5 flex-1 items-stretch min-h-0">
+              {!skipStabilization && (
+                <div className="col-span-7 flex flex-col">
+                  {isSlopeOrBench ? (
+                    <table className="w-full h-full border-collapse border border-slate-900 text-[9.5px] bg-white">
+                      <thead>
+                        <tr className="bg-slate-100">
+                          <th className="border border-slate-900 py-1 px-2 text-left font-black uppercase text-slate-900">
+                            {skipRockClass ? '1.' : '2.'} {isBench ? 'Bench Face' : 'Cut Slope'} Surface Stabilization System Design (Face β={slopeFaceAngle}°)
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td className="border border-slate-900 p-1 bg-white">
+                            <SurfaceStabilization2DProfileSvg
+                              id="field-report-support-2d-svg"
+                              mappingDomain={mappingDomain}
+                              location={activeLocation}
+                              round={activeRound}
+                              surfaceParams={surfaceParams}
+                              support={sup}
+                              colorMode={colorMode}
+                              className="w-full h-auto border border-slate-800 bg-white"
+                            />
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-900 p-0">
+                            <table className="w-full border-collapse text-[8.5px]">
+                              <tbody>
+                                <tr className="bg-slate-50">
+                                  <td className="border-r border-b border-slate-900 px-1.5 py-0.5 font-bold w-[20%]">
+                                    {isBench ? 'Bench Anchors:' : 'Soil Nails / Anchors:'}
+                                  </td>
+                                  <td className="border-r border-b border-slate-900 px-1.5 py-0.5 font-mono w-[30%]">
+                                    {sup.soilNailEnabled ?? sup.rockBoltsEnabled
+                                      ? `${sup.soilNailType || 'Ø25mm Rebar'}, L=${sup.soilNailLengthM ?? 4.5}m @ ${sup.soilNailSpacingM ?? 1.5}m c/c (∠${sup.soilNailAngleDeg ?? 15}°)`
+                                      : 'None Required'}
+                                  </td>
+                                  <td className="border-r border-b border-slate-900 px-1.5 py-0.5 font-bold w-[20%]">Wire Mesh:</td>
+                                  <td className="border-b border-slate-900 px-1.5 py-0.5 font-mono w-[30%]">
+                                    {sup.wireMeshEnabled
+                                      ? `${sup.wireMeshType || 'TECCO® G65 Mesh'} + ${sup.spikePlateType || 'P33 Plates'}`
+                                      : 'None Required'}
+                                  </td>
+                                </tr>
+                                <tr>
+                                  <td className="border-r border-slate-900 px-1.5 py-0.5 font-bold">Shotcrete &amp; Weeps:</td>
+                                  <td className="border-r border-slate-900 px-1.5 py-0.5 font-mono">
+                                    {sup.shotcreteEnabled
+                                      ? `${sup.shotcreteThicknessMm || 75}mm ${sup.shotcreteType || 'SFRS'}${sup.weepHolesEnabled ? ` + Ø50mm Weeps @ ${sup.weepHolesSpacingM ?? 2.0}m` : ''}`
+                                      : 'None (Natural Exposure)'}
+                                  </td>
+                                  <td className="border-r border-slate-900 px-1.5 py-0.5 font-bold">Drainage / Berm:</td>
+                                  <td className="px-1.5 py-0.5 font-mono">
+                                    {sup.subHorizontalDrainsEnabled ? `Sub-horiz L=${sup.subHorizontalDrainsLengthM ?? 8.0}m` : 'Surface Drain'}
+                                    {sup.crestDrainDitchEnabled ? ' + Crest Ditch' : ''}
+                                    {isBench ? ` | Berm W=${(surfaceParams?.bermWidthMeters ?? 5.0).toFixed(1)}m` : ''}
+                                  </td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  ) : isTrench ? (
+                    <table className="w-full h-full border-collapse border border-slate-900 text-[9.5px] bg-white">
+                      <thead>
+                        <tr className="bg-slate-100">
+                          <th className="border border-slate-900 py-1 px-2 text-left font-black uppercase text-slate-900">
+                            {skipRockClass ? '1.' : '2.'} Trench Sidewall Stability &amp; Shoring Design (Depth {trenchDepthM.toFixed(1)}m, Floor {trenchWidthM.toFixed(1)}m)
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td className="border border-slate-900 p-1 bg-white">
+                            <SurfaceStabilization2DProfileSvg
+                              id="field-report-support-2d-svg"
+                              mappingDomain={mappingDomain}
+                              location={activeLocation}
+                              round={activeRound}
+                              surfaceParams={surfaceParams}
+                              support={sup}
+                              colorMode={colorMode}
+                              className="w-full h-auto border border-slate-800 bg-white"
+                            />
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-900 p-0">
+                            <table className="w-full border-collapse text-[8.5px]">
+                              <tbody>
+                                <tr className="bg-slate-50">
+                                  <td className="border-r border-b border-slate-900 px-1.5 py-0.5 font-bold w-[20%]">Sidewall Shoring:</td>
+                                  <td className="border-r border-b border-slate-900 px-1.5 py-0.5 font-mono w-[30%]">
+                                    {rmrRes.totalRmr >= 55 ? 'Self-Supporting Competent Bedrock' : 'Hydraulic Steel Trench Box (OSHA Class B/C)'}
+                                  </td>
+                                  <td className="border-r border-b border-slate-900 px-1.5 py-0.5 font-bold w-[20%]">Invert Bearing:</td>
+                                  <td className="border-b border-slate-900 px-1.5 py-0.5 font-mono w-[30%]">
+                                    Sound rock floor q_all = {(180 + (activeRound.gsiValue || 55) * 6.5).toFixed(0)} kPa
+                                  </td>
+                                </tr>
+                                <tr>
+                                  <td className="border-r border-slate-900 px-1.5 py-0.5 font-bold">Allowable Batter:</td>
+                                  <td className="border-r border-slate-900 px-1.5 py-0.5 font-mono">
+                                    90° in fresh rock; 1H:1V in overburden
+                                  </td>
+                                  <td className="border-r border-slate-900 px-1.5 py-0.5 font-bold">Dewatering:</td>
+                                  <td className="px-1.5 py-0.5 font-mono">
+                                    Invert gravity drain to 450mm sump pit
+                                  </td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  ) : (
+                    <table className="w-full h-full border-collapse border border-slate-900 text-[9.5px] bg-white">
+                      <thead>
+                        <tr className="bg-slate-100">
+                          <th className="border border-slate-900 py-1 px-2 text-left font-black uppercase text-slate-900">
+                            {skipRockClass ? '1.' : '2.'} Outcrop Rock Mass Profile &amp; Foundation Assessment ({slopeWidthM.toFixed(1)}m W × {slopeHeightM.toFixed(1)}m H)
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td className="border border-slate-900 p-1 bg-white">
+                            <SurfaceStabilization2DProfileSvg
+                              id="field-report-support-2d-svg"
+                              mappingDomain={mappingDomain}
+                              location={activeLocation}
+                              round={activeRound}
+                              surfaceParams={surfaceParams}
+                              support={sup}
+                              colorMode={colorMode}
+                              className="w-full h-auto border border-slate-800 bg-white"
+                            />
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-900 p-0">
+                            <table className="w-full border-collapse text-[8.5px]">
+                              <tbody>
+                                <tr className="bg-slate-50">
+                                  <td className="border-r border-b border-slate-900 px-1.5 py-0.5 font-bold w-[20%]">Structural Fabric:</td>
+                                  <td className="border-r border-b border-slate-900 px-1.5 py-0.5 font-mono w-[30%]">
+                                    {activeRound.rockMassStructuralType || 'Interlocked / Blocky Bedrock'}
+                                  </td>
+                                  <td className="border-r border-b border-slate-900 px-1.5 py-0.5 font-bold w-[20%]">Surface Quality:</td>
+                                  <td className="border-b border-slate-900 px-1.5 py-0.5 font-mono w-[30%]">
+                                    {activeRound.surfaceQualityType || 'Good (Fresh, rough surfaces)'}
+                                  </td>
+                                </tr>
+                                <tr>
+                                  <td className="border-r border-slate-900 px-1.5 py-0.5 font-bold">Ripperability:</td>
+                                  <td className="border-r border-slate-900 px-1.5 py-0.5 font-mono">
+                                    Breaker / controlled blasting (UCS &gt; 45 MPa)
+                                  </td>
+                                  <td className="border-r border-slate-900 px-1.5 py-0.5 font-bold">Bearing Capacity:</td>
+                                  <td className="px-1.5 py-0.5 font-mono">
+                                    Sound bedrock q_all &gt; 2.5 MPa
+                                  </td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  )}
                 </div>
-              </td>
-              <td rowSpan={2} className="w-[15%] border border-slate-900 px-1.5 py-1 text-center align-middle bg-white">
-                <ReportHeaderLogoBox
-                  side="right"
-                  logoDataUrl={activeProject.rightLogoDataUrl}
-                  rawLogoDataUrl={activeProject.rightLogoRawDataUrl}
-                  cropConfig={activeProject.rightLogoCropConfig}
-                  fallbackTitle={activeProject.contractorName || 'CONTRACTOR'}
-                  onUpdateLogo={
-                    onUpdateProject
-                      ? (croppedUrl, rawUrl, cfg) =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            rightLogoDataUrl: croppedUrl,
-                            rightLogoRawDataUrl: rawUrl,
-                            rightLogoCropConfig: cfg,
-                          }))
-                      : undefined
-                  }
-                  onClearLogo={
-                    onUpdateProject
-                      ? () =>
-                          onUpdateProject((p) => ({
-                            ...p,
-                            rightLogoDataUrl: '',
-                            rightLogoRawDataUrl: '',
-                          }))
-                      : undefined
-                  }
-                />
-              </td>
-            </tr>
-            <tr>
-              <td className="border border-slate-900 bg-white px-1.5 py-0.5">
-                <span className="font-bold">Location:</span> {activeLocation.name}
-              </td>
-              <td className="border border-slate-900 bg-white px-1.5 py-0.5">
-                <span className="font-bold">Station:</span> {isTrench ? 'ST' : 'CH'} {activeRound.chainageFrom}–{activeRound.chainageTo}m
-              </td>
-              <td className="border border-slate-900 bg-white px-1.5 py-0.5">
-                <span className="font-bold">{isTrench ? 'Shoring / Safety:' : 'Support Class:'}</span> {isTrench ? 'Trench Shoring Safe' : (sup.supportClass || 'Class III')}
-              </td>
-              <td className="border border-slate-900 bg-white px-1.5 py-0.5">
-                <span className="font-bold">Geologist:</span> {activeRound.geologistName || 'Geologist'}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-
-        {/* Section 1: Geotechnical Classification Ratings */}
-        <div className="space-y-2 flex-1 flex flex-col justify-between">
-          <table className="w-full border-collapse border border-slate-900 text-[10px] bg-white shrink-0">
-            <thead>
-              <tr className="bg-slate-100">
-                <th colSpan={4} className="border border-slate-900 py-1 px-2 text-center font-black uppercase text-slate-900">
-                  {isSlopeOrBench
-                    ? '1. Rock Mass Geotechnical Classifications (RMR89 & Romana SMR)'
-                    : isTrench
-                    ? '1. Trench Bedrock Geotechnical Classifications (Bieniawski RMR89 & Barton Q)'
-                    : '1. Outcrop Rock Mass Geotechnical Classifications (Bieniawski RMR89 & Barton Q)'}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th className="border border-slate-900 bg-white px-2 py-1 text-left w-[22%]">
-                  Bieniawski RMR89
-                </th>
-                <td className="border border-slate-900 bg-white px-2 py-1 font-mono text-[9.5px]">
-                  UCS={activeRound.rmrSystem.ucsRating} | RQD={activeRound.rmrSystem.rqdRating} | Spacing={activeRound.rmrSystem.spacingRating} | Cond={activeRound.rmrSystem.conditionRating} | Water={activeRound.rmrSystem.waterRating} | Adj={activeRound.rmrSystem.orientationAdj}
-                </td>
-                <th className="border border-slate-900 bg-white px-2 py-1 text-left w-[20%]">
-                  Total RMR &amp; Class
-                </th>
-                <td className="border border-slate-900 bg-white px-2 py-1 font-black text-amber-900">
-                  RMR = {rmrRes.totalRmr} ({rmrRes.rmrClass})
-                </td>
-              </tr>
-
-              {/* SMR: STRICTLY DISPLAYED ONLY ON SLOPE & BENCH (NEVER ON TRENCH OR ROCK SURFACE) */}
-              {isSlopeOrBench ? (
-                <tr>
-                  <th className="border border-slate-900 bg-white px-2 py-1 text-left">
-                    Romana SMR ({isSlope ? 'Slope' : 'Bench'})
-                  </th>
-                  <td className="border border-slate-900 bg-white px-2 py-1 font-mono text-[9.5px]">
-                    SMR = RMRb ({rmrRes.totalRmr}) + (F1×F2×F3) + F4 = <strong>{smrResult?.smrValue ?? (rmrRes.totalRmr - 8)}</strong>
-                  </td>
-                  <th className="border border-slate-900 bg-white px-2 py-1 text-left">
-                    SMR Stability Class
-                  </th>
-                  <td className="border border-slate-900 bg-white px-2 py-1 font-black text-emerald-800">
-                    {smrResult?.smrClass ?? 'Class III (Partially Stable)'}
-                  </td>
-                </tr>
-              ) : (
-                <tr>
-                  <th className="border border-slate-900 bg-white px-2 py-1 text-left">
-                    Barton Q-System Rating
-                  </th>
-                  <td className="border border-slate-900 bg-white px-2 py-1 font-mono text-[9.5px]">
-                    RQD={activeRound.qSystem.rqd}% | Jn={activeRound.qSystem.jn} | Jr={activeRound.qSystem.jr} | Ja={activeRound.qSystem.ja} | Jw={activeRound.qSystem.jw} | SRF={activeRound.qSystem.srf}
-                  </td>
-                  <th className="border border-slate-900 bg-white px-2 py-1 text-left">
-                    Q-Value &amp; Class
-                  </th>
-                  <td className="border border-slate-900 bg-white px-2 py-1 font-black text-cyan-800">
-                    Q = {qRes.qValue} ({qRes.rockClass})
-                  </td>
-                </tr>
               )}
 
-              <tr>
-                <th className="border border-slate-900 bg-white px-2 py-1 text-left">
-                  Hoek-Brown GSI &amp; Strengths
-                </th>
-                <td colSpan={3} className="border border-slate-900 bg-white px-2 py-1 font-mono text-[9.5px]">
-                  GSI = <strong>{activeRound.gsiValue || 55}</strong> | Cohesion c&apos; = <strong>{(25 + (activeRound.gsiValue || 55) * 0.9).toFixed(0)} kPa</strong> | Friction φ&apos; = <strong>{(28 + (activeRound.gsiValue || 55) * 0.22).toFixed(1)}°</strong> | Modulus Erm = <strong>{(8.5 + (activeRound.gsiValue || 55) * 0.28).toFixed(1)} GPa</strong>
-                  {isTrench && ` | Safe Foundation Bearing q_all = ${(180 + (activeRound.gsiValue || 55) * 6.5).toFixed(0)} kPa`}
-                </td>
-              </tr>
-            </tbody>
-          </table>
+              <div className={`${skipStabilization ? 'col-span-12' : 'col-span-5'} flex flex-col gap-2`}>
+                <table className="w-full flex-1 border-collapse border border-slate-900 text-[9.5px] bg-white">
+                  <thead>
+                    <tr className="bg-slate-100">
+                      <th className="border border-slate-900 py-1 px-2 text-left font-black uppercase text-slate-900">
+                        {page3ObsNum}.{' '}
+                        {isTrench
+                          ? 'Trench Geological & Foundation Evaluation'
+                          : isRockSurface
+                          ? 'Outcrop Engineering Suitability Summary'
+                          : skipStabilization
+                          ? 'Geological & Structural Observations'
+                          : 'Geological Observations & Stabilization Notes'}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className="border border-slate-900 bg-white p-2 align-top">
+                        <div
+                          contentEditable
+                          suppressContentEditableWarning
+                          onBlur={(e) => {
+                            const nextText = e.currentTarget.innerText.trim();
+                            if (nextText) {
+                              onUpdateRound((r) => ({ ...r, geologicalDescription: nextText }));
+                            }
+                          }}
+                          className="w-full bg-white text-slate-950 text-[9.5px] leading-relaxed whitespace-pre-wrap break-words min-h-[190px] focus:outline-none"
+                        >
+                          {activeRound.geologicalDescription ||
+                            (isTrench
+                              ? `TRENCH GEOLOGICAL & FOUNDATION LOG (ST ${activeRound.chainageFrom}–${activeRound.chainageTo}m):\n` +
+                                `1. Trench excavated to depth Dt=${trenchDepthM.toFixed(1)}m and invert width Wt=${trenchWidthM.toFixed(1)}m across ${activeRound.rockType || 'Competent Bedrock'}.\n` +
+                                `2. Sidewall stability logged across ${availableSetIds.length} discontinuity sets; sidewalls exhibit competent self-supporting behaviour.\n` +
+                                (!skipRockClass
+                                  ? `3. Invert comprises sound bedrock suitable for structural bearing (Allowable Bearing q_all = ${(180 + (activeRound.gsiValue || 55) * 6.5).toFixed(0)} kPa).\n`
+                                  : `3. Bedrock fabric logged across left wall, invert floor, and right wall strips.\n`) +
+                                `4. Groundwater is predominantly dry with minor seepage routed to floor gravity sump.`
+                              : isRockSurface
+                              ? `OUTCROP GEOLOGICAL EXPOSURE LOG (CH ${activeRound.chainageFrom}–${activeRound.chainageTo}m):\n` +
+                                `1. Rock exposure window (${slopeWidthM.toFixed(1)}m × ${slopeHeightM.toFixed(1)}m) comprises ${activeRound.rockType || 'Jointed Bedrock'} with ${availableSetIds.length} governing joint sets.\n` +
+                                (!skipRockClass
+                                  ? `2. Classified as ${rmrRes.rmrClass} (RMR=${rmrRes.totalRmr}) and Q=${qRes.qValue} (${qRes.rockClass}) with GSI=${activeRound.gsiValue || 55}.\n`
+                                  : `2. Weathering grade ${activeRound.weatheringIndex || 'WII'}, strength index ${activeRound.strengthIndex || 'S2'}.\n`) +
+                                `3. In-situ blockiness is moderate (Jv = 6.8 joints/m³) with tightly interlocked rock blocks.\n` +
+                                `4. Suitable for direct foundation bearing, structural abutment founding, and open cut slopes.`
+                              : skipStabilization
+                              ? `${mappingDomain} GEOLOGICAL OBSERVATIONS (CH ${activeRound.chainageFrom}–${activeRound.chainageTo}m):\n` +
+                                `1. Exposure mapped across ${slopeWidthM.toFixed(1)}m × ${slopeHeightM.toFixed(1)}m comprises ${activeRound.rockType || 'Jointed Bedrock'} (${activeRound.weatheringIndex || 'WII'}, ${activeRound.strengthIndex || 'S2'}).\n` +
+                                `2. Structural fabric governed by ${availableSetIds.length} mapped discontinuity sets (${availableSetIds.join(', ') || 'Random'}).\n` +
+                                `3. Face inclination β=${slopeFaceAngle}° oriented at N${String(slopeAzimuth).padStart(3, '0')}°; seepage condition: ${activeRound.waterMarks?.[0]?.condition || activeRound.discontinuitySets?.[availableSetIds[0]]?.groundwater || 'Dry'}.`
+                              : `SURFACE STABILIZATION SPECIFICATION (${mappingDomain} MAPPING):\n` +
+                                `1. Exposure mapped at CH ${activeRound.chainageFrom}–${activeRound.chainageTo}m comprises ${activeRound.rockType || 'Jointed Bedrock'} with ${availableSetIds.length} joint sets.\n` +
+                                `2. Install ${sup.soilNailType || 'Ø25mm SN Rebar Dowels'} (L=${sup.soilNailLengthM ?? 4.5}m @ ${sup.soilNailSpacingM ?? 1.5}×${sup.soilNailSpacingM ?? 1.5}m c/c) at ${sup.soilNailAngleDeg ?? 15}° declination.\n` +
+                                `3. Drape ${sup.wireMeshType || 'TECCO® G65 Mesh'} + ${sup.shotcreteThicknessMm || 75}mm SFRS shotcrete with Ø50mm PVC weep holes.\n` +
+                                `4. Maintain lined crest interceptor ditch above upper ${isBench ? 'bench' : 'slope'} boundary.`)}
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
 
-          {/* Section 2: Domain-Isolated 2D Section & Engineering Design */}
-          {isSlopeOrBench ? (
-            /* SLOPE & BENCH: Slope/Bench Surface Stabilization Design */
-            <table className="w-full border-collapse border border-slate-900 text-[10px] bg-white shrink-0">
-              <thead>
-                <tr className="bg-slate-100">
-                  <th colSpan={2} className="border border-slate-900 py-1 px-2 text-left font-black uppercase text-slate-900">
-                    2. Slope &amp; Bench Surface Stabilization System Design (Face β={slopeFaceAngle}°)
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td colSpan={2} className="border border-slate-900 p-1 bg-white">
-                    <svg
-                      id="field-report-support-2d-svg"
-                      viewBox="0 0 840 280"
-                      className="w-full h-auto border border-slate-800 bg-white"
-                    >
-                      <path d="M 60 40 L 220 40 L 460 220 L 780 220" fill="none" stroke="#0f172a" strokeWidth={3} />
-                      <path d="M 60 40 L 220 40 L 460 220 L 780 220 L 780 270 L 60 270 Z" fill="#f1f5f9" />
-                      <rect x={160} y={30} width={28} height={18} fill="#38bdf8" stroke="#0284c7" strokeWidth={1.5} />
-                      <text x={174} y={24} fontSize="8.5" fontFamily="monospace" fontWeight="bold" fill="#0369a1" textAnchor="middle">Crest Ditch</text>
-                      <path d="M 220 40 L 460 220" fill="none" stroke="#475569" strokeWidth={7} strokeLinecap="round" />
-                      <path d="M 218 38 L 462 222" fill="none" stroke="#0284c7" strokeWidth={2} strokeDasharray="4 3" />
-                      {[0, 1, 2, 3].map((i) => {
-                        const t = (i + 1) / 5;
-                        const px = 220 + t * 240;
-                        const py = 40 + t * 180;
-                        const anchorLen = 80;
-                        const angleRad = (15 * Math.PI) / 180;
-                        const nx = px - anchorLen * Math.cos(angleRad);
-                        const ny = py + anchorLen * Math.sin(angleRad);
-                        return (
-                          <g key={`nail-${i}`}>
-                            <line x1={px} y1={py} x2={nx} y2={ny} stroke="#94a3b8" strokeWidth={7} strokeLinecap="round" />
-                            <line x1={px} y1={py} x2={nx} y2={ny} stroke="#dc2626" strokeWidth={2} />
-                            <circle cx={px} cy={py} r={5} fill="#f59e0b" stroke="#78350f" strokeWidth={1.5} />
-                          </g>
-                        );
-                      })}
-                      <line x1={440} y1={205} x2={280} y2={195} stroke="#0284c7" strokeWidth={3} strokeDasharray="6 3" />
-                      <text x={270} y={192} fontSize="8.5" fontFamily="monospace" fontWeight="bold" fill="#0284c7">Sub-Horizontal Drain (L=10m @ +4°)</text>
-                      <text x={530} y={242} fontSize="9" fontFamily="monospace" fontWeight="bold" fill="#0f172a">Catchment Berm W={surfaceParams?.bermWidthMeters ?? 6.0}m</text>
-                      <text x={380} y={80} fontSize="8.5" fontFamily="monospace" fontWeight="bold" fill="#dc2626">Soil Nails Ø25mm (L={sup.soilNailLengthM ?? 4.5}m @ 1.5×1.5m c/c)</text>
-                      <text x={380} y={98} fontSize="8.5" fontFamily="monospace" fontWeight="bold" fill="#0284c7">TECCO® G65 High-Tensile Wire Mesh</text>
-                      <text x={380} y={116} fontSize="8.5" fontFamily="monospace" fontWeight="bold" fill="#475569">{sup.shotcreteThicknessMm || 75}mm Fiber Shotcrete + Weep Holes</text>
-                    </svg>
-                  </td>
-                </tr>
-                <tr>
-                  <td colSpan={2} className="border border-slate-900 p-0">
-                    <table className="w-full border-collapse text-[9.5px]">
-                      <tbody>
-                        <tr className="bg-slate-50">
-                          <td className="border-r border-b border-slate-900 px-2 py-0.5 font-bold w-[22%]">
-                            Soil Nails / Rock Anchors:
-                          </td>
-                          <td className="border-r border-b border-slate-900 px-2 py-0.5 font-mono w-[28%]">
-                            {sup.soilNailType || 'Ø25mm High-Yield Rebar'}, L={sup.soilNailLengthM ?? 4.5}m @ {sup.soilNailSpacingM ?? 1.5}×{sup.soilNailSpacingM ?? 1.5}m c/c (∠{sup.soilNailAngleDeg ?? 15}° down)
-                          </td>
-                          <td className="border-r border-b border-slate-900 px-2 py-0.5 font-bold w-[22%]">
-                            High-Tensile Wire Mesh:
-                          </td>
-                          <td className="border-b border-slate-900 px-2 py-0.5 font-mono w-[28%]">
-                            {sup.wireMeshType || 'TECCO® G65 High-Tensile Steel Wire Mesh'} with {sup.spikePlateType || 'P33 Diamond Spike Plates'}
-                          </td>
-                        </tr>
-                        <tr>
-                          <td className="border-r border-slate-900 px-2 py-0.5 font-bold">
-                            Fiber Shotcrete &amp; Weeps:
-                          </td>
-                          <td className="border-r border-slate-900 px-2 py-0.5 font-mono">
-                            {sup.shotcreteThicknessMm || 75}mm SFRS Shotcrete with Ø50mm PVC Weep Holes @ {sup.weepHolesSpacingM ?? 2.0}m c/c
-                          </td>
-                          <td className="border-r border-slate-900 px-2 py-0.5 font-bold">
-                            Drainage &amp; Crest Ditch:
-                          </td>
-                          <td className="px-2 py-0.5 font-mono">
-                            Sub-horizontal Drains L={sup.subHorizontalDrainsLengthM ?? 8.0}m @ +4° up + Concrete Crest Interceptor Ditch
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          ) : isTrench ? (
-            /* TRENCH: 2D Trench Cross-Section & Excavation Shoring / Stability Design */
-            <table className="w-full border-collapse border border-slate-900 text-[10px] bg-white shrink-0">
-              <thead>
-                <tr className="bg-slate-100">
-                  <th colSpan={2} className="border border-slate-900 py-1 px-2 text-left font-black uppercase text-slate-900">
-                    2. Trench Sidewall Stability &amp; Excavation Safety / Shoring Design (Depth {trenchDepthM.toFixed(1)}m, Floor {trenchWidthM.toFixed(1)}m)
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td colSpan={2} className="border border-slate-900 p-1 bg-white">
-                    <svg
-                      id="field-report-support-2d-svg"
-                      viewBox="0 0 840 280"
-                      className="w-full h-auto border border-slate-800 bg-white"
-                    >
-                      {/* Ground Surface & Trench Cut Profile */}
-                      <path d="M 40 50 L 260 50 L 260 230 L 580 230 L 580 50 L 800 50" fill="none" stroke="#0f172a" strokeWidth={3} />
-                      <path d="M 40 50 L 260 50 L 260 230 L 580 230 L 580 50 L 800 50 L 800 270 L 40 270 Z" fill="#f8fafc" />
+                {activeRound.femDemAnalysis?.includeInEswaReport && (
+                  <FieldFemDemReportEmbedSection
+                    activeProject={activeProject}
+                    activeLocation={activeLocation}
+                    activeRound={activeRound}
+                    mappingDomain={mappingDomain}
+                    surfaceParams={surfaceParams}
+                  />
+                )}
+              </div>
+            </div>
+          </div>
 
-                      {/* Trench Safety Shoring Box / Struts (if needed) */}
-                      <rect x={266} y={60} width={10} height={165} fill="#0284c7" stroke="#0369a1" strokeWidth={1.5} />
-                      <rect x={564} y={60} width={10} height={165} fill="#0284c7" stroke="#0369a1" strokeWidth={1.5} />
-                      <line x1={276} y1={100} x2={564} y2={100} stroke="#dc2626" strokeWidth={6} strokeLinecap="round" />
-                      <line x1={276} y1={180} x2={564} y2={180} stroke="#dc2626" strokeWidth={6} strokeLinecap="round" />
-                      <circle cx={420} cy={100} r={7} fill="#f59e0b" stroke="#78350f" strokeWidth={1.5} />
-                      <circle cx={420} cy={180} r={7} fill="#f59e0b" stroke="#78350f" strokeWidth={1.5} />
-
-                      {/* Invert Bedding Stone Layer */}
-                      <rect x={262} y={218} width={316} height={12} fill="#cbd5e1" stroke="#64748b" strokeWidth={1} />
-                      <text x={420} y={227} fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#334155" textAnchor="middle">100mm Crushed Stone Bedding Layer</text>
-
-                      {/* Sump Pit for Dewatering */}
-                      <rect x={520} y={230} width={45} height={30} fill="#38bdf8" stroke="#0284c7" strokeWidth={1.5} />
-                      <text x={542} y={250} fontSize="8" fontFamily="monospace" fontWeight="bold" fill="#0369a1" textAnchor="middle">Sump</text>
-
-                      {/* Dimension Labels */}
-                      <line x1={260} y1={36} x2={580} y2={36} stroke="#0f172a" strokeWidth={1.2} markerStart="url(#arr)" markerEnd="url(#arr)" />
-                      <text x={420} y={32} fontSize="9.5" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="middle">Trench Width Wt = {trenchWidthM.toFixed(1)}m</text>
-
-                      <line x1={235} y1={50} x2={235} y2={230} stroke="#0f172a" strokeWidth={1.2} />
-                      <text x={225} y={145} fontSize="9.5" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="middle" transform="rotate(-90, 225, 145)">Depth Dt = {trenchDepthM.toFixed(1)}m</text>
-
-                      {/* Callouts */}
-                      <text x={420} y={88} fontSize="9" fontFamily="monospace" fontWeight="bold" fill="#dc2626" textAnchor="middle">Adjustable Heavy Trench Struts (Spaced 2.0m c/c)</text>
-                      <text x={420} y={168} fontSize="9" fontFamily="monospace" fontWeight="bold" fill="#0284c7" textAnchor="middle">Aluminum / Steel Trench Safety Shield Plates</text>
-                      <text x={610} y={120} fontSize="8.5" fontFamily="monospace" fontWeight="bold" fill="#047857">Sound Bedrock Sidewall</text>
-                      <text x={610} y={135} fontSize="8" fontFamily="monospace" fill="#475569">Vertical Excavation (Self-Supporting)</text>
-                    </svg>
-                  </td>
-                </tr>
-                <tr>
-                  <td colSpan={2} className="border border-slate-900 p-0">
-                    <table className="w-full border-collapse text-[9.5px]">
-                      <tbody>
-                        <tr className="bg-slate-50">
-                          <td className="border-r border-b border-slate-900 px-2 py-0.5 font-bold w-[22%]">
-                            Trench Sidewall Safety / Shoring:
-                          </td>
-                          <td className="border-r border-b border-slate-900 px-2 py-0.5 font-mono w-[28%]">
-                            {rmrRes.totalRmr >= 55 ? 'Self-Supporting Competent Bedrock (No heavy shoring required)' : 'Hydraulic Aluminum Trench Shields / Steel Trench Box (OSHA Class B/C)'}
-                          </td>
-                          <td className="border-r border-b border-slate-900 px-2 py-0.5 font-bold w-[22%]">
-                            Invert Bearing Stratum:
-                          </td>
-                          <td className="border-b border-slate-900 px-2 py-0.5 font-mono w-[28%]">
-                            Competent rock floor, allowable bearing q_all = {(180 + (activeRound.gsiValue || 55) * 6.5).toFixed(0)} kPa
-                          </td>
-                        </tr>
-                        <tr>
-                          <td className="border-r border-slate-900 px-2 py-0.5 font-bold">
-                            Allowable Sidewall Batter:
-                          </td>
-                          <td className="border-r border-slate-900 px-2 py-0.5 font-mono">
-                            Vertical (90°) in un-weathered rock; 1H:1V (45°) in overburden/weathered zone
-                          </td>
-                          <td className="border-r border-slate-900 px-2 py-0.5 font-bold">
-                            Trench Dewatering:
-                          </td>
-                          <td className="px-2 py-0.5 font-mono">
-                            Invert gravity drainage trench leading to 450mm sump pit with submersible trash pump
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          ) : (
-            /* ROCK SURFACE: 2D Outcrop Characterization & Foundation Assessment */
-            <table className="w-full border-collapse border border-slate-900 text-[10px] bg-white shrink-0">
-              <thead>
-                <tr className="bg-slate-100">
-                  <th colSpan={2} className="border border-slate-900 py-1 px-2 text-left font-black uppercase text-slate-900">
-                    2. Outcrop Rock Mass Characterization &amp; Engineering Foundation Assessment ({slopeWidthM.toFixed(1)}m W × {slopeHeightM.toFixed(1)}m H)
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td colSpan={2} className="border border-slate-900 p-1 bg-white">
-                    <svg
-                      id="field-report-support-2d-svg"
-                      viewBox="0 0 840 280"
-                      className="w-full h-auto border border-slate-800 bg-white"
-                    >
-                      {/* Outcrop Window Framing Profile */}
-                      <rect x={100} y={40} width={640} height={200} fill="#f8fafc" stroke="#0f172a" strokeWidth={2.5} />
-                      <rect x={100} y={40} width={640} height={200} fill="url(#srf-rep-pat-monochrome-granite)" opacity={0.3} />
-
-                      {/* Structural Joint Grid Illustrating Blockiness */}
-                      <line x1={260} y1={40} x2={260} y2={240} stroke="#3b82f6" strokeWidth={1.8} strokeDasharray="6 3" />
-                      <line x1={420} y1={40} x2={420} y2={240} stroke="#3b82f6" strokeWidth={1.8} strokeDasharray="6 3" />
-                      <line x1={580} y1={40} x2={580} y2={240} stroke="#3b82f6" strokeWidth={1.8} strokeDasharray="6 3" />
-
-                      <line x1={100} y1={105} x2={740} y2={105} stroke="#d97706" strokeWidth={1.8} strokeDasharray="6 3" />
-                      <line x1={100} y1={175} x2={740} y2={175} stroke="#d97706" strokeWidth={1.8} strokeDasharray="6 3" />
-
-                      {/* Outcrop Window Dimensions */}
-                      <line x1={100} y1={28} x2={740} y2={28} stroke="#0f172a" strokeWidth={1.2} />
-                      <text x={420} y={23} fontSize="9.5" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="middle">Outcrop Span Wr = {slopeWidthM.toFixed(1)}m</text>
-
-                      <line x1={80} y1={40} x2={80} y2={240} stroke="#0f172a" strokeWidth={1.2} />
-                      <text x={70} y={145} fontSize="9.5" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="middle" transform="rotate(-90, 70, 145)">Height Hr = {slopeHeightM.toFixed(1)}m</text>
-
-                      {/* Callouts */}
-                      <text x={260} y={95} fontSize="8.5" fontFamily="monospace" fontWeight="bold" fill="#047857">Primary Joint Set J1 (Spacing 1.2m)</text>
-                      <text x={420} y={165} fontSize="8.5" fontFamily="monospace" fontWeight="bold" fill="#d97706">Cross Jointing J2 (Spacing 0.8m)</text>
-                      <text x={420} y={225} fontSize="9" fontFamily="monospace" fontWeight="bold" fill="#0f172a" textAnchor="middle">Base Ground Exposure / Footprint (+0.0m EL)</text>
-                    </svg>
-                  </td>
-                </tr>
-                <tr>
-                  <td colSpan={2} className="border border-slate-900 p-0">
-                    <table className="w-full border-collapse text-[9.5px]">
-                      <tbody>
-                        <tr className="bg-slate-50">
-                          <td className="border-r border-b border-slate-900 px-2 py-0.5 font-bold w-[22%]">
-                            Rock Mass Structural Fabric:
-                          </td>
-                          <td className="border-r border-b border-slate-900 px-2 py-0.5 font-mono w-[28%]">
-                            {activeRound.rockMassStructuralType || 'Interlocked / Blocky Bedrock'} (Degree of jointing: Moderate)
-                          </td>
-                          <td className="border-r border-b border-slate-900 px-2 py-0.5 font-bold w-[22%]">
-                            Surface Quality &amp; Hardness:
-                          </td>
-                          <td className="border-b border-slate-900 px-2 py-0.5 font-mono w-[28%]">
-                            {activeRound.surfaceQualityType || 'Good (Fresh, rough unweathered surfaces)'}
-                          </td>
-                        </tr>
-                        <tr>
-                          <td className="border-r border-slate-900 px-2 py-0.5 font-bold">
-                            Excavation / Ripperability:
-                          </td>
-                          <td className="border-r border-slate-900 px-2 py-0.5 font-mono">
-                            Direct ripping not feasible (UCS &gt; 45 MPa); hydraulic breaker or controlled blasting required
-                          </td>
-                          <td className="border-r border-slate-900 px-2 py-0.5 font-bold">
-                            Foundation Bearing Suitability:
-                          </td>
-                          <td className="px-2 py-0.5 font-mono">
-                            High bearing capacity sound bedrock; allowable bearing pressure q_all &gt; 2.5 MPa
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          )}
-
-          {/* Section 3: Overall Geological Observations & Field Recommendations */}
-          <table className="w-full border-collapse border border-slate-900 text-[10.5px] bg-white flex-1">
-            <thead>
-              <tr className="bg-slate-100">
-                <th className="border border-slate-900 py-1 px-2 text-left font-black uppercase text-slate-900">
-                  {isTrench
-                    ? '3. Overall Trench Engineering Geological Summary & Foundation Bedrock Evaluation'
-                    : isRockSurface
-                    ? '3. Overall Geological Observations & Outcrop Engineering Suitability Summary'
-                    : '3. Overall Geological Observations & Surface Stabilization Instructions'}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td className="border border-slate-900 bg-white p-2 align-top">
-                  <div
-                    contentEditable
-                    suppressContentEditableWarning
-                    onBlur={(e) => {
-                      const nextText = e.currentTarget.innerText.trim();
-                      if (nextText) {
-                        onUpdateRound((r) => ({ ...r, geologicalDescription: nextText }));
-                      }
-                    }}
-                    className="w-full bg-white text-slate-950 text-[10.5px] leading-relaxed whitespace-pre-wrap break-words min-h-[90px] focus:outline-none"
-                  >
-                    {activeRound.geologicalDescription ||
-                      (isTrench
-                        ? `TRENCH GEOLOGICAL & FOUNDATION LOG (ST ${activeRound.chainageFrom}–${activeRound.chainageTo}m):\n` +
-                          `1. Trench excavated to depth Dt=${trenchDepthM.toFixed(1)}m and invert width Wt=${trenchWidthM.toFixed(1)}m across ${activeRound.rockType || 'Competent Bedrock'}.\n` +
-                          `2. Sidewall stability logged across ${availableSetIds.length} discontinuity sets; sidewalls exhibit competent self-supporting behaviour with no deep ravelling.\n` +
-                          `3. Trench floor / invert comprises sound un-weathered rock suitable for structural foundation loading (Allowable Bearing q_all = ${(180 + (activeRound.gsiValue || 55) * 6.5).toFixed(0)} kPa).\n` +
-                          `4. Groundwater conditions are predominantly dry with minor seepage controlled via floor gravity ditch to temporary sump.`
-                        : isRockSurface
-                        ? `OUTCROP GEOLOGICAL EXPOSURE LOG (CH ${activeRound.chainageFrom}–${activeRound.chainageTo}m):\n` +
-                          `1. Rock exposure window mapped across ${slopeWidthM.toFixed(1)}m span comprises ${activeRound.rockType || 'Jointed Bedrock'} with ${availableSetIds.length} governing joint sets.\n` +
-                          `2. Rock mass classified as ${rmrRes.rmrClass} (RMR=${rmrRes.totalRmr}) and Q=${qRes.qValue} (${qRes.rockClass}) with GSI=${activeRound.gsiValue || 55}.\n` +
-                          `3. In-situ blockiness is moderate (Jv = 6.8 joints/m³) with tightly interlocked joints and sound rock substance.\n` +
-                          `4. Outcrop is suitable for direct foundation bearing, structural abutment founding, and open excavation cut slopes.`
-                        : `SURFACE STABILIZATION SPECIFICATION (${mappingDomain} MAPPING):\n` +
-                          `1. Rock mass mapped at CH ${activeRound.chainageFrom}–${activeRound.chainageTo}m comprises ${activeRound.rockType || 'Jointed Bedrock'} with ${availableSetIds.length} governing joint sets.\n` +
-                          `2. Recommended Surface Stabilization: Install ${sup.soilNailType || 'Ø25mm SN Rebar Dowels'} (L=${sup.soilNailLengthM ?? 4.5}m @ ${sup.soilNailSpacingM ?? 1.5}×${sup.soilNailSpacingM ?? 1.5}m c/c) drilled at 15° declination with OPC cement grout.\n` +
-                          `3. Drape ${sup.wireMeshType || 'TECCO® G65 High-Tensile Mesh'} fastened by P33 spike plates followed by ${sup.shotcreteThicknessMm || 75}mm SFRS fiber shotcrete with Ø50mm PVC weep holes @ 2.0m c/c.\n` +
-                          `4. Excavate and maintain concrete-lined crest interceptor ditch along upper slope boundary to divert runoff.`)}
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          {activeRound.femDemAnalysis?.includeInEswaReport && (
-            <FieldFemDemReportEmbedSection
-              activeProject={activeProject}
-              activeLocation={activeLocation}
-              activeRound={activeRound}
-              mappingDomain={mappingDomain}
-              surfaceParams={surfaceParams}
-            />
-          )}
+          {renderCompactSignBlock(`Page 3/${totalPagesStr} - Final Sign-off`)}
         </div>
-
-        {/* Bottom Signatures */}
-        {renderCompactSignBlock('Page 3/3 - Final Sign-off')}
-      </div>
+      )}
     </>
   );
 };
@@ -3155,6 +3437,7 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
   activeRound: FieldExcavationRound;
   mappingDomain?: MappingDomainType;
   surfaceParams?: SurfaceGeometryParameters;
+  rememberedRocks?: FieldRememberedRockItem[];
   onUpdateProject: (updater: (prev: FieldProjectItem) => FieldProjectItem) => void;
   onUpdateRound: (updater: (prev: FieldExcavationRound) => FieldExcavationRound) => void;
   onBackToParams: () => void;
@@ -3165,6 +3448,7 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
   activeRound,
   mappingDomain = 'TUNNEL',
   surfaceParams,
+  rememberedRocks = [],
   onUpdateProject,
   onUpdateRound,
   onBackToParams,
@@ -3244,25 +3528,38 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
     }));
   };
 
+  const isSurfaceSkipRock = isSurface && Boolean(activeRound.surfaceSkipRockClassification);
+  const isSurfaceSkipStab = isSurface && Boolean(activeRound.surfaceSkipStabilization);
+  const surfacePageCount = isSurface
+    ? !isSurfaceSkipRock || !isSurfaceSkipStab || Boolean(activeRound.femDemAnalysis?.includeInEswaReport)
+      ? 3
+      : 2
+    : 2;
+
   const handleExportTwoPageWordDoc = async () => {
     try {
       setIsExportingWord(true);
-      setExportBanner('Preparing Microsoft Word (.doc) document with tables & vector sketch...');
+      setExportBanner('Preparing Microsoft Word (.doc) document with tables & vector graphics...');
       const svgEl = (document.getElementById(
         'field-surface-report-svg'
       ) ||
         document.getElementById(
           'field-unfolded-report-svg'
         )) as unknown as SVGSVGElement | null;
-      const supSvgEl = document.getElementById(
-        'field-report-support-2d-svg'
-      ) as unknown as SVGSVGElement | null;
-      const vbH = svgEl?.viewBox?.baseVal?.height || 610;
-      const supVbW = supSvgEl?.viewBox?.baseVal?.width || 560;
-      const supVbH = supSvgEl?.viewBox?.baseVal?.height || 422;
+      const supSvgEl = isSurfaceSkipStab
+        ? null
+        : (document.getElementById(
+            'field-report-support-2d-svg'
+          ) as unknown as SVGSVGElement | null);
+      const vbW = svgEl?.viewBox?.baseVal?.width || (isSurface ? 1200 : 920);
+      const vbH = svgEl?.viewBox?.baseVal?.height || (isSurface ? 540 : 610);
+      const supVbW = supSvgEl?.viewBox?.baseVal?.width || (isSurface ? 840 : 560);
+      const supVbH = supSvgEl?.viewBox?.baseVal?.height || (isSurface ? 300 : 422);
       const [pngDataUrl, supportPngUrl] = await Promise.all([
-        renderSvgElementToHighResPngDataUrl(svgEl, 3200, Math.round((3200 * vbH) / 920)),
-        renderSvgElementToHighResPngDataUrl(supSvgEl, 2800, Math.round((2800 * supVbH) / supVbW)),
+        renderSvgElementToHighResPngDataUrl(svgEl, 3200, Math.round((3200 * vbH) / Math.max(1, vbW))),
+        supSvgEl
+          ? renderSvgElementToHighResPngDataUrl(supSvgEl, 2800, Math.round((2800 * supVbH) / Math.max(1, supVbW)))
+          : Promise.resolve(null),
       ]);
       exportFieldMappingTwoPageWordSheet(
         activeProject,
@@ -3307,22 +3604,27 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
   const handleExportTwoPagePdfDoc = async (pageSize: 'A4' | 'A3' = 'A4') => {
     try {
       setIsExportingPdf(true);
-      setExportBanner(`Rendering 300-DPI Ultra-HD ${isSurface ? '3-Page' : '2-Page'} ${pageSize} standalone PDF...`);
+      setExportBanner(`Rendering 300-DPI Ultra-HD ${isSurface ? `${surfacePageCount}-Page Horizontal` : '2-Page'} ${pageSize} standalone PDF...`);
       const svgEl = (document.getElementById(
         'field-surface-report-svg'
       ) ||
         document.getElementById(
           'field-unfolded-report-svg'
         )) as unknown as SVGSVGElement | null;
-      const supSvgEl = document.getElementById(
-        'field-report-support-2d-svg'
-      ) as unknown as SVGSVGElement | null;
-      const vbH = svgEl?.viewBox?.baseVal?.height || 610;
-      const supVbW = supSvgEl?.viewBox?.baseVal?.width || 560;
-      const supVbH = supSvgEl?.viewBox?.baseVal?.height || 422;
+      const supSvgEl = isSurfaceSkipStab
+        ? null
+        : (document.getElementById(
+            'field-report-support-2d-svg'
+          ) as unknown as SVGSVGElement | null);
+      const vbW = svgEl?.viewBox?.baseVal?.width || (isSurface ? 1200 : 920);
+      const vbH = svgEl?.viewBox?.baseVal?.height || (isSurface ? 540 : 610);
+      const supVbW = supSvgEl?.viewBox?.baseVal?.width || (isSurface ? 840 : 560);
+      const supVbH = supSvgEl?.viewBox?.baseVal?.height || (isSurface ? 300 : 422);
       const [pngDataUrl, supportPngUrl] = await Promise.all([
-        renderSvgElementToHighResPngDataUrl(svgEl, 3200, Math.round((3200 * vbH) / 920)),
-        renderSvgElementToHighResPngDataUrl(supSvgEl, 2800, Math.round((2800 * supVbH) / supVbW)),
+        renderSvgElementToHighResPngDataUrl(svgEl, 3200, Math.round((3200 * vbH) / Math.max(1, vbW))),
+        supSvgEl
+          ? renderSvgElementToHighResPngDataUrl(supSvgEl, 2800, Math.round((2800 * supVbH) / Math.max(1, supVbW)))
+          : Promise.resolve(null),
       ]);
       await exportFieldMappingTwoPagePdfSheet(
         {
@@ -3332,7 +3634,7 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
           sketchPngDataUrl: pngDataUrl,
           support2DPngDataUrl: supportPngUrl,
           pageSize,
-          orientation: 'portrait',
+          orientation: isSurface ? 'landscape' : 'portrait',
           mappingDomain,
           surfaceParams,
         }
@@ -3358,7 +3660,7 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
           location: activeLocation,
           round: activeRound,
           pageSize,
-          orientation: 'portrait',
+          orientation: isSurface ? 'landscape' : 'portrait',
           mappingDomain,
           surfaceParams,
         });
@@ -3370,7 +3672,7 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
 
   return (
     <div className="flex-1 min-h-0 w-full h-full grid grid-cols-1 lg:grid-cols-12 gap-2 p-1.5 sm:p-2.5 overflow-hidden bg-slate-950">
-      {/* Live Interactive 2-Page Reference Report (Full Width unless Template Edit is opened) */}
+      {/* Live Interactive Reference Report (Full Width unless Template Edit is opened) */}
       <div
         className={`${
           showTemplateEditor ? 'lg:col-span-8' : 'lg:col-span-12'
@@ -3401,7 +3703,7 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
             </button>
             <span className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
               {isSurface
-                ? `Clean Surface Geological Report (${mappingDomain} • 3-Page A4 Vertical Layout)`
+                ? `Clean Surface Geological Report (${mappingDomain} • ${surfacePageCount}-Page A4 Horizontal Landscape)`
                 : 'Engineering Geological Face Log (2-Page A4 Vertical Layout)'}
             </span>
           </div>
@@ -3436,6 +3738,54 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
               </button>
             </div>
 
+            {isSurface && (
+              <>
+                <label
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-amber-500/40 text-[11px] font-bold text-amber-300 cursor-pointer hover:bg-slate-900"
+                  title="Include or omit Rock Mass Classification (RMR89 / SMR / Q / GSI) from Surface Report"
+                >
+                  <input
+                    type="checkbox"
+                    checked={!isSurfaceSkipRock}
+                    onChange={(e) => {
+                      const includeRock = e.target.checked;
+                      onUpdateRound((r) => ({
+                        ...r,
+                        surfaceSkipRockClassification: !includeRock,
+                        selectedClassifications: {
+                          ...(r.selectedClassifications || { q: true, rmr: true, gsi: true }),
+                          rmr: includeRock,
+                          gsi: includeRock,
+                          q: includeRock && !isSlopeOrBench ? true : Boolean(r.selectedClassifications?.q && includeRock),
+                        },
+                      }));
+                    }}
+                    className="w-3.5 h-3.5 accent-amber-500 cursor-pointer"
+                  />
+                  <span>Rock Classification</span>
+                </label>
+
+                <label
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-emerald-500/40 text-[11px] font-bold text-emerald-300 cursor-pointer hover:bg-slate-900"
+                  title="Include or omit 2D Surface Stabilization / Cross-Section from Surface Report"
+                >
+                  <input
+                    type="checkbox"
+                    checked={!isSurfaceSkipStab}
+                    onChange={(e) => {
+                      const includeStab = e.target.checked;
+                      onUpdateRound((r) => ({
+                        ...r,
+                        surfaceSkipStabilization: !includeStab,
+                      }));
+                    }}
+                    className="w-3.5 h-3.5 accent-emerald-500 cursor-pointer"
+                  />
+                  <span>{isSlopeOrBench ? 'Surface Stabilization' : '2D Section Profile'}</span>
+                </label>
+              </>
+            )}
+
             {/* Option B: Include FEM & DEM Analysis Summary Toggle */}
             <label
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-cyan-500/50 text-[11px] font-bold text-cyan-300 cursor-pointer hover:bg-slate-900"
@@ -3468,7 +3818,7 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
                   ? 'bg-emerald-300 opacity-75 cursor-wait'
                   : 'bg-emerald-500 hover:bg-emerald-400'
               }`}
-              title="Download Microsoft Word 2-page document with editable tables and vector graphics"
+              title="Download Microsoft Word document with editable tables and vector graphics"
             >
               <Download className="w-3.5 h-3.5" />
               {isExportingWord ? 'Exporting Word...' : 'Download Word (.doc)'}
@@ -3482,7 +3832,11 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
                   ? 'bg-rose-400 opacity-75 cursor-wait'
                   : 'bg-rose-600 hover:bg-rose-500'
               }`}
-              title="Download 2-Page A4 Portrait PDF (210×297mm) perfectly fitted to page"
+              title={
+                isSurface
+                  ? `Download ${surfacePageCount}-Page A4 Horizontal Landscape PDF (297×210mm) perfectly fitted to page`
+                  : 'Download 2-Page A4 Portrait PDF (210×297mm) perfectly fitted to page'
+              }
             >
               <Download className="w-3.5 h-3.5" />
               {isExportingPdf ? 'Exporting...' : 'Download PDF (A4)'}
@@ -3496,7 +3850,11 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
                   ? 'bg-amber-300 opacity-75 cursor-wait'
                   : 'bg-amber-400 hover:bg-amber-300'
               }`}
-              title="Download 2-Page High-Resolution A3 PDF (297×420mm) perfectly fitted to page"
+              title={
+                isSurface
+                  ? `Download ${surfacePageCount}-Page High-Resolution A3 Landscape PDF (420×297mm) perfectly fitted to page`
+                  : 'Download 2-Page High-Resolution A3 PDF (297×420mm) perfectly fitted to page'
+              }
             >
               <Download className="w-3.5 h-3.5" />
               Download PDF (A3)
@@ -3534,6 +3892,7 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
               activeRound={activeRound}
               mappingDomain={mappingDomain}
               surfaceParams={surfaceParams}
+              rememberedRocks={rememberedRocks}
               colorMode={colorMode}
               selClass={selClass}
               qRes={qRes}

@@ -16,6 +16,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { registerEscapeHandler } from '../engine/stepBackNavigationEngine';
 import {
   buildDipSurfaceOutlineAndCentroid,
   buildDipSurfacePolygonWithOutlineSnap,
@@ -742,23 +743,32 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
     emitField3DPendingJointChange(false);
   }, [pendingTraceSession, onUpdateRound]);
 
-  // Allow pressing Enter to finish joint, Escape to cancel
+  // Allow pressing Enter to finish joint, Escape (capture phase) to cancel pending trace first
   React.useEffect(() => {
+    const unregisterEsc = pendingTraceSession
+      ? registerEscapeHandler(
+          'field_3d_pending_joint_esc',
+          () => {
+            cancelPendingJoint();
+            return true;
+          },
+          95
+        )
+      : undefined;
+
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Enter') {
         if (pendingTraceSession) {
           ev.preventDefault();
           confirmAndFinishPendingJoint();
         }
-      } else if (ev.key === 'Escape') {
-        if (pendingTraceSession) {
-          ev.preventDefault();
-          cancelPendingJoint();
-        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      unregisterEsc?.();
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [
     pendingTraceSession,
     confirmAndFinishPendingJoint,

@@ -38,6 +38,7 @@ import {
   Type,
   X,
 } from 'lucide-react';
+import { registerEscapeHandler } from '../engine/stepBackNavigationEngine';
 import {
   ContinuousStripLithologyZone,
   ContinuousStripTrace,
@@ -2224,11 +2225,6 @@ export const EswaCadContinuousStripModal: React.FC<EswaCadContinuousStripModalPr
           e.preventDefault();
           handleCommitDraft();
         }
-      } else if (e.key === 'Escape') {
-        if (activeDraftPoints.length > 0) {
-          e.preventDefault();
-          setActiveDraftPoints([]);
-        }
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedObjectId) {
           e.preventDefault();
@@ -2611,8 +2607,61 @@ export const EswaCadContinuousStripModal: React.FC<EswaCadContinuousStripModalPr
     ]
   );
 
-  // Global Keyboard Shortcuts (AutoCAD function keys, Delete, Undo, Redo, Esc, Enter)
+  const eswaShortcutRef = useRef({
+    activeDraftPoints,
+    mergeSourceTraceId,
+    mergeTargetTraceId,
+    measureStartPoint,
+    selectedObjectId,
+    historyIndex,
+    handleUndo,
+  });
+  eswaShortcutRef.current = {
+    activeDraftPoints,
+    mergeSourceTraceId,
+    mergeTargetTraceId,
+    measureStartPoint,
+    selectedObjectId,
+    historyIndex,
+    handleUndo,
+  };
+
+  // Capture-phase Esc handler: cancel draft -> clear active selection/measure -> Undo last CAD action
   useEffect(() => {
+    if (!isOpen) return;
+    return registerEscapeHandler(
+      'eswa_cad_strip_esc',
+      () => {
+        const s = eswaShortcutRef.current;
+        if (s.activeDraftPoints.length > 0) {
+          setActiveDraftPoints([]);
+          setCadStatusMessage('CAD Draft cancelled (Esc)');
+          return true;
+        }
+        if (s.mergeSourceTraceId || s.mergeTargetTraceId || s.measureStartPoint || s.selectedObjectId) {
+          setMergeSourceTraceId(null);
+          setMergeTargetTraceId(null);
+          setMeasureStartPoint(null);
+          setSelectedObjectId(null);
+          setSelectedObjectType(null);
+          setCadStatusMessage('Selection / tool state cleared (Esc)');
+          return true;
+        }
+        if (s.historyIndex >= 0) {
+          s.handleUndo();
+          setCadStatusMessage('UNDO: Last CAD action reverted (Esc)');
+          return true;
+        }
+        setCadStatusMessage('Nothing left to undo');
+        return true;
+      },
+      110
+    );
+  }, [isOpen]);
+
+  // Global Keyboard Shortcuts (AutoCAD function keys, Delete, Undo, Redo, Enter)
+  useEffect(() => {
+    if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         e.target instanceof HTMLInputElement ||
@@ -2645,20 +2694,15 @@ export const EswaCadContinuousStripModal: React.FC<EswaCadContinuousStripModalPr
           handleDeleteSelected();
         }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
         if (e.shiftKey) {
           handleRedo();
         } else {
           handleUndo();
         }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
         handleRedo();
-      } else if (e.key === 'Escape') {
-        setActiveDraftPoints([]);
-        setMergeSourceTraceId(null);
-        setMergeTargetTraceId(null);
-        setMeasureStartPoint(null);
-        setSelectedObjectId(null);
-        setSelectedObjectType(null);
       } else if (e.key === 'Enter') {
         if (mergeSourceTraceId && mergeTargetTraceId) {
           handleExecuteMergeTraces(mergeSourceTraceId, mergeTargetTraceId);
@@ -2682,6 +2726,7 @@ export const EswaCadContinuousStripModal: React.FC<EswaCadContinuousStripModalPr
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    isOpen,
     selectedObjectId,
     selectedObjectType,
     activeDraftPoints,
@@ -2796,7 +2841,7 @@ export const EswaCadContinuousStripModal: React.FC<EswaCadContinuousStripModalPr
                   ? 'hover:bg-slate-800 text-slate-200 cursor-pointer'
                   : 'text-slate-600 cursor-not-allowed'
               }`}
-              title="Undo (Ctrl+Z)"
+              title="Undo (Esc / Ctrl+Z)"
             >
               <CornerUpLeft className="w-3.5 h-3.5" />
               <span className="text-[11px] hidden md:inline font-mono">Undo</span>

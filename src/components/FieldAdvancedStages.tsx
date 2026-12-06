@@ -98,6 +98,7 @@ import {
   ISystemSupportPrescription,
 } from '../engine/iSystemClassificationEngine';
 import { ISystemClassificationPanel } from './ISystemClassificationPanel';
+import { SurfaceStabilization2DProfileSvg } from './SurfaceStabilization2DProfileSvg';
 
 // ============================================================================
 // REUSABLE TEMPLATE EDIT PANEL (HEADER LOGOS, MISSING TICK-BOXES, CUSTOM WORD TEMPLATE)
@@ -351,6 +352,8 @@ export const FieldDiscontinuitySetsStage: React.FC<{
   ) => void;
   onBackToStripAlign: () => void;
   onContinueToClassifications: () => void;
+  mappingDomain?: MappingDomainType;
+  onSkipClassifications?: () => void;
 }> = ({
   activeProject,
   activeLocation,
@@ -360,7 +363,12 @@ export const FieldDiscontinuitySetsStage: React.FC<{
   onUpdateSetRecord,
   onBackToStripAlign,
   onContinueToClassifications,
+  mappingDomain,
+  onSkipClassifications,
 }) => {
+  const effectiveDomain =
+    mappingDomain || activeRound.mappingDomain || activeLocation?.mappingDomain || 'TUNNEL';
+  const isSurfDisc = effectiveDomain !== 'TUNNEL';
   const [showAllSets, setShowAllSets] = useState<boolean>(false);
   const [showTemplateEditor, setShowTemplateEditor] = useState<boolean>(false);
 
@@ -442,14 +450,30 @@ export const FieldDiscontinuitySetsStage: React.FC<{
             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Strip Align
+            {isSurfDisc ? 'Back: Trace Map' : 'Strip Align'}
           </button>
+          {isSurfDisc && onSkipClassifications && (
+            <button
+              type="button"
+              onClick={onSkipClassifications}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 font-bold text-xs flex items-center gap-1 cursor-pointer"
+              title="Skip Rock Mass Classification (Simple RMR & SMR) and omit from report"
+            >
+              <span>Skip Rock Class</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
-            onClick={onContinueToClassifications}
+            onClick={() => {
+              if (isSurfDisc) {
+                onUpdateRound((r) => ({ ...r, surfaceSkipRockClassification: false }));
+              }
+              onContinueToClassifications();
+            }}
             className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 shadow cursor-pointer"
           >
-            <span>Next: Q, RMR &amp; GSI</span>
+            <span>{isSurfDisc ? 'Next: Simple RMR & SMR' : 'Next: Q, RMR & GSI'}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
@@ -2966,12 +2990,14 @@ export const FieldRockMassClassificationsStage: React.FC<{
       const prevSel = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
       const nextSel: FieldExcavationRound['selectedClassifications'] = {
         ...prevSel,
+        rmr: isSurface ? true : prevSel.rmr,
         gsi: true,
         iSystem: targetBasis === 'i_system' ? true : prevSel.iSystem,
         primarySystem: targetBasis,
       };
       const baseRound: FieldExcavationRound = {
         ...r,
+        surfaceSkipRockClassification: false,
         selectedClassifications: nextSel,
       };
       if (!curr.userConfiguredSupport || (viewingISystemTab && curr.supportBasis !== 'i_system')) {
@@ -3159,6 +3185,28 @@ export const FieldRockMassClassificationsStage: React.FC<{
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Sets
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateRound((r) => ({
+                  ...r,
+                  surfaceSkipRockClassification: true,
+                  selectedClassifications: {
+                    ...(r.selectedClassifications || { q: true, rmr: true, gsi: true }),
+                    q: false,
+                    rmr: false,
+                    gsi: false,
+                    iSystem: false,
+                  },
+                }));
+                onContinueToSupport();
+              }}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 font-bold text-xs flex items-center gap-1 cursor-pointer"
+              title="Skip Rock Mass Classification and omit from Surface Report"
+            >
+              <span>Skip Rock Class</span>
+              <ArrowRight className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -7490,8 +7538,13 @@ export const FieldSupportSystemStage: React.FC<{
   };
 
   if (isSurface) {
-    const slopeBetaDeg = surfaceParams?.faceDipAngleDeg || 65;
-    const slopeHeightVal = surfaceParams?.slopeHeightMeters || (surfaceParams?.benchHeightMeters ? surfaceParams.benchHeightMeters : 12);
+    const isBenchDomain = mappingDomain === 'BENCH';
+    const domainWord = isBenchDomain ? 'Bench' : mappingDomain === 'TRENCH' ? 'Trench' : mappingDomain === 'ROCK_SURFACE' ? 'Outcrop' : 'Slope';
+    const slopeBetaDeg = surfaceParams?.faceDipAngleDeg || (isBenchDomain ? 70 : 65);
+    const slopeHeightVal =
+      (isBenchDomain ? surfaceParams?.benchHeightMeters : surfaceParams?.slopeHeightMeters) ||
+      activeLocation.heightM ||
+      12;
     const smrScore = rmrRes.totalRmr !== null ? Math.max(15, rmrRes.totalRmr - 10) : null;
     const smrClass =
       smrScore === null
@@ -7714,10 +7767,25 @@ export const FieldSupportSystemStage: React.FC<{
             </button>
             <button
               type="button"
-              onClick={onContinueToSurvey}
+              onClick={() => {
+                onUpdateRound((r) => ({ ...r, surfaceSkipStabilization: true }));
+                onContinueToSurvey();
+              }}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 font-bold text-xs flex items-center gap-1 cursor-pointer"
+              title="Skip Surface Stabilization and omit stabilization design from report"
+            >
+              <span>Skip Stabilization</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateRound((r) => ({ ...r, surfaceSkipStabilization: false }));
+                onContinueToSurvey();
+              }}
               className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 shadow cursor-pointer"
             >
-              <span>Next: FEM &amp; DEM Analysis</span>
+              <span>Next: Clean Report</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
@@ -7802,14 +7870,14 @@ export const FieldSupportSystemStage: React.FC<{
                   </button>
                 </div>
                 <p className="text-xs text-amber-200/90 leading-relaxed">
-                  Slope stabilization class and support elements are not pre-filled without an assessed RMR89 / Romana SMR rating. Complete the RMR89 &amp; SMR classification first or explicitly select a stabilization class above.
+                  {domainWord} stabilization class and support elements are not pre-filled without an assessed RMR89 / Romana SMR rating. Complete the RMR89 &amp; SMR classification first or explicitly select a stabilization class above.
                 </p>
               </div>
             ) : (
               <div className="bg-gradient-to-r from-emerald-950/70 via-slate-900 to-slate-900 border border-emerald-500/40 rounded-xl p-3 space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-bold text-emerald-400 uppercase tracking-wider">
-                    Romana (1985) Slope Stabilization Recommendation
+                    Romana (1985) {domainWord} Stabilization Recommendation
                   </span>
                   <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold text-[11px]">
                     {smrClass}
@@ -8170,183 +8238,39 @@ export const FieldSupportSystemStage: React.FC<{
             </div>
           </div>
 
-          {/* Right Column: Clean 2D Face & Slope Elevation Section SVG (Zero 3D) */}
+          {/* Right Column: Clean Domain-Adaptive 2D Cross-Section SVG (Zero 3D) */}
           <div className="lg:col-span-5 min-h-[420px] bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-col justify-between gap-2 overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-800 pb-2">
               <span className="text-xs font-bold text-white uppercase font-mono flex items-center gap-1.5">
                 <Crosshair className="w-4 h-4 text-emerald-400" />
-                <span>2D Slope Face &amp; Elevation Profile</span>
+                <span>
+                  {isBenchDomain
+                    ? '2D Bench Face Stabilization Profile'
+                    : mappingDomain === 'TRENCH'
+                    ? '2D Trench Shoring & Cut Profile'
+                    : mappingDomain === 'ROCK_SURFACE'
+                    ? '2D Outcrop Exposure Profile'
+                    : '2D Slope Face & Elevation Profile'}
+                </span>
               </span>
-              <span className="font-mono text-[10.5px] font-bold text-emerald-300">
-                Height {slopeHeightVal}m • Face ∠{slopeBetaDeg}°
+              <span className="font-mono text-[10.5px] font-bold text-emerald-300 tabular-nums">
+                {isBenchDomain
+                  ? `Hb ${slopeHeightVal}m • Berm ${(surfaceParams?.bermWidthMeters ?? 5).toFixed(1)}m • β=${slopeBetaDeg}°`
+                  : `Height ${slopeHeightVal}m • Face ∠${slopeBetaDeg}°`}
               </span>
             </div>
 
-            {/* Clean 2D Section SVG */}
+            {/* Clean Domain-Specific 2D Section SVG */}
             <div className="flex-1 min-h-[300px] flex items-center justify-center bg-white rounded-lg border border-slate-800 p-2 overflow-hidden">
-              <svg viewBox="0 0 540 380" className="w-full h-full max-h-[360px]">
-                {/* Background Sky / Ground */}
-                <rect x="0" y="0" width="540" height="380" fill="#f8fafc" />
-
-                {/* Ground Cross-Section Polygon */}
-                {/* Crest at (140, 50), Toe at (340, 310), Invert to bottom */}
-                <polygon
-                  points="0,50 140,50 340,310 540,310 540,380 0,380"
-                  fill="#e2e8f0"
-                  stroke="#334155"
-                  strokeWidth="2.5"
-                />
-
-                {/* Bedrock hatch / lines inside ground */}
-                <g stroke="#cbd5e1" strokeWidth="1" strokeDasharray="4 4">
-                  <line x1="20" y1="90" x2="160" y2="90" />
-                  <line x1="40" y1="140" x2="200" y2="140" />
-                  <line x1="60" y1="190" x2="240" y2="190" />
-                  <line x1="80" y1="240" x2="280" y2="240" />
-                  <line x1="100" y1="290" x2="320" y2="290" />
-                </g>
-
-                {/* Crest Interceptor Ditch */}
-                {Boolean(support.crestDrainDitchEnabled) && (
-                  <g>
-                    <polygon points="120,50 128,62 136,50" fill="#0284c7" stroke="#0369a1" strokeWidth="1.5" />
-                    <text x="128" y="42" textAnchor="middle" fontSize="8" fontWeight="bold" fontFamily="monospace" fill="#0369a1">
-                      Crest Ditch
-                    </text>
-                  </g>
-                )}
-
-                {/* Toe Ritchie Catchment Berm */}
-                <g>
-                  <polygon points="340,310 380,310 395,318 420,310" fill="#cbd5e1" stroke="#475569" strokeWidth="1.5" />
-                  <text x="380" y="332" textAnchor="middle" fontSize="8" fontWeight="bold" fontFamily="monospace" fill="#475569">
-                    Ritchie Toe Catchment
-                  </text>
-                </g>
-
-                {/* Shotcrete Layer on Slope Face (140, 50) to (340, 310) */}
-                {shotcreteActive && (
-                  <g>
-                    <line
-                      x1="138"
-                      y1="48"
-                      x2="338"
-                      y2="308"
-                      stroke="#94a3b8"
-                      strokeWidth={Math.max(4, (support.shotcreteCrownThicknessMm || 75) / 15)}
-                    />
-                    <text x="260" y="160" textAnchor="start" fontSize="8.5" fontWeight="bold" fontFamily="monospace" fill="#0f172a">
-                      {support.shotcreteType || 'SFRS'} Shotcrete ({support.shotcreteCrownThicknessMm || 75}mm)
-                    </text>
-                  </g>
-                )}
-
-                {/* Wire Mesh Drape on Slope Face */}
-                {meshActive && (
-                  <g>
-                    <line
-                      x1="134"
-                      y1="46"
-                      x2="344"
-                      y2="314"
-                      stroke="#059669"
-                      strokeWidth="2"
-                      strokeDasharray="6 3"
-                    />
-                    {/* Top and Bottom Boundary Anchor Pins */}
-                    <circle cx="134" cy="46" r="3.5" fill="#059669" stroke="#ffffff" strokeWidth="1" />
-                    <circle cx="344" cy="314" r="3.5" fill="#059669" stroke="#ffffff" strokeWidth="1" />
-                    <text x="210" y="115" textAnchor="end" fontSize="8" fontWeight="bold" fontFamily="monospace" fill="#059669">
-                      {support.spikePlateType?.split(' ')[0] || 'P33'} Mesh Drape
-                    </text>
-                  </g>
-                )}
-
-                {/* Soil Nails / Rock Anchors Pattern into Rock Mass */}
-                {soilNailActive &&
-                  [
-                    { x: 175, y: 95 },
-                    { x: 215, y: 147 },
-                    { x: 255, y: 200 },
-                    { x: 295, y: 252 },
-                  ].map((pt, idx) => {
-                    const nailLenPx = Math.min(110, (support.soilNailLengthM || 4.5) * 16);
-                    const angRad = ((support.soilNailAngleDeg || 15) * Math.PI) / 180;
-                    const endX = pt.x - Math.cos(angRad) * nailLenPx;
-                    const endY = pt.y + Math.sin(angRad) * nailLenPx;
-                    return (
-                      <g key={idx}>
-                        {/* Grout Bulb Hole */}
-                        <line
-                          x1={pt.x}
-                          y1={pt.y}
-                          x2={endX}
-                          y2={endY}
-                          stroke="#cbd5e1"
-                          strokeWidth="6"
-                          strokeLinecap="round"
-                        />
-                        {/* High-Tensile Steel Rebar */}
-                        <line
-                          x1={pt.x}
-                          y1={pt.y}
-                          x2={endX}
-                          y2={endY}
-                          stroke="#d97706"
-                          strokeWidth="2"
-                        />
-                        {/* Diamond Spike Bearing Plate at Collar */}
-                        <circle cx={pt.x} cy={pt.y} r="4.5" fill="#d97706" stroke="#ffffff" strokeWidth="1.2" />
-                        {/* Nail Collar Callout */}
-                        {idx === 1 && (
-                          <text x={endX - 8} y={endY} textAnchor="end" fontSize="8" fontWeight="bold" fontFamily="monospace" fill="#d97706">
-                            Nail L={support.soilNailLengthM || 4.5}m (∠{support.soilNailAngleDeg || 15}°)
-                          </text>
-                        )}
-                      </g>
-                    );
-                  })}
-
-                {/* Weep Holes on Face */}
-                {shotcreteActive && weepHolesActive && (
-                  <g>
-                    {[
-                      { x: 195, y: 121 },
-                      { x: 235, y: 174 },
-                      { x: 275, y: 226 },
-                    ].map((wPt, idx) => (
-                      <g key={idx}>
-                        <line x1={wPt.x} y1={wPt.y} x2={wPt.x - 22} y2={wPt.y - 2} stroke="#0284c7" strokeWidth="2.5" />
-                        <circle cx={wPt.x} cy={wPt.y} r="2.5" fill="#0284c7" />
-                        {idx === 0 && (
-                          <text x={wPt.x + 10} y={wPt.y + 3} textAnchor="start" fontSize="7.5" fontWeight="bold" fontFamily="monospace" fill="#0284c7">
-                            Ø50mm Weep Hole
-                          </text>
-                        )}
-                      </g>
-                    ))}
-                  </g>
-                )}
-
-                {/* Sub-Horizontal Relief Drains near Toe */}
-                {subDrainsActive && (
-                  <g>
-                    <line x1="330" y1="298" x2="200" y2="286" stroke="#0369a1" strokeWidth="3" strokeDasharray="5 3" />
-                    <circle cx="330" cy="298" r="4" fill="#0369a1" />
-                    <text x="210" y="278" textAnchor="end" fontSize="8" fontWeight="bold" fontFamily="monospace" fill="#0369a1">
-                      Sub-Horizontal Drain (L={support.subHorizontalDrainsLengthM || 6}m, ∠5° Up)
-                    </text>
-                  </g>
-                )}
-
-                {/* Slope Geometry Labels */}
-                <text x="190" y="28" textAnchor="middle" fontSize="9" fontWeight="black" fontFamily="monospace" fill="#0f172a">
-                  Crest RL 280.0m
-                </text>
-                <text x="360" y="360" textAnchor="middle" fontSize="9" fontWeight="black" fontFamily="monospace" fill="#0f172a">
-                  Toe RL 268.0m (H = {slopeHeightVal}m)
-                </text>
-              </svg>
+              <SurfaceStabilization2DProfileSvg
+                mappingDomain={mappingDomain}
+                location={activeLocation}
+                round={activeRound}
+                surfaceParams={surfaceParams}
+                support={support}
+                colorMode="color"
+                className="w-full h-full max-h-[360px]"
+              />
             </div>
 
             {/* Quick Summary Pill Bar */}

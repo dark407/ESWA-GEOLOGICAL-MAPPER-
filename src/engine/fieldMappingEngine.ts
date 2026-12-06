@@ -1011,6 +1011,9 @@ export interface FieldExcavationRound {
   mappingMethod?: 'field_mapping' | 'photo_mapping';
   /** Mapping Domain ('TUNNEL' | 'BENCH' | 'TRENCH' | 'ROCK_SURFACE' | 'SLOPE') */
   mappingDomain?: 'TUNNEL' | 'BENCH' | 'TRENCH' | 'ROCK_SURFACE' | 'SLOPE';
+  /** Surface mapping optional stage skip flags reflected in Clean Report, Word, and PDF exports */
+  surfaceSkipRockClassification?: boolean;
+  surfaceSkipStabilization?: boolean;
   roundNumber?: number;
   faceTitle?: string;
   /** Completion & Peer Review Status shown in the Face / Station Window */
@@ -6293,12 +6296,15 @@ export function computeFaceTunnelOutlineDetails(
       { x: right, y: bottom },
     ];
   } else if (location.shape === 'rectangular') {
-    const r = Math.min(24, boxW * 0.06, boxH * 0.06);
-    closedFillPathD = `M ${left} ${bottom} L ${left} ${top + r} Q ${left} ${top} ${
-      left + r
-    } ${top} L ${right - r} ${top} Q ${right} ${top} ${right} ${
-      top + r
-    } L ${right} ${bottom} Z`;
+    const r = location.mappingDomain === 'ROCK_SURFACE' ? 0 : Math.min(24, boxW * 0.06, boxH * 0.06);
+    closedFillPathD =
+      r === 0
+        ? `M ${left} ${bottom} L ${left} ${top} L ${right} ${top} L ${right} ${bottom} Z`
+        : `M ${left} ${bottom} L ${left} ${top + r} Q ${left} ${top} ${
+            left + r
+          } ${top} L ${right - r} ${top} Q ${right} ${top} ${right} ${
+            top + r
+          } L ${right} ${bottom} Z`;
     wallStrokePathD = closedFillPathD;
 
     leftWallPoly = [
@@ -7580,6 +7586,9 @@ export function buildFieldMappingTwoPageWordHtml(
   const isRockSurface = domain === 'ROCK_SURFACE';
   const isSlopeOrBench = domain === 'SLOPE' || domain === 'BENCH';
   const isSurface = domain !== 'TUNNEL';
+  const skipRockClass = isSurface && Boolean(round.surfaceSkipRockClassification);
+  const skipStabilization = isSurface && Boolean(round.surfaceSkipStabilization);
+  const hasSurfaceWordPage3 = isSurface && !(skipRockClass && skipStabilization);
 
   const { qValue, rockClass } = computeFieldQValue(round.qSystem);
   const { totalRmr, rmrClass } = computeFieldRmrValue(round.rmrSystem);
@@ -7637,7 +7646,7 @@ export function buildFieldMappingTwoPageWordHtml(
     'S6',
   ];
 
-  const totalPages = isSurface ? 3 : 2;
+  const totalPages = isSurface ? (hasSurfaceWordPage3 ? 3 : 2) : 2;
   const docTitle = isTrench
     ? `Trench Geological Log - ST ${round.chainageFrom} to ${round.chainageTo}`
     : isRockSurface
@@ -7871,7 +7880,7 @@ export function buildFieldMappingTwoPageWordHtml(
   <meta charset="utf-8" />
   <title>${docTitle}</title>
   <style>
-    @page Section1 { size: 210mm 297mm; margin: 9mm 9mm 9mm 9mm; }
+    @page Section1 { size: ${isSurface ? '297mm 210mm; mso-page-orientation: landscape' : '210mm 297mm'}; margin: 8mm 9mm 8mm 9mm; }
     div.Section1 { page: Section1; }
     body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; font-size: 8.5pt; background: #ffffff; }
     table { width: 100%; border-collapse: collapse; margin-bottom: 5px; background: #ffffff; }
@@ -7912,7 +7921,7 @@ export function buildFieldMappingTwoPageWordHtml(
       <td colspan="4" class="center" style="padding:4px;">
         ${
           sketchCompositeDataUrl
-            ? `<img src="${sketchCompositeDataUrl}" width="690" style="max-width:100%;height:auto;border:1px solid #0f172a;" />`
+            ? `<img src="${sketchCompositeDataUrl}" width="${isSurface ? 980 : 690}" style="max-width:100%;height:auto;border:1px solid #0f172a;" />`
             : `<p><em>${
                 isTrench
                   ? 'Trench 4-portion unrolled profile (Left Trench Wall, Trench Floor / Invert, Right Trench Wall, End Face)'
@@ -8021,17 +8030,21 @@ export function buildFieldMappingTwoPageWordHtml(
     <thead>
       <tr>
         <th colspan="2" class="center" style="background:#ffffff;">
-          2. SLOPE &amp; BENCH STRUCTURAL &amp; SMR STABILITY ANALYSIS
+          2. ${domain === 'BENCH' ? 'BENCH' : 'SLOPE'} STRUCTURAL &amp; KINEMATIC STABILITY SCREENING
         </th>
       </tr>
     </thead>
     <tbody>
-      <tr>
+      ${
+        !skipRockClass && totalRmr !== null
+          ? `<tr>
         <th style="width:28%;background:#ffffff;">Romana SMR Classification</th>
-        <td><strong>SMR = 58 (Class III — Partially Stable)</strong> | Failure Mode: Planar / Wedge along J1/J2 intersections</td>
-      </tr>
+        <td><strong>RMR = ${totalRmr} (${rmrClass})</strong> | Failure Mode: Planar / Wedge along mapped joint intersections</td>
+      </tr>`
+          : ''
+      }
       <tr>
-        <th style="background:#ffffff;">Kinematic Screening</th>
+        <th style="width:28%;background:#ffffff;">Kinematic Screening</th>
         <td>Planar sliding probability: Low (F1=0.15) | Wedge sliding: Moderate | Toppling: Unfavourable</td>
       </tr>
       <tr>
@@ -8073,12 +8086,28 @@ export function buildFieldMappingTwoPageWordHtml(
   </table>`
   }
 
-  ${renderClassificationTable()}
+  ${skipRockClass ? '' : renderClassificationTable()}
+  ${
+    isSurface && !hasSurfaceWordPage3
+      ? `<table>
+    <tr>
+      <th style="width:28%;background:#ffffff;">Overall Geological &amp; Structural Description</th>
+      <td style="white-space:pre-wrap;line-height:1.45;">${round.geologicalDescription || generateProfessionalGeologicalDescription(round, location)}</td>
+    </tr>
+  </table>
+  ${
+    extraFieldsRows
+      ? `<table><thead><tr><th colspan="2" class="center" style="background:#ffffff;">ATTACHED WORD TEMPLATE ADDITIONAL FIELDS</th></tr></thead><tbody>${extraFieldsRows}</tbody></table>`
+      : ''
+  }`
+      : ''
+  }
   ${renderSignTable()}
 
   ${
     isSurface
-      ? `<!-- ======================= PAGE 3 (SURFACE DOMAINS) ======================= -->
+      ? hasSurfaceWordPage3
+        ? `<!-- ======================= PAGE 3 (SURFACE DOMAINS) ======================= -->
   <div class="page-break"></div>
   <table>
     <tr>
@@ -8104,21 +8133,25 @@ export function buildFieldMappingTwoPageWordHtml(
   </table>
 
   <table>
-    <tr>
+    ${
+      !skipStabilization
+        ? `<tr>
       <th colspan="2" style="background:#ffffff;">
         ${
           isTrench
             ? '4. 2D TRENCH CROSS-SECTION &amp; EXCAVATION SAFETY SYSTEM'
             : isRockSurface
             ? '4. 2D OUTCROP PROFILE &amp; ROCK MASS CHARACTERIZATION'
-            : '4. SLOPE &amp; BENCH SURFACE STABILIZATION SYSTEM DESIGN'
+            : domain === 'BENCH'
+            ? '4. BENCH FACE STABILIZATION SYSTEM DESIGN'
+            : '4. SLOPE SURFACE STABILIZATION SYSTEM DESIGN'
         }
       </th>
     </tr>
     ${
       supportDrawingDataUrl
         ? `<tr>
-      <td colspan="2" class="center"><img src="${supportDrawingDataUrl}" width="520" style="max-width:100%;height:auto;border:1px solid #0f172a;" /></td>
+      <td colspan="2" class="center"><img src="${supportDrawingDataUrl}" width="${isSurface ? 760 : 520}" style="max-width:100%;height:auto;border:1px solid #0f172a;" /></td>
     </tr>`
         : ''
     }
@@ -8133,15 +8166,21 @@ export function buildFieldMappingTwoPageWordHtml(
             : `<strong>Soil Nails:</strong> L=${sup.soilNailLengthM ?? 4.5}m @ ${sup.soilNailSpacingM ?? 1.5}m c/c | <strong>Wire Mesh:</strong> TECCO G65 High-Tensile | <strong>Shotcrete:</strong> ${sup.shotcreteThicknessMm || 75}mm + Weep Holes | <strong>Crest Ditch:</strong> Concrete trapezoidal (0.6×0.4m)`
         }
       </td>
-    </tr>
+    </tr>`
+        : ''
+    }
     <tr>
-      <th style="background:#ffffff;">Overall Geological &amp; Structural Description</th>
+      <th style="width:28%;background:#ffffff;">Overall Geological &amp; Structural Description</th>
       <td style="white-space:pre-wrap;line-height:1.45;">${round.geologicalDescription || generateProfessionalGeologicalDescription(round, location)}</td>
     </tr>
-    <tr>
+    ${
+      !skipStabilization
+        ? `<tr>
       <th style="background:#ffffff;">Engineering Recommendation</th>
       <td><strong>${round.rockSupportRecommendation}</strong></td>
-    </tr>
+    </tr>`
+        : ''
+    }
   </table>
 
   ${
@@ -8150,6 +8189,7 @@ export function buildFieldMappingTwoPageWordHtml(
       : ''
   }
   ${renderSignTable()}`
+        : ''
       : `<!-- ======================= PAGE 2 CONTINUATION (TUNNEL) ======================= -->
   <table>
     <tr>
@@ -8632,13 +8672,6 @@ export async function exportFieldMappingTwoPagePdfSheet(
   const supportDrawingDataUrl: string | null | undefined = isOptionsObject
     ? (projectOrOptions as any).support2DPngDataUrl ?? (projectOrOptions as any).supportDrawingDataUrl
     : supportDrawingDataUrlArg;
-  const pageSize: 'A4' | 'A3' = isOptionsObject
-    ? (projectOrOptions as any).pageSize || 'A4'
-    : pageSizeArg || 'A4';
-  const orientation: 'portrait' | 'landscape' = isOptionsObject
-    ? (projectOrOptions as any).orientation || 'portrait'
-    : 'portrait';
-
   const domain: MappingDomainType = isOptionsObject
     ? (projectOrOptions as any).mappingDomain || round.mappingDomain || location.mappingDomain || 'TUNNEL'
     : round.mappingDomain || location.mappingDomain || 'TUNNEL';
@@ -8652,6 +8685,17 @@ export async function exportFieldMappingTwoPagePdfSheet(
   const isBench = domain === 'BENCH';
   const isSlopeOrBench = isSlope || isBench;
   const isSurface = domain !== 'TUNNEL';
+  const skipRockClass = isSurface && Boolean(round.surfaceSkipRockClassification);
+  const skipStabilization = isSurface && Boolean(round.surfaceSkipStabilization);
+
+  const pageSize: 'A4' | 'A3' = isOptionsObject
+    ? (projectOrOptions as any).pageSize || 'A4'
+    : pageSizeArg || 'A4';
+  const orientation: 'portrait' | 'landscape' = isOptionsObject
+    ? (projectOrOptions as any).orientation || (isSurface ? 'landscape' : 'portrait')
+    : isSurface
+    ? 'landscape'
+    : 'portrait';
 
   if (!project || !location || !round) {
     console.warn('exportFieldMappingTwoPagePdfSheet called with missing project, location, or round.');
@@ -8692,20 +8736,23 @@ export async function exportFieldMappingTwoPagePdfSheet(
     ),
   ]);
 
-  // True 300-DPI Print Resolution: A4 portrait is 2480 x 3508 px, A3 portrait is 3508 x 4960 px
+  // True 300-DPI Print Resolution: Portrait (2480x3508 A4 / 3508x4960 A3) or Landscape (3508x2480 A4 / 4960x3508 A3)
   const isA3 = pageSize === 'A3';
-  const W = isA3 ? 3508 : 2480;
-  const H = isA3 ? 4960 : 3508;
-  const scale = isA3 ? 3508 / 1240 : 2.0;
+  const isLandscape = orientation === 'landscape';
+  const baseShort = isA3 ? 3508 : 2480;
+  const baseLong = isA3 ? 4960 : 3508;
+  const W = isLandscape ? baseLong : baseShort;
+  const H = isLandscape ? baseShort : baseLong;
+  const scale = isLandscape ? (isA3 ? 2.35 : 1.72) : isA3 ? 3508 / 1240 : 2.0;
 
   const margin = Math.round(24 * scale);
   const innerPad = Math.round(10 * scale);
-  const headerH = Math.round(84 * scale);
-  const signH = Math.round(44 * scale);
+  const headerH = Math.round((isLandscape ? 72 : 84) * scale);
+  const signH = Math.round((isLandscape ? 38 : 44) * scale);
   const yTop = margin + innerPad + headerH + Math.round(10 * scale);
   const yBottom = H - margin - innerPad - signH - Math.round(10 * scale);
 
-  const totalPagesCount = isSurface ? 3 : 2;
+  const totalPagesCount = isSurface && !skipStabilization ? 3 : 2;
   const pullAdvanceM = Math.max(
     0,
     Math.abs((Number(round.chainageTo) || 0) - (Number(round.chainageFrom) || 0))
@@ -9113,55 +9160,57 @@ export async function exportFieldMappingTwoPagePdfSheet(
     drawRow(grp.categoryTitle, checkedStr, Math.round(30 * scale));
   });
 
-  // Section 3: Rock Mass Classification
-  y2 += Math.round(6 * scale);
-  const classBannerH = Math.round(26 * scale);
-  ctx2.fillStyle = '#f1f5f9';
-  ctx2.fillRect(margin + innerPad, y2, p2ContentW, classBannerH);
-  ctx2.strokeRect(margin + innerPad, y2, p2ContentW, classBannerH);
-  ctx2.fillStyle = '#0f172a';
-  ctx2.font = `bold ${Math.round(13 * scale)}px Arial, sans-serif`;
-  ctx2.textAlign = 'center';
-  const section3Title = isTrench
-    ? '3. TRENCH ROCK MASS RATING & SIDEWALL/FLOOR STABILITY'
-    : isRockSurface
-    ? '3. ROCK MASS CLASSIFICATION & DISCONTINUITY FABRIC'
-    : isSlopeOrBench
-    ? '3. ROCK MASS RATINGS & ROMANA SMR SLOPE STABILITY'
-    : '3. ROCK MASS CLASSIFICATION & EMPIRICAL RATINGS';
-  ctx2.fillText(section3Title, W / 2, y2 + Math.round(classBannerH * 0.65));
-  y2 += classBannerH;
+  // Section 3: Rock Mass Classification (Omitted when skipped in Surface Mapping)
+  if (!skipRockClass) {
+    y2 += Math.round(6 * scale);
+    const classBannerH = Math.round(26 * scale);
+    ctx2.fillStyle = '#f1f5f9';
+    ctx2.fillRect(margin + innerPad, y2, p2ContentW, classBannerH);
+    ctx2.strokeRect(margin + innerPad, y2, p2ContentW, classBannerH);
+    ctx2.fillStyle = '#0f172a';
+    ctx2.font = `bold ${Math.round(13 * scale)}px Arial, sans-serif`;
+    ctx2.textAlign = 'center';
+    const section3Title = isTrench
+      ? '3. TRENCH ROCK MASS RATING & SIDEWALL/FLOOR STABILITY'
+      : isRockSurface
+      ? '3. ROCK MASS CLASSIFICATION & DISCONTINUITY FABRIC'
+      : isSlopeOrBench
+      ? `3. ROCK MASS RATINGS & ${isBench ? 'BENCH' : 'SLOPE'} SMR STABILITY`
+      : '3. ROCK MASS CLASSIFICATION & EMPIRICAL RATINGS';
+    ctx2.fillText(section3Title, W / 2, y2 + Math.round(classBannerH * 0.65));
+    y2 += classBannerH;
 
-  const rqdVal = round.qSystem?.rqd ?? 65;
-  const jnVal = round.qSystem?.jn ?? 9;
-  const jrVal = round.qSystem?.jr ?? 1.5;
-  const jaVal = round.qSystem?.ja ?? 1.0;
-  const jwVal = round.qSystem?.jw ?? 1.0;
-  const srfVal = round.qSystem?.srf ?? 1.0;
+    const rqdVal = round.qSystem?.rqd ?? 65;
+    const jnVal = round.qSystem?.jn ?? 9;
+    const jrVal = round.qSystem?.jr ?? 1.5;
+    const jaVal = round.qSystem?.ja ?? 1.0;
+    const jwVal = round.qSystem?.jw ?? 1.0;
+    const srfVal = round.qSystem?.srf ?? 1.0;
 
-  const iSysPdfRes = selClass.iSystem && round.iSystem ? calculateISystem(round.iSystem) : null;
-  const qRowH = Math.round((iSysPdfRes?.isComplete ? 62 : 42) * scale);
-  ctx2.strokeRect(margin + innerPad, y2, p2ContentW, qRowH);
-  ctx2.textAlign = 'left';
-  ctx2.font = `bold ${Math.round(11.5 * scale)}px Arial, sans-serif`;
-  ctx2.fillText(
-    `Q-System: ${selClass.q ? `RQD=${rqdVal}%, Jn=${jnVal}, Jr=${jrVal}, Ja=${jaVal}, Jw=${jwVal}, SRF=${srfVal}  =>  Q = ${qValue} (${rockClass})` : 'Not Selected'}`,
-    margin + innerPad + 12 * scale,
-    y2 + Math.round((iSysPdfRes?.isComplete ? 18 : qRowH * 0.38))
-  );
-  ctx2.fillText(
-    `RMR89: ${selClass.rmr ? `${totalRmr} (${rmrClass})` : 'N/A'}   |   Hoek-Brown GSI: ${selClass.gsi ? `${round.gsiValue ?? 60} (${round.rockMassStructuralType || 'Interlocking'} / ${round.surfaceQualityType || 'Good'})` : 'N/A'}`,
-    margin + innerPad + 12 * scale,
-    y2 + Math.round((iSysPdfRes?.isComplete ? 36 : qRowH * 0.78))
-  );
-  if (iSysPdfRes?.isComplete) {
+    const iSysPdfRes = selClass.iSystem && round.iSystem ? calculateISystem(round.iSystem) : null;
+    const qRowH = Math.round((iSysPdfRes?.isComplete ? 62 : 42) * scale);
+    ctx2.strokeRect(margin + innerPad, y2, p2ContentW, qRowH);
+    ctx2.textAlign = 'left';
+    ctx2.font = `bold ${Math.round(11.5 * scale)}px Arial, sans-serif`;
     ctx2.fillText(
-      `I-System (2021): (I)=${iSysPdfRes.iValue}% (${iSysPdfRes.iClassId}) | Ai=${iSysPdfRes.ai?.toFixed(2)} Ci=${iSysPdfRes.ci?.toFixed(2)} Hi=${iSysPdfRes.hi?.toFixed(2)} Pi=${iSysPdfRes.pi?.toFixed(2)} Si=${iSysPdfRes.si?.toFixed(2)} DFi=${iSysPdfRes.dfi?.toFixed(2)} ETi=${iSysPdfRes.eti?.toFixed(2)}`,
+      `Q-System: ${selClass.q ? `RQD=${rqdVal}%, Jn=${jnVal}, Jr=${jrVal}, Ja=${jaVal}, Jw=${jwVal}, SRF=${srfVal}  =>  Q = ${qValue} (${rockClass})` : 'Not Selected'}`,
       margin + innerPad + 12 * scale,
-      y2 + Math.round(54 * scale)
+      y2 + Math.round((iSysPdfRes?.isComplete ? 18 : qRowH * 0.38))
     );
+    ctx2.fillText(
+      `RMR89: ${selClass.rmr ? `${totalRmr} (${rmrClass})` : 'N/A'}   |   Hoek-Brown GSI: ${selClass.gsi ? `${round.gsiValue ?? 60} (${round.rockMassStructuralType || 'Interlocking'} / ${round.surfaceQualityType || 'Good'})` : 'N/A'}`,
+      margin + innerPad + 12 * scale,
+      y2 + Math.round((iSysPdfRes?.isComplete ? 36 : qRowH * 0.78))
+    );
+    if (iSysPdfRes?.isComplete) {
+      ctx2.fillText(
+        `I-System (2021): (I)=${iSysPdfRes.iValue}% (${iSysPdfRes.iClassId}) | Ai=${iSysPdfRes.ai?.toFixed(2)} Ci=${iSysPdfRes.ci?.toFixed(2)} Hi=${iSysPdfRes.hi?.toFixed(2)} Pi=${iSysPdfRes.pi?.toFixed(2)} Si=${iSysPdfRes.si?.toFixed(2)} DFi=${iSysPdfRes.dfi?.toFixed(2)} ETi=${iSysPdfRes.eti?.toFixed(2)}`,
+        margin + innerPad + 12 * scale,
+        y2 + Math.round(54 * scale)
+      );
+    }
+    y2 += qRowH;
   }
-  y2 += qRowH;
 
   if (isTrench) {
     drawRow(
@@ -9186,13 +9235,15 @@ export async function exportFieldMappingTwoPagePdfSheet(
       Math.round(32 * scale)
     );
   } else if (isSlopeOrBench) {
+    if (!skipRockClass) {
+      drawRow(
+        `Romana SMR ${isBench ? 'Bench' : 'Slope'} Stability`,
+        `RMR89: ${totalRmr ?? '-'} (${rmrClass || 'Unassessed'}) | Failure Modes: Planar / Wedge along mapped discontinuity intersections`,
+        Math.round(32 * scale)
+      );
+    }
     drawRow(
-      'Romana SMR Slope Stability',
-      `Romana SMR: 58 (Class III — Partially Stable) | Failure Modes: Planar / Wedge along mapped discontinuity intersections`,
-      Math.round(32 * scale)
-    );
-    drawRow(
-      'Kinematic Slope Failure Assessment',
+      `Kinematic ${isBench ? 'Bench' : 'Slope'} Failure Assessment`,
       `Planar Sliding: Low Risk (F1=0.15) | Wedge Sliding: Moderate Risk | Toppling: Unfavourable | Berm: ${surfParams?.bermWidthMeters || 6.0}m Catchment Berm`,
       Math.round(32 * scale)
     );
@@ -9226,7 +9277,8 @@ export async function exportFieldMappingTwoPagePdfSheet(
 
   // Geological Description Box
   const descText = round.geologicalDescription || generateProfessionalGeologicalDescription(round, location);
-  const descBoxH = Math.round(104 * scale);
+  const availDescSpace = Math.max(Math.round(70 * scale), yBottom - y2 - Math.round(84 * scale));
+  const descBoxH = Math.min(Math.round((isLandscape ? 160 : 104) * scale), availDescSpace);
   ctx2.strokeRect(margin + innerPad, y2, p2ContentW, descBoxH);
   ctx2.font = `bold ${Math.round(12 * scale)}px Arial, sans-serif`;
   ctx2.fillText(
@@ -9352,90 +9404,93 @@ export async function exportFieldMappingTwoPagePdfSheet(
       Math.round(36 * scale)
     );
 
-    const page3 = document.createElement('canvas');
-    page3.width = W;
-    page3.height = H;
-    const ctx3 = page3.getContext('2d')!;
-    drawHeaderAndSign(ctx3, 3);
+    // Page 3 ONLY when Surface Stabilization / Domain 2D Profile is not skipped
+    if (!skipStabilization) {
+      const page3 = document.createElement('canvas');
+      page3.width = W;
+      page3.height = H;
+      const ctx3 = page3.getContext('2d')!;
+      drawHeaderAndSign(ctx3, 3);
 
-    let y3 = yTop;
-    if (isTrench) {
-      y3 = drawRowOnCtx(
-        ctx3,
-        y3,
-        'Trench Shoring & Foundation Support',
-        `Shoring: ${surfParams?.trenchShoringType || 'Hydraulic Trench Box'} | Invert: Sound Rock Bearing | Sump Dewatering: Gravity Invert Pump | Safe Stand-Up: 48h`,
-        Math.round(40 * scale)
-      );
-    } else if (isRockSurface) {
-      y3 = drawRowOnCtx(
-        ctx3,
-        y3,
-        'Outcrop Stabilization Recommendation',
-        `Excavation: Controlled Pre-splitting & Scaling | Spot Bolts: L=${sup.rockBoltLengthM || 3.0}m @ critical blocks | Bearing Capacity: Safe for Foundation`,
-        Math.round(40 * scale)
-      );
-    } else {
-      y3 = drawRowOnCtx(
-        ctx3,
-        y3,
-        'Slope / Bench Stabilization Design',
-        `Soil Nails: L=${sup.soilNailLengthM ?? 4.5}m @ ${sup.soilNailSpacingM ?? 1.5}m c/c | Mesh: TECCO G65 High-Tensile | Shotcrete: ${sup.shotcreteThicknessMm || 75}mm | Drainage: Crest Ditch + Weep Holes`,
-        Math.round(40 * scale)
-      );
-    }
-
-    const sBoxY3 = y3 + Math.round(10 * scale);
-    const sBoxH3 = yBottom - sBoxY3 - Math.round(10 * scale);
-    if (sBoxH3 > 100 * scale) {
-      ctx3.strokeRect(margin + innerPad, sBoxY3, p2ContentW, sBoxH3);
-      ctx3.fillStyle = '#f8fafc';
-      ctx3.fillRect(margin + innerPad, sBoxY3, p2ContentW, Math.round(28 * scale));
-      ctx3.strokeRect(margin + innerPad, sBoxY3, p2ContentW, Math.round(28 * scale));
-      ctx3.fillStyle = '#0f172a';
-      ctx3.font = `bold ${Math.round(12.5 * scale)}px Arial, sans-serif`;
-      ctx3.textAlign = 'center';
-      const s4Title = isTrench
-        ? `4. 2D TRENCH GEOTECHNICAL CROSS-SECTION & SHORING OUTLINE (${surfParams?.trenchWidthMeters || spanW}m W × ${surfParams?.trenchDepthMeters || totalH}m D)`
-        : isRockSurface
-        ? `4. 2D ROCK SURFACE / OUTCROP STRUCTURAL PROFILE (${surfParams?.rockExposureWidthMeters || spanW}m W × ${surfParams?.rockExposureHeightMeters || totalH}m H)`
-        : `4. 2D ${isBench ? 'BENCH' : 'SLOPE'} CROSS-SECTION & STABILIZATION OUTLINE (H=${isBench ? (surfParams?.benchHeightMeters || totalH) : (surfParams?.slopeHeightMeters || totalH)}m)`;
-      ctx3.fillText(s4Title, W / 2, sBoxY3 + Math.round(18 * scale));
-
-      const drawAreaY3 = sBoxY3 + Math.round(28 * scale);
-      const drawAreaH3 = sBoxH3 - Math.round(28 * scale);
-
-      if (supportImg) {
-        const pad = Math.round(14 * scale);
-        const availW = p2ContentW - pad * 2;
-        const availH = drawAreaH3 - pad * 2;
-        const sc = Math.min(availW / Math.max(1, supportImg.width), availH / Math.max(1, supportImg.height));
-        const dw = supportImg.width * sc;
-        const dh = supportImg.height * sc;
-        ctx3.drawImage(
-          supportImg,
-          margin + innerPad + (p2ContentW - dw) / 2,
-          drawAreaY3 + (drawAreaH3 - dh) / 2,
-          dw,
-          dh
+      let y3 = yTop;
+      if (isTrench) {
+        y3 = drawRowOnCtx(
+          ctx3,
+          y3,
+          'Trench Shoring & Foundation Support',
+          `Shoring: ${surfParams?.trenchShoringType || 'Hydraulic Trench Box'} | Invert: Sound Rock Bearing | Sump Dewatering: Gravity Invert Pump | Safe Stand-Up: 48h`,
+          Math.round(40 * scale)
+        );
+      } else if (isRockSurface) {
+        y3 = drawRowOnCtx(
+          ctx3,
+          y3,
+          'Outcrop Stabilization Recommendation',
+          `Excavation: Controlled Pre-splitting & Scaling | Spot Bolts: L=${sup.rockBoltLengthM || 3.0}m @ critical blocks | Bearing Capacity: Safe for Foundation`,
+          Math.round(40 * scale)
         );
       } else {
-        ctx3.strokeStyle = '#334155';
-        ctx3.lineWidth = Math.round(2 * scale);
-        ctx3.strokeRect(
-          margin + innerPad + Math.round(60 * scale),
-          drawAreaY3 + Math.round(20 * scale),
-          p2ContentW - Math.round(120 * scale),
-          drawAreaH3 - Math.round(40 * scale)
+        y3 = drawRowOnCtx(
+          ctx3,
+          y3,
+          `${isBench ? 'Bench' : 'Slope'} Stabilization Design`,
+          `Soil Nails: L=${sup.soilNailLengthM ?? 4.5}m @ ${sup.soilNailSpacingM ?? 1.5}m c/c | Mesh: TECCO G65 High-Tensile | Shotcrete: ${sup.shotcreteThicknessMm || 75}mm | Drainage: Crest Ditch + Weep Holes`,
+          Math.round(40 * scale)
         );
-        ctx3.fillStyle = '#0f172a';
-        ctx3.font = `bold ${Math.round(14 * scale)}px Arial, sans-serif`;
-        ctx3.textAlign = 'center';
-        ctx3.fillText(s4Title, W / 2, drawAreaY3 + drawAreaH3 / 2);
       }
-    }
 
-    pdfPages.push(page3);
+      const sBoxY3 = y3 + Math.round(10 * scale);
+      const sBoxH3 = yBottom - sBoxY3 - Math.round(10 * scale);
+      if (sBoxH3 > 100 * scale) {
+        ctx3.strokeRect(margin + innerPad, sBoxY3, p2ContentW, sBoxH3);
+        ctx3.fillStyle = '#f8fafc';
+        ctx3.fillRect(margin + innerPad, sBoxY3, p2ContentW, Math.round(28 * scale));
+        ctx3.strokeRect(margin + innerPad, sBoxY3, p2ContentW, Math.round(28 * scale));
+        ctx3.fillStyle = '#0f172a';
+        ctx3.font = `bold ${Math.round(12.5 * scale)}px Arial, sans-serif`;
+        ctx3.textAlign = 'center';
+        const s4Title = isTrench
+          ? `4. 2D TRENCH GEOTECHNICAL CROSS-SECTION & SHORING OUTLINE (${surfParams?.trenchWidthMeters || spanW}m W × ${surfParams?.trenchDepthMeters || totalH}m D)`
+          : isRockSurface
+          ? `4. 2D ROCK SURFACE / OUTCROP STRUCTURAL PROFILE (${surfParams?.rockExposureWidthMeters || spanW}m W × ${surfParams?.rockExposureHeightMeters || totalH}m H)`
+          : `4. 2D ${isBench ? 'BENCH' : 'SLOPE'} CROSS-SECTION & STABILIZATION OUTLINE (H=${isBench ? (surfParams?.benchHeightMeters || totalH) : (surfParams?.slopeHeightMeters || totalH)}m)`;
+        ctx3.fillText(s4Title, W / 2, sBoxY3 + Math.round(18 * scale));
+
+        const drawAreaY3 = sBoxY3 + Math.round(28 * scale);
+        const drawAreaH3 = sBoxH3 - Math.round(28 * scale);
+
+        if (supportImg) {
+          const pad = Math.round(14 * scale);
+          const availW = p2ContentW - pad * 2;
+          const availH = drawAreaH3 - pad * 2;
+          const sc = Math.min(availW / Math.max(1, supportImg.width), availH / Math.max(1, supportImg.height));
+          const dw = supportImg.width * sc;
+          const dh = supportImg.height * sc;
+          ctx3.drawImage(
+            supportImg,
+            margin + innerPad + (p2ContentW - dw) / 2,
+            drawAreaY3 + (drawAreaH3 - dh) / 2,
+            dw,
+            dh
+          );
+        } else {
+          ctx3.strokeStyle = '#334155';
+          ctx3.lineWidth = Math.round(2 * scale);
+          ctx3.strokeRect(
+            margin + innerPad + Math.round(60 * scale),
+            drawAreaY3 + Math.round(20 * scale),
+            p2ContentW - Math.round(120 * scale),
+            drawAreaH3 - Math.round(40 * scale)
+          );
+          ctx3.fillStyle = '#0f172a';
+          ctx3.font = `bold ${Math.round(14 * scale)}px Arial, sans-serif`;
+          ctx3.textAlign = 'center';
+          ctx3.fillText(s4Title, W / 2, drawAreaY3 + drawAreaH3 / 2);
+        }
+      }
+
+      pdfPages.push(page3);
+    }
   }
 
   const safeLoc = (location.name || 'Location').replace(/[^a-zA-Z0-9_-]/g, '_');

@@ -693,6 +693,11 @@ export function assessModuleDataReadiness(
       break;
     }
 
+    case 'FEM_DEM_NUMERICAL': {
+      // Numerical continuum & block simulation
+      break;
+    }
+
     case 'EXCAVATION_3D_LOG':
     case 'FUTURE_FORECAST':
     case 'APPARENT_DIP_SOLVER':

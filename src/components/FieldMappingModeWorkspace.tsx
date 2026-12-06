@@ -48,7 +48,6 @@ import { IndustryMode, JointSet, SurfaceType, LithologyRegion, Point2D, Litholog
 import { AdvancedGeologicalAnalysisModal } from './AdvancedGeologicalAnalysisModal';
 import { MiningStopeFaceInspectorModal } from './MiningStopeFaceInspectorModal';
 import { TbmShieldInspectorModal } from './TbmShieldInspectorModal';
-import { OutcropGraphMappingModal } from './surface/OutcropGraphMappingModal';
 import { ReportHeaderLogoBox } from './UniversalLogoAndSignatureAdjuster';
 import { NatmJoint3DInspectorModal, NatmReflectProjectedCutsPayload } from './NatmJoint3DInspectorModal';
 import { TunnelMonitoringModal } from './TunnelMonitoringModal';
@@ -392,7 +391,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
   const [isMiningInspectorOpen, setIsMiningInspectorOpen] = useState<boolean>(false);
   const [isTbmInspectorOpen, setIsTbmInspectorOpen] = useState<boolean>(false);
   const [isFieldMonitoringModalOpen, setIsFieldMonitoringModalOpen] = useState<boolean>(false);
-  const [isOutcropGraphModalOpen, setIsOutcropGraphModalOpen] = useState<boolean>(false);
 
   const handleModeSwitch = (m: IndustryMode) => {
     setCurrentIndustryMode(m);
@@ -536,6 +534,17 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       }
     }
   }, [stage, stageHistoryStorageKey]);
+
+  const stageNavBarRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = stageNavBarRef.current;
+    if (!el) return;
+    const activeEl = el.querySelector(`[data-stage-key="${stage}"]`) as HTMLElement | null;
+    if (activeEl) {
+      activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    }
+  }, [stage]);
 
   // Underground Mine Geology interactive sub-tool & interval hover states
   const [activeMineSubTool, setActiveMineSubTool] = useState<
@@ -7073,7 +7082,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       {!(isMobileFullScreenCanvas && (stage === 'field_canvas' || stage === 'joint_grouping')) && (
       <header
         data-window="field-top-header"
-        className="relative z-20 eswa-landscape-compact-header min-h-9 sm:min-h-10 h-10 sm:h-11 px-1.5 sm:px-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 overflow-x-auto no-scrollbar mouse-scrollable touch-pan-x safe-area-inset-box"
+        className="relative z-20 eswa-landscape-compact-header min-h-9 sm:min-h-10 h-10 sm:h-11 px-1.5 sm:px-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 overflow-hidden safe-area-inset-box"
       >
         <div className="flex items-center gap-1.5 shrink-0" style={{ minWidth: 'max-content' }}>
           <EswaTunnelLogo size="xs" variant="emblem" />
@@ -7152,24 +7161,23 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               <span>TBM Shield</span>
             </button>
           )}
-
-          {mappingDomain === 'ROCK_SURFACE' && (
-            <button
-              type="button"
-              onClick={() => setIsOutcropGraphModalOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[10.5px] font-mono font-bold bg-purple-500/20 text-purple-200 border border-purple-500/50 hover:bg-purple-500/30 transition-all cursor-pointer shadow-sm shrink-0 whitespace-nowrap"
-              title="Open Outcrop Graph Sheet (1 cm scale, boundary polygon & Cam Loch legend)"
-            >
-              <Ruler className="w-3 h-3 text-purple-300" />
-              <span>Graph Sheet (1cm Scale)</span>
-            </button>
-          )}
         </div>
 
         {/* Horizontal Field & Photo Mapping Workflow Navigation */}
         <div
+          ref={stageNavBarRef}
           data-window="field-stage-navigation-bar"
-          className="flex items-center gap-1 shrink-0 overflow-x-auto no-scrollbar whitespace-nowrap"
+          onWheel={(e) => {
+            if (e.deltaY !== 0) {
+              e.currentTarget.scrollLeft += e.deltaY;
+            }
+          }}
+          className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar mouse-scrollable touch-pan-x whitespace-nowrap select-none px-1"
+          style={{
+            scrollbarWidth: 'none',
+            msOverflowStyle: 'none',
+            WebkitOverflowScrolling: 'touch',
+          }}
         >
           {(() => {
             const isSurface = mappingDomain !== 'TUNNEL';
@@ -7223,23 +7231,19 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               'q_rmr_gsi',
               mappingDomain === 'TUNNEL'
                 ? `${stepNum++}. Q / RMR / GSI`
-                : `${stepNum++}. Simple RMR & SMR`,
+                : `${stepNum++}. Simple RMR & SMR${activeRound?.surfaceSkipRockClassification ? ' (Skipped)' : ''}`,
             ]);
 
             // Surface Stabilization: only for Slope & Bench (or Tunnel support system)
             if (isSlopeOrBench) {
               rawStages.push([
                 'support_system',
-                `${stepNum++}. Surface Stabilization`,
+                `${stepNum++}. Surface Stabilization${activeRound?.surfaceSkipStabilization ? ' (Skipped)' : ''}`,
               ]);
             } else if (!isSurface) {
               rawStages.push([
                 'support_system',
                 `${stepNum++}. Support System`,
-              ]);
-              rawStages.push([
-                'fem_dem_analysis',
-                `${stepNum++}. FEM & DEM Analysis`,
               ]);
             }
 
@@ -7276,6 +7280,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
             return (
               <button
                 key={stKey}
+                data-stage-key={stKey}
                 onClick={() => {
                   if (stKey === 'project_setup' && stage !== 'project_setup') {
                     requestEditConfirmation(
@@ -7323,7 +7328,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                 }`}
                 title={
                   isAdv
-                    ? 'Advance Geological Analysis: Wedge FoS, 4-Surface Apparent Dip, Face Look-Ahead & Inflow'
+                    ? 'Advance Geological Analysis: FEM & DEM, Wedge FoS, 4-Surface Apparent Dip, Face Look-Ahead & Inflow'
                     : label
                 }
               >
@@ -10693,6 +10698,51 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                           </option>
                         </select>
                       </div>
+                      <div className="col-span-2">
+                        <label className="block text-xs font-bold text-cyan-300 mb-1">
+                          Outcrop Graph Paper Scale (1 cm Major Box = X Meters)
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {[0.5, 1, 2, 5, 10].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => {
+                                const next: SurfaceGeometryParameters = {
+                                  ...surfaceParams,
+                                  outcropGraphCmScaleMeters: preset,
+                                };
+                                setSurfaceParams(next);
+                                saveSurfaceGeometryParameters(next);
+                              }}
+                              className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold border cursor-pointer transition-colors ${
+                                (surfaceParams.outcropGraphCmScaleMeters || 1) === preset
+                                  ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                                  : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
+                              }`}
+                            >
+                              1cm = {preset}m
+                            </button>
+                          ))}
+                          <input
+                            type="number"
+                            min={0.1}
+                            step={0.5}
+                            value={surfaceParams.outcropGraphCmScaleMeters ?? 1}
+                            onChange={(e) => {
+                              const val = Math.max(0.1, parseFloat(e.target.value) || 1);
+                              const next: SurfaceGeometryParameters = {
+                                ...surfaceParams,
+                                outcropGraphCmScaleMeters: val,
+                              };
+                              setSurfaceParams(next);
+                              saveSurfaceGeometryParameters(next);
+                            }}
+                            className="w-24 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-cyan-300"
+                            title="Custom meters per 1 cm graph square"
+                          />
+                        </div>
+                      </div>
                     </>
                   )}
                 </div>
@@ -12855,7 +12905,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                           onClick={handleUndo}
                           disabled={undoStack.length === 0}
                           className="px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-700 text-[10px] font-bold text-slate-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1"
-                          title="Undo Joint Grouping"
+                          title="Undo Joint Grouping (Esc / Ctrl+Z)"
                         >
                           <Undo2 className="w-3 h-3" />
                           <span>Undo</span>
@@ -12897,6 +12947,41 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                         <Layers className="w-3 h-3" />
                         <span>{isSurfaceSegmentedMode ? `Segments: ${surfaceSegmentSpanM}m` : 'Segments'}</span>
                       </button>
+                    )}
+
+                    {/* Outcrop Graph Paper Scale (1 cm = X m) Selector inside standard Canvas Toolbar */}
+                    {mappingDomain === 'ROCK_SURFACE' && stage === 'field_canvas' && (
+                      <div
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-950 px-1.5 py-0.5 border border-cyan-500/40 shrink-0"
+                        title="Outcrop Millimeter Graph Grid Scale (1 cm Major Box)"
+                      >
+                        <Ruler className="w-3 h-3 text-cyan-400 shrink-0" />
+                        <span className="text-[9.5px] font-mono font-bold text-slate-300 whitespace-nowrap">
+                          1cm=
+                        </span>
+                        <select
+                          value={surfaceParams.outcropGraphCmScaleMeters || 1}
+                          onChange={(e) => {
+                            const val = Math.max(0.1, parseFloat(e.target.value) || 1);
+                            const next: SurfaceGeometryParameters = {
+                              ...surfaceParams,
+                              outcropGraphCmScaleMeters: val,
+                            };
+                            setSurfaceParams(next);
+                            saveSurfaceGeometryParameters(next);
+                          }}
+                          className="bg-slate-900 text-cyan-300 text-[10px] font-mono font-black rounded px-1 py-0.5 border border-slate-700 cursor-pointer focus:outline-none"
+                        >
+                          <option value={0.5}>0.5m</option>
+                          <option value={1}>1m</option>
+                          <option value={2}>2m</option>
+                          <option value={5}>5m</option>
+                          <option value={10}>10m</option>
+                          <option value={25}>25m</option>
+                          <option value={50}>50m</option>
+                          <option value={100}>100m</option>
+                        </select>
+                      </div>
                     )}
 
                     {/* 4 Drawing Tools (Pencil, Brush, Spline, Polyline) in Top Bar for all features except Mark Water */}
@@ -14063,6 +14148,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                                   layer="underlay_grid"
                                   stageMode={activeStageTransformMode}
                                   mappingDomain={mappingDomain}
+                                  graphScaleMetersPerCm={surfaceParams.outcropGraphCmScaleMeters || 1.0}
                                 />
                               );
                             }
@@ -15181,6 +15267,23 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
 
                     return null;
                   })}
+                  {mappingDomain === 'ROCK_SURFACE' &&
+                    canvasLayerVisibility.underlay_grid !== false && (
+                      <FieldCanvasGeometryReferenceOverlay
+                        key="fcanv-layer-outcrop-overlay-grid"
+                        activePanel={panelId}
+                        location={activeLocation}
+                        round={activeRound}
+                        boxX={targetBox.x}
+                        boxY={targetBox.y}
+                        boxW={targetBox.w}
+                        boxH={targetBox.h}
+                        layer="overlay_grid"
+                        stageMode={activeStageTransformMode}
+                        mappingDomain={mappingDomain}
+                        graphScaleMetersPerCm={surfaceParams.outcropGraphCmScaleMeters || 1.0}
+                      />
+                    )}
                 </g>
 
                         {/* Authoritative Master Tunnel Geometry Outline (omits wall stroke on open/unclosed custom shape portions) */}
@@ -15217,6 +15320,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                             isActivePanel={isPanelActive}
                             stageMode={activeStageTransformMode}
                             mappingDomain={mappingDomain}
+                            graphScaleMetersPerCm={surfaceParams.outcropGraphCmScaleMeters || 1.0}
                           />
                         )}
 
@@ -15286,7 +15390,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                       {panelsToRender.map((pid) => renderPanelBoxLayer(pid))}
 
                       {/* Top Center Face Title & Shape-Adaptive 1m Reference Ticks in 4-Panel Unfolded View */}
-                      {canvasViewMode === 'unfolded_t' && (() => {
+                      {canvasViewMode === 'unfolded_t' && mappingDomain !== 'ROCK_SURFACE' && (() => {
                         const driveStr = String(activeRound.tunnelDriveDirection).padStart(3, '0');
                         const tFaceDetails = computeFaceTunnelOutlineDetails(
                           activeLocation,
@@ -15329,8 +15433,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                                     ? `${tLayout.tunnelW}m Wt × ${tLayout.tunnelH}m Dt | Axis ${driveStr}° ▲`
                                     : mappingDomain === 'SLOPE'
                                     ? `${tLayout.tunnelW}m W × ${tLayout.tunnelH}m Hs | Strike ${driveStr}° ▲`
-                                    : mappingDomain === 'ROCK_SURFACE'
-                                    ? `${tLayout.tunnelW}m Wr × ${tLayout.tunnelH}m Hr | Strike ${driveStr}° ▲`
                                     : `${tLayout.tunnelW}m W × ${tLayout.tunnelH}m H | Drive ${driveStr}° ▲`;
                                 return `${domainPanelMap.face.shortLabel.toUpperCase()} (${dimStr})`;
                               })()}
@@ -15737,6 +15839,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                           layer="underlay_grid"
                           stageMode={activeStageTransformMode}
                           mappingDomain={mappingDomain}
+                          graphScaleMetersPerCm={surfaceParams.outcropGraphCmScaleMeters || 1.0}
                         />
 
                         {/* Outer Profile Golden Perimeter Line */}
@@ -18012,11 +18115,30 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           activeProject={activeProject}
           activeLocation={activeLocation}
           activeRound={activeRound}
+          mappingDomain={mappingDomain}
           onUpdateProject={updateActiveProject}
           onUpdateRound={updateActiveRound}
           onUpdateSetRecord={handleUpdateDiscontinuitySet}
           onBackToStripAlign={() => setStage(mappingDomain === 'TUNNEL' ? 'strip_align' : 'joint_grouping')}
           onContinueToClassifications={() => setStage('q_rmr_gsi')}
+          onSkipClassifications={() => {
+            updateActiveRound((r) => ({
+              ...r,
+              surfaceSkipRockClassification: true,
+              selectedClassifications: {
+                ...(r.selectedClassifications || { q: true, rmr: true, gsi: true }),
+                q: false,
+                rmr: false,
+                gsi: false,
+                iSystem: false,
+              },
+            }));
+            setStage(
+              mappingDomain === 'SLOPE' || mappingDomain === 'BENCH'
+                ? 'support_system'
+                : 'word_template_export'
+            );
+          }}
         />
       )}
 
@@ -18049,7 +18171,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           onUpdateRound={updateActiveRound}
           onBackToClassifications={() => setStage('q_rmr_gsi')}
           onContinueToSurvey={() =>
-            setStage(mappingDomain === 'TUNNEL' ? 'fem_dem_analysis' : 'word_template_export')
+            setStage(mappingDomain === 'TUNNEL' ? 'survey_overbreak' : 'word_template_export')
           }
         />
       )}
@@ -18081,7 +18203,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           activeRound={activeRound}
           onUpdateProject={updateActiveProject}
           onUpdateRound={updateActiveRound}
-          onBackToSupport={() => setStage('fem_dem_analysis')}
+          onBackToSupport={() => setStage('support_system')}
           onContinueToReport={() => setStage('word_template_export')}
         />
       )}
@@ -18096,15 +18218,21 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               activeRound={activeRound}
               mappingDomain={mappingDomain}
               surfaceParams={surfaceParams}
+              rememberedRocks={rememberedRocksList}
               onUpdateProject={updateActiveProject}
               onUpdateRound={updateActiveRound}
               onBackToParams={() => {
                 if (mappingDomain === 'TUNNEL') {
                   setStage('survey_overbreak');
-                } else if (mappingDomain === 'SLOPE' || mappingDomain === 'BENCH') {
+                } else if (
+                  (mappingDomain === 'SLOPE' || mappingDomain === 'BENCH') &&
+                  !activeRound.surfaceSkipStabilization
+                ) {
                   setStage('support_system');
-                } else {
+                } else if (!activeRound.surfaceSkipRockClassification) {
                   setStage('q_rmr_gsi');
+                } else {
+                  setStage('discontinuity_sets');
                 }
               }}
               onSaveAndReturnToProjectSetup={() => {
@@ -18180,6 +18308,10 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               fullPage
               isOpen={true}
               onClose={() => setStage('photo_2d_report')}
+              activeProject={activeProject}
+              activeLocation={activeLocation}
+              activeRound={activeRound}
+              onUpdateRound={updateActiveRound}
               mappingDomain={mappingDomain}
               surfaceParams={surfaceParams}
               surfaceSmrAnalysis={surfaceSmrAnalysis}
@@ -18782,11 +18914,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         isOpen={isGlobalSettingsOpen}
         onClose={() => setIsGlobalSettingsOpen(false)}
         onActiveProfileChanged={(p) => setActiveGeologist(p)}
-      />
-
-      <OutcropGraphMappingModal
-        isOpen={isOutcropGraphModalOpen}
-        onClose={() => setIsOutcropGraphModalOpen(false)}
       />
 
       <MiningStopeFaceInspectorModal

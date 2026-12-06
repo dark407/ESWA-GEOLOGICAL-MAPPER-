@@ -141,7 +141,7 @@ import {
   subscribeAdminLicensingData,
 } from './engine/softwareLicensingEngine';
 import { useResponsiveLayout } from './hooks/useResponsiveLayout';
-import { FieldMappingModeWorkspace } from './components/FieldMappingModeWorkspace';
+import { FieldMappingModeWorkspace, FieldWorkflowStage } from './components/FieldMappingModeWorkspace';
 import { CoreLoggingWorkspace } from './components/CoreLoggingWorkspace';
 import { DeviceIdAndNotificationHeaderWidget } from './components/DeviceIdReviewAndNotificationCenter';
 import { GlobalSettingsModal } from './components/GlobalSettingsModal';
@@ -342,6 +342,7 @@ export default function App({
   const [isBootLoading, setIsBootLoading] = useState<boolean>(true);
   const [hasSavedDraft, setHasSavedDraft] = useState<boolean>(() => Boolean(initialDraft));
   const [isFieldMappingModeOpen, setIsFieldMappingModeOpen] = useState<boolean>(false);
+  const [initialFieldStage, setInitialFieldStage] = useState<FieldWorkflowStage | undefined>(undefined);
   const [isCoreLoggingOpen, setIsCoreLoggingOpen] = useState<boolean>(false);
   const [resumeFieldAtLastStage, setResumeFieldAtLastStage] = useState<boolean>(false);
   const [activeFieldWorkflowMode, setActiveFieldWorkflowMode] = useState<
@@ -634,6 +635,7 @@ export default function App({
     // Fallback when no prior window exists in stack
     setIsCoreLoggingOpen(false);
     setIsFieldMappingModeOpen(false);
+    setInitialFieldStage(undefined);
     setResumeFieldAtLastStage(false);
     if (screen === 'mapping') {
       setScreen('drive_and_photos');
@@ -3027,10 +3029,16 @@ export default function App({
   }, [isSupportReferenceOpen]);
 
   useEffect(() => {
-    if (isBlastCalculatorOpen) {
+    if (industryMode !== 'NATM' && isBlastCalculatorOpen) {
+      setIsBlastCalculatorOpen(false);
+    }
+  }, [industryMode, isBlastCalculatorOpen]);
+
+  useEffect(() => {
+    if (isBlastCalculatorOpen && industryMode === 'NATM') {
       return registerStepBackHandler('blast_calculator', () => setIsBlastCalculatorOpen(false), 100, 'Close Blast Calculator');
     }
-  }, [isBlastCalculatorOpen]);
+  }, [isBlastCalculatorOpen, industryMode]);
 
   useEffect(() => {
     if (isNatmRockMechanicsModalOpen) {
@@ -3064,7 +3072,7 @@ export default function App({
 
   useEffect(() => {
     if (isA3ContinuousLogOpen) {
-      return registerStepBackHandler('a3_log_modal', () => setIsA3ContinuousLogOpen(false), 100, 'Close Continuous A3 Log');
+      return registerStepBackHandler('a3_log_modal', () => setIsA3ContinuousLogOpen(false), 92, 'Close Continuous A3 Log');
     }
   }, [isA3ContinuousLogOpen]);
 
@@ -4199,7 +4207,7 @@ export default function App({
 
   const blastCalculatorModalNode = (
     <BlastReadinessCalculatorModal
-      isOpen={isBlastCalculatorOpen}
+      isOpen={isBlastCalculatorOpen && industryMode === 'NATM'}
       onClose={() => setIsBlastCalculatorOpen(false)}
     />
   );
@@ -4456,6 +4464,7 @@ export default function App({
       <>
         <FieldMappingModeWorkspace
           resumeAtLastStage={resumeFieldAtLastStage}
+          initialStage={initialFieldStage}
           initialWorkflowMode={activeFieldWorkflowMode}
           onChangeWorkflowMode={setActiveFieldWorkflowMode}
           initialMappingDomain={activeMappingDomain}
@@ -4564,11 +4573,14 @@ export default function App({
           setActiveFieldWorkflowMode={setActiveFieldWorkflowMode}
           setResumeFieldAtLastStage={setResumeFieldAtLastStage}
           setIsFieldMappingModeOpen={setIsFieldMappingModeOpen}
+          onOpenFieldAtStage={(st) => {
+            setInitialFieldStage(st);
+            setIsFieldMappingModeOpen(true);
+          }}
           setIsCoreLoggingOpen={setIsCoreLoggingOpen}
           handleOpenProjectMemoryModal={handleOpenProjectMemoryModal}
           onOpenGlobalSettings={() => setIsGlobalSettingsOpen(true)}
           onOpenFeedback={!isMasterSoftware ? () => setIsUserFeedbackModalOpen(true) : undefined}
-          onOpenBlastCalculator={() => setIsBlastCalculatorOpen(true)}
           onWorkspaceDataImported={() => {
             setSavedProjects(loadSavedProjectsFromMemory());
             setSavedGeometries(loadSavedDesignGeometries());
@@ -4577,7 +4589,6 @@ export default function App({
         {projectMemoryModalNode}
         {continuousLoggingModalsNode}
         {globalSettingsModalNode}
-        {blastCalculatorModalNode}
         {projectConfigModalNode}
         {modeSwitchConfirmationModalNode}
         {bottomThreeTogglesNode}
@@ -4606,7 +4617,6 @@ export default function App({
           pendingRequestCount={pendingRequestCount}
           onOpenGlobalSettings={() => setIsGlobalSettingsOpen(true)}
           onOpenFeedback={!isMasterSoftware ? () => setIsUserFeedbackModalOpen(true) : undefined}
-          onOpenBlastCalculator={() => setIsBlastCalculatorOpen(true)}
           onOpenContinuousTunnelLog={() => {
             setIsContinuousLogSetupOpen(true);
           }}
@@ -4616,7 +4626,6 @@ export default function App({
         />
         {continuousLoggingModalsNode}
         {globalSettingsModalNode}
-        {blastCalculatorModalNode}
         {projectConfigModalNode}
         {modeSwitchConfirmationModalNode}
         {bottomThreeTogglesNode}
@@ -4641,7 +4650,6 @@ export default function App({
           pendingRequestCount={pendingRequestCount}
           onOpenGlobalSettings={() => setIsGlobalSettingsOpen(true)}
           onOpenFeedback={!isMasterSoftware ? () => setIsUserFeedbackModalOpen(true) : undefined}
-          onOpenBlastCalculator={() => setIsBlastCalculatorOpen(true)}
           onOpenContinuousTunnelLog={() => {
             setIsContinuousLogSetupOpen(true);
           }}
@@ -4651,7 +4659,6 @@ export default function App({
         />
         {continuousLoggingModalsNode}
         {globalSettingsModalNode}
-        {blastCalculatorModalNode}
         {projectConfigModalNode}
         {modeSwitchConfirmationModalNode}
         {bottomThreeTogglesNode}

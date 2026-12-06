@@ -47,8 +47,8 @@ export interface FieldFemDemAnalysisStageProps {
   mappingDomain?: MappingDomainType;
   surfaceParams?: SurfaceGeometryParameters;
   onUpdateRound: (updater: (prev: FieldExcavationRound) => FieldExcavationRound) => void;
-  onBackToSupport: () => void;
-  onContinueToNextStage: () => void;
+  onBackToSupport?: () => void;
+  onContinueToNextStage?: () => void;
   nextStageLabel?: string;
 }
 
@@ -1247,23 +1247,27 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
             <span>Report</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onBackToSupport}
-            className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Support</span>
-          </button>
+          {onBackToSupport && (
+            <button
+              type="button"
+              onClick={onBackToSupport}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Support</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={onContinueToNextStage}
-            className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black flex items-center gap-1 cursor-pointer shadow-md"
-          >
-            <span>{nextStageLabel}</span>
-            <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
-          </button>
+          {onContinueToNextStage && (
+            <button
+              type="button"
+              onClick={onContinueToNextStage}
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black flex items-center gap-1 cursor-pointer shadow-md"
+            >
+              <span>{nextStageLabel || 'Next'}</span>
+              <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          )}
         </div>
       </div>
 

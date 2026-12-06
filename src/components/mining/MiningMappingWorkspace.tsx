@@ -13,6 +13,7 @@
 // ============================================================================
 
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import { registerEscapeHandler } from '../../engine/stepBackNavigationEngine';
 import {
   Pickaxe,
   ArrowLeft,
@@ -758,13 +759,82 @@ export const MiningMappingWorkspace: React.FC<MiningMappingWorkspaceProps> = ({
     currentStope?.wallHeightM,
   ]);
 
-  // Global Keyboard listener: Enter to commit feature, Backspace to undo point, Escape to cancel, Space to pan
+  const miningShortcutRef = useRef({
+    isDrawing,
+    undoCount: undoStack.length,
+    redoCount: redoStack.length,
+    selectedFeatureId,
+    selectedSampleId,
+    handleUndo,
+    handleRedo,
+  });
+  miningShortcutRef.current = {
+    isDrawing,
+    undoCount: undoStack.length,
+    redoCount: redoStack.length,
+    selectedFeatureId,
+    selectedSampleId,
+    handleUndo,
+    handleRedo,
+  };
+
+  // Capture-phase Esc handler: cancel active draft -> undo last action -> clear selection
+  useEffect(() => {
+    return registerEscapeHandler(
+      'mining_mapping_workspace_esc',
+      () => {
+        const s = miningShortcutRef.current;
+        if (s.isDrawing || draftPointsRef.current.length > 0) {
+          setIsDrawing(false);
+          setCurrentDraftPoints([]);
+          draftPointsRef.current = [];
+          return true;
+        }
+        if (s.undoCount > 0) {
+          s.handleUndo();
+          return true;
+        }
+        if (s.selectedFeatureId || s.selectedSampleId) {
+          setSelectedFeatureId(null);
+          setSelectedSampleId(null);
+          return true;
+        }
+        return false;
+      },
+      85
+    );
+  }, []);
+
+  // Global Keyboard listener: Enter to commit feature, Backspace to undo point, Ctrl+Z/Y for Undo/Redo, Space to pan
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
       const isInput =
-        (e.target as HTMLElement)?.tagName === 'INPUT' ||
-        (e.target as HTMLElement)?.tagName === 'TEXTAREA';
+        Boolean(target) &&
+        (target!.tagName === 'INPUT' ||
+          target!.tagName === 'TEXTAREA' ||
+          target!.tagName === 'SELECT' ||
+          target!.isContentEditable);
       if (isInput) return;
+
+      const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      const s = miningShortcutRef.current;
+
+      if (isCtrlOrMeta && key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          if (s.redoCount > 0) s.handleRedo();
+        } else if (s.undoCount > 0) {
+          s.handleUndo();
+        }
+        return;
+      }
+      if (isCtrlOrMeta && key === 'y') {
+        e.preventDefault();
+        if (s.redoCount > 0) s.handleRedo();
+        return;
+      }
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -785,13 +855,6 @@ export const MiningMappingWorkspace: React.FC<MiningMappingWorkspaceProps> = ({
             return next;
           });
         }
-      }
-      if (e.key === 'Escape') {
-        setIsDrawing(false);
-        setCurrentDraftPoints([]);
-        draftPointsRef.current = [];
-        setSelectedFeatureId(null);
-        setSelectedSampleId(null);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -2139,7 +2202,7 @@ export const MiningMappingWorkspace: React.FC<MiningMappingWorkspaceProps> = ({
                     onClick={handleUndo}
                     disabled={undoStack.length === 0}
                     className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200 border border-slate-700 cursor-pointer"
-                    title="Undo (Ctrl+Z)"
+                    title="Undo (Esc / Ctrl+Z)"
                   >
                     <Undo className="w-3.5 h-3.5" />
                   </button>

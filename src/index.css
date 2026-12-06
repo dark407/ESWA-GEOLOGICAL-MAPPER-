@@ -1222,9 +1222,7 @@ html[data-theme="dark"] input.eswa-borderless-report-input:focus {
   }
 
   #field-mapping-report-page-1,
-  #field-photo-report-page-1,
-  #field-surface-report-page-1,
-  #field-surface-report-page-2 {
+  #field-photo-report-page-1:not(.surface-landscape-page) {
     width: 198mm !important;
     max-width: 198mm !important;
     min-height: 282mm !important;
@@ -1237,11 +1235,39 @@ html[data-theme="dark"] input.eswa-borderless-report-input:focus {
   }
 
   #field-mapping-report-page-2,
-  #field-photo-report-page-2,
-  #field-surface-report-page-3 {
+  #field-photo-report-page-2:not(.surface-landscape-page) {
     width: 198mm !important;
     max-width: 198mm !important;
     min-height: 282mm !important;
+    margin: 0 auto !important;
+    page-break-after: auto !important;
+    break-after: auto !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    box-shadow: none !important;
+  }
+
+  #field-surface-report-page-1,
+  #field-surface-report-page-2,
+  #field-photo-report-page-1.surface-landscape-page {
+    page: a4-landscape;
+    width: 285mm !important;
+    max-width: 285mm !important;
+    min-height: 196mm !important;
+    margin: 0 auto !important;
+    page-break-after: always !important;
+    break-after: page !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    box-shadow: none !important;
+  }
+
+  #field-surface-report-page-3,
+  #field-photo-report-page-2.surface-landscape-page {
+    page: a4-landscape;
+    width: 285mm !important;
+    max-width: 285mm !important;
+    min-height: 196mm !important;
     margin: 0 auto !important;
     page-break-after: auto !important;
     break-after: auto !important;
