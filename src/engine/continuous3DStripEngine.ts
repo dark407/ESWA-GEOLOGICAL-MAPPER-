@@ -4321,23 +4321,19 @@ export function compileContinuousDatasetFromFieldAndSavedRecords(params: {
       rqdValue: rItem.rqdPct,
       qValue: rItem.qValue,
       gsiValue: rItem.gsiValue,
-      seepageCondition: rItem.fieldRound?.waterMarks?.[0]?.condition || 'Damp / Minor Seepage',
-      structureDescription: `${rItem.traceCount} mapped structural trace(s)`,
+      seepageCondition: rItem.fieldRound?.waterMarks?.[0]?.condition || '',
+      structureDescription:
+        rItem.traceCount > 0 ? `${rItem.traceCount} mapped structural trace(s)` : '',
       foliationCharacteristics: isShaft ? 'Vertical Shaft Wall Mapping' : 'Unwrapped Arch & Wall Mapping',
-      overbreakVolumeM3: Number(
-        (
-          rItem.fieldRound?.surveyOverbreak?.overbreakVolumeM3 ??
-          roundLen * (rItem.rmrValue < 45 ? 2.4 : 1.1)
-        ).toFixed(1)
-      ),
+      overbreakVolumeM3: rItem.fieldRound?.surveyOverbreak?.overbreakVolumeM3,
       excavationDefiningNo: `RD-${rItem.roundNumber}`,
       excavationDate: rItem.date,
       supportClass: rItem.rockClass,
-      shotcreteInstalled: `${rItem.shotcreteThicknessMm}mm SFRS`,
-      wireMeshInstalled: 'Weldmesh 100x100x6mm',
-      rockBoltsInstalled: `L=${rItem.boltLengthM}m @ ${rItem.boltSpacingM}m c/c`,
-      steelRibsInstalled: rItem.steelRibSpacingM > 0 ? `ISMB @ ${rItem.steelRibSpacingM}m` : 'None',
-      forepolingInstalled: rItem.qValue < 1.0 ? 'Forepoling 32mm SDA' : 'None',
+      shotcreteInstalled: rItem.shotcreteThicknessMm ? `${rItem.shotcreteThicknessMm}mm SFRS` : '',
+      wireMeshInstalled: rItem.fieldRound?.supportSystem?.wireMeshEnabled ? 'Weldmesh' : '',
+      rockBoltsInstalled: rItem.boltLengthM ? `L=${rItem.boltLengthM}m @ ${rItem.boltSpacingM}m c/c` : '',
+      steelRibsInstalled: rItem.steelRibSpacingM > 0 ? `ISMB @ ${rItem.steelRibSpacingM}m` : '',
+      forepolingInstalled: rItem.fieldRound?.supportSystem?.forepolingEnabled ? 'Forepoling' : '',
       remarks: rItem.fieldRound?.remarks || rItem.fieldRound?.geologicalDescription || '',
       supportDescription: rItem.supportSummary,
       status: 'MAPPED',
@@ -4356,26 +4352,43 @@ export function compileContinuousDatasetFromFieldAndSavedRecords(params: {
       shaftCenterMedianStatus: locationItem.shaftCenterMedianStatus,
     });
 
-    // Add background lithology polygon for this mapped pull (concise code label)
-    const rockMeta = mapRockNameToStripCode(rItem.rockType);
-    const shortRockName = (rItem.rockType || rockMeta.rockType).split('(')[0].replace(/^[A-Za-z]+\s*-\s*/, '').trim();
-    lithologyZones.push({
-      id: `lith-pull-${rItem.id}`,
-      rockType: rockMeta.rockType,
-      codeSymbol: rockMeta.codeSymbol,
-      label: `${rockMeta.codeSymbol} (${shortRockName})`,
-      polygon: [
-        { x: clipFromRd, y: 0 },
-        { x: clipToRd, y: 0 },
-        { x: clipToRd, y: totalPerimM },
-        { x: clipFromRd, y: totalPerimM },
-      ],
-    });
+    // Only emit lithology zones from explicit saved regions/strokes (never fabricate full-box rock fills if none were logged)
+    if (!rItem.fieldRound && rItem.savedRecord?.lithologyRegions?.length) {
+      for (const lr of rItem.savedRecord.lithologyRegions) {
+        if (lr.surface !== 'leftWall' && lr.surface !== 'crown' && lr.surface !== 'rightWall') continue;
+        const polyPts = lr.polygon || lr.polygonPoints || [];
+        if (polyPts.length < 3) continue;
+        const rMeta = mapRockNameToStripCode(lr.lithologyName);
+        lithologyZones.push({
+          id: `lith-saved-${rItem.id}-${lr.id}`,
+          rockType: rMeta.rockType,
+          codeSymbol: rMeta.codeSymbol,
+          label: `${rMeta.codeSymbol} (${lr.lithologyName})`,
+          polygon: polyPts.map((pt, idx) =>
+            mapUnwrappedSurfacePointTo3DStrip(
+              pt,
+              lr.surface,
+              { fromRd: clipFromRd, toRd: clipToRd },
+              roundLen,
+              rItem.savedRecord!.geometry,
+              leftWallArcM,
+              crownArcM,
+              rightWallArcM,
+              totalPerimM,
+              undefined,
+              undefined,
+              driveAz,
+              idx / Math.max(1, polyPts.length - 1)
+            )
+          ),
+        });
+      }
+    }
 
-    // Only add a fallback pull groundwater symbol if the round has no explicit waterMarks and is actively wet/dripping/flowing
+    // Only add a fallback pull groundwater symbol if explicitly logged in waterMarks
     const hasExplicitWaterMarks = Boolean(rItem.fieldRound?.waterMarks && rItem.fieldRound.waterMarks.length > 0);
-    if (!hasExplicitWaterMarks) {
-      const pullSeepageStr = rItem.fieldRound?.waterMarks?.[0]?.condition || '';
+    if (!hasExplicitWaterMarks && rItem.savedRecord?.rockMassSummary?.groundwaterCondition) {
+      const pullSeepageStr = rItem.savedRecord.rockMassSummary.groundwaterCondition;
       const seepLower = pullSeepageStr.toLowerCase();
       const mappedWaterCond: StripGroundwaterId = seepLower.includes('flow')
         ? 'Flowing'
@@ -4402,26 +4415,14 @@ export function compileContinuousDatasetFromFieldAndSavedRecords(params: {
       const fRound = rItem.fieldRound;
       const fLoc = locationItem.fieldLocation;
 
-      // Helper to map a panel point (normalized [0..1] or metric) into unfolded strip (xChainage, yPerim)
+      // Helper to map a panel point (metric) into unfolded strip (xChainage, yPerim)
+      // Strictly preserves Left Wall / Crown / Right Wall / Shaft quadrant coordinates (never smears face traces onto crown)
       const mapPanelMetricPointToStrip = (
         mp: { x: number; y: number },
         panel: 'face' | 'left_wall' | 'crown' | 'right_wall' | 'shaft_sn'
       ): Point2D => {
-        if (panel === 'face') {
-          // Project face trace across the round chainage interval and crown/wall arc
-          const normX = Math.max(0, Math.min(1, mp.x / Math.max(0.5, spanDiameterM)));
-          const normY = Math.max(0, Math.min(1, mp.y / Math.max(0.5, wallHeightM)));
-          const xChainage = clipFromRd + normY * roundLen;
-          const yPerim = isShaft
-            ? normX * shaftTotalPerimM
-            : leftWallArcM + normX * crownArcM;
-          return {
-            x: Number(Math.max(clipFromRd, Math.min(clipToRd, xChainage)).toFixed(3)),
-            y: Number(Math.max(0.05, Math.min(totalPerimM - 0.05, yPerim)).toFixed(3)),
-          };
-        }
-        const localPullX = panel === 'crown' && !isShaft ? mp.y : mp.x;
-        const localPerimY = panel === 'crown' && !isShaft ? mp.x : mp.y;
+        const localPullX = panel === 'crown' && !isShaft ? mp.y : isShaft ? mp.y : mp.x;
+        const localPerimY = panel === 'crown' && !isShaft ? mp.x : isShaft ? mp.x : mp.y;
 
         const xChainage = Math.max(
           clipFromRd,
@@ -4440,7 +4441,10 @@ export function compileContinuousDatasetFromFieldAndSavedRecords(params: {
           } else if (panel === 'crown') {
             yPerim = leftWallArcM + Math.max(0, Math.min(crownArcM, localPerimY));
           } else if (panel === 'right_wall') {
-            yPerim = leftWallArcM + crownArcM + Math.max(0, Math.min(rightWallArcM, localPerimY));
+            yPerim =
+              leftWallArcM +
+              crownArcM +
+              (rightWallArcM - Math.max(0, Math.min(rightWallArcM, localPerimY)));
           }
         }
         return {
@@ -4449,7 +4453,7 @@ export function compileContinuousDatasetFromFieldAndSavedRecords(params: {
         };
       };
 
-      const panelTraces = fRound.jointTraces || [];
+      const panelTraces = (fRound.jointTraces || []).filter((tr) => tr.panel !== 'face');
 
       for (const tr of panelTraces) {
         if (!tr.points || tr.points.length < 2) continue;
@@ -4510,7 +4514,7 @@ export function compileContinuousDatasetFromFieldAndSavedRecords(params: {
 
       // Unfold user-drawn structuralFeatures (faults, shears, folds, dykes, contact boundaries)
       for (const sf of fRound.structuralFeatures || []) {
-        if (!sf.points || sf.points.length < 2) continue;
+        if (sf.panel === 'face' || !sf.points || sf.points.length < 2) continue;
         const metricPts = computePhysicalMetricPoints(sf.points, sf.panel, fLoc, fRound);
         const stripPts = metricPts.map((mp) => mapPanelMetricPointToStrip(mp, sf.panel));
         const dipDir = Math.round(sf.dipDirection || 135);
@@ -4562,6 +4566,7 @@ export function compileContinuousDatasetFromFieldAndSavedRecords(params: {
 
       // Unfold user-drawn dipPlaneSurfaces
       for (const dp of fRound.dipPlaneSurfaces || []) {
+        if (dp.panel === 'face') continue;
         const dpPts = dp.outlinePolygon && dp.outlinePolygon.length >= 2 ? dp.outlinePolygon : dp.points;
         if (!dpPts || dpPts.length < 2) continue;
         const metricPts = computePhysicalMetricPoints(dpPts, dp.panel, fLoc, fRound);
@@ -4599,7 +4604,7 @@ export function compileContinuousDatasetFromFieldAndSavedRecords(params: {
 
       // Unfold user-drawn lithologyStrokes (region_fill polygons/brushes, vein_band, foliation_plane)
       for (const ls of fRound.lithologyStrokes || []) {
-        if (ls.mode === 'lithology_erase') continue;
+        if (ls.panel === 'face' || ls.mode === 'lithology_erase') continue;
         const lsPts = ls.polygon && ls.polygon.length >= 3 ? ls.polygon : ls.points;
         if (!lsPts || lsPts.length < 2) continue;
         const metricPts = computePhysicalMetricPoints(lsPts, ls.panel, fLoc, fRound);
@@ -4651,7 +4656,7 @@ export function compileContinuousDatasetFromFieldAndSavedRecords(params: {
 
       // Unfold user-drawn waterMarks at exact physical coordinates
       for (const wm of fRound.waterMarks || []) {
-        if (!wm.points || wm.points.length === 0) continue;
+        if (wm.panel === 'face' || !wm.points || wm.points.length === 0) continue;
         const [metricPt] = computePhysicalMetricPoints([wm.points[0]], wm.panel, fLoc, fRound);
         if (!metricPt) continue;
         const stripPos = mapPanelMetricPointToStrip(metricPt, wm.panel);

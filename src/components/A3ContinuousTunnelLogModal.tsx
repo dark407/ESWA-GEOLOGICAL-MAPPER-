@@ -4,12 +4,8 @@ import {
   Printer,
   Box,
   Layers,
-  Sparkles,
-  PenTool,
   FolderGit2,
   CheckCircle2,
-  Cpu,
-  TrendingUp,
   FileText,
   ArrowLeft,
   ArrowRight,
@@ -18,18 +14,9 @@ import {
   Upload,
 } from 'lucide-react';
 import {
-  computeFaceTunnelOutlineDetails,
   exportContinuousTunnelLogAsA3Pdf,
 } from '../engine/fieldMappingEngine';
 import { triggerSafeBlobDownload } from '../engine/safeDownload';
-import {
-  buildConformalTunnelMesh,
-  buildMarchingTriangleIsoBands,
-  FemBoltBarInput,
-  MetricPoint2D,
-  solveFemPlaneStrain2D,
-} from '../engine/femDemSolver2D';
-import { matchLithologyReference } from '../engine/femDemAnalysisEngine';
 import { SavedProjectRecord } from '../types/tunnel';
 import {
   ContinuousTunnelStripDataset,
@@ -40,16 +27,14 @@ import {
   compileContinuousDatasetFromFieldAndSavedRecords,
   extendStripTraceAcrossPull,
   computeContinuous3DJointInspectionSchedule,
-  computeContinuousStripFemDemProfile,
-  computeContinuousAdvancedGeotechProfile,
   exportContinuousStripToDXF,
   resolveStripTraceColor,
   UnifiedContinuousProjectItem,
   UnifiedContinuousLocationItem,
 } from '../engine/continuous3DStripEngine';
 import { ContinuousTunnel3DCanvas } from './ContinuousTunnel3DCanvas';
-import { EswaCadContinuousStripModal, ROCK_TYPES } from './EswaCadContinuousStripModal';
-import { ContinuousFemDem3DViewport } from './ContinuousFemDem3DViewport';
+import { ROCK_TYPES } from './EswaCadContinuousStripModal';
+import { ContinuousReadOnlyStripLogView } from './ContinuousReadOnlyStripLogView';
 
 export interface A3ContinuousTunnelLogModalProps {
   isOpen: boolean;
@@ -72,18 +57,18 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
   savedProjects = [],
   initialDatasetId,
 }) => {
-  // 6-Stage Unified Pipeline State:
-  // 1 = Setup & Range Sync | 2 = ESWA 3D CAD | 3 = 3D Joint Inspection | 4 = Continuous FEM/DEM | 5 = Advanced Analysis | 6 = Final A3 Report
-  const [activeWizardStage, setActiveWizardStage] = useState<1 | 2 | 3 | 4 | 5 | 6>(
-    initialCadOpen ? 2 : 6
+  // 4-Stage Streamlined Pipeline State:
+  // 1 = Setup & Range Sync | 2 = Continuous Strip Log | 3 = 3D Joint Inspection | 4 = Final A3 Report
+  const [activeWizardStage, setActiveWizardStage] = useState<1 | 2 | 3 | 4>(
+    initialCadOpen ? 2 : 4
   );
-  const wizardStageHistoryRef = useRef<Array<1 | 2 | 3 | 4 | 5 | 6>>([]);
-  const prevWizardStageRef = useRef<1 | 2 | 3 | 4 | 5 | 6>(initialCadOpen ? 2 : 6);
+  const wizardStageHistoryRef = useRef<Array<1 | 2 | 3 | 4>>([]);
+  const prevWizardStageRef = useRef<1 | 2 | 3 | 4>(initialCadOpen ? 2 : 4);
   const isPoppingWizardStageRef = useRef(false);
 
   useEffect(() => {
     if (isOpen) {
-      const startStage = initialCadOpen ? 2 : 6;
+      const startStage = initialCadOpen ? 2 : 4;
       wizardStageHistoryRef.current = [];
       isPoppingWizardStageRef.current = true;
       prevWizardStageRef.current = startStage;
@@ -197,52 +182,20 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
 
   const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
   const [showWedgeBlocks3D, setShowWedgeBlocks3D] = useState<boolean>(true);
-  const [femViewMode, setFemViewMode] = useState<'3D_AND_2D' | '3D_ONLY' | 'LONGITUDINAL' | 'CROSS_SECTION'>('3D_AND_2D');
-  const [selectedFemPullId, setSelectedFemPullId] = useState<string>('');
-  const [customOverburdenOverrideM, setCustomOverburdenOverrideM] = useState<string>('');
-  const [appliedOverburdenOverrideM, setAppliedOverburdenOverrideM] = useState<number | null>(null);
   const stripSvgRef = useRef<SVGSVGElement | null>(null);
 
-  // Build active dataset (applying optional overburden override in Stage 4)
+  // Build active dataset
   const dataset = useMemo<ContinuousTunnelStripDataset>(() => {
-    if (!localDataset) return localDataset;
-    if (appliedOverburdenOverrideM !== null && appliedOverburdenOverrideM > 0) {
-      return {
-        ...localDataset,
-        overburdenDepthM: appliedOverburdenOverrideM,
-        pulls: (localDataset.pulls || []).map((p) => ({
-          ...p,
-          overburdenDepthM: appliedOverburdenOverrideM,
-        })),
-      };
-    }
     return localDataset;
-  }, [localDataset, appliedOverburdenOverrideM]);
+  }, [localDataset]);
 
-  // Derived schedules for Stage 3, Stage 4, and Stage 5
+  // Derived 3D joint schedule for Stage 3
   const jointInspectionSchedule = useMemo(
     () => (dataset ? computeContinuous3DJointInspectionSchedule(dataset) : []),
     [dataset]
   );
 
-  const femDemProfile = useMemo(
-    () => (dataset ? computeContinuousStripFemDemProfile(dataset) : []),
-    [dataset]
-  );
-
-  const advancedGeotechProfile = useMemo(
-    () => (dataset ? computeContinuousAdvancedGeotechProfile(dataset) : null),
-    [dataset]
-  );
-
-  useEffect(() => {
-    const firstMapped = femDemProfile.find((p) => p.status === 'MAPPED');
-    if (firstMapped && (!selectedFemPullId || !femDemProfile.some((p) => p.pullId === selectedFemPullId))) {
-      setSelectedFemPullId(firstMapped.pullId);
-    }
-  }, [femDemProfile, selectedFemPullId]);
-
-  if (!isOpen || !dataset || !advancedGeotechProfile) return null;
+  if (!isOpen || !dataset) return null;
 
   const isShaft = dataset.excavationMode === 'SHAFT';
   const startRd = dataset.viewFromRd ?? 0;
@@ -354,236 +307,8 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
     jointInspectionSchedule[0] ||
     null;
 
-  const activeFemSlice =
-    femDemProfile.find((r) => r.pullId === selectedFemPullId && r.status === 'MAPPED') ||
-    femDemProfile.find((r) => r.status === 'MAPPED') ||
-    femDemProfile[0];
-
-  const activeSliceRealFea = useMemo(() => {
-    if (!activeFemSlice) return null;
-    const spanW = Math.max(2, dataset.tunnelDiameterWidthM || dataset.shaftDiameterM || 8.0);
-    const totalH = isShaft
-      ? spanW
-      : Math.max(2, dataset.tunnelArchHeightM || dataset.leftWallHeightM || 6.5);
-    const shapeNorm = (dataset.tunnelShape || 'd_shaped') as any;
-
-    const SCALE_PX = 100;
-    const rawOutline = computeFaceTunnelOutlineDetails(
-      {
-        id: dataset.id,
-        name: dataset.tunnelLocationName || 'Heading',
-        shape: isShaft ? 'circular' : shapeNorm,
-        widthM: spanW,
-        heightM: totalH,
-        customOutlinePoints: dataset.customCrossSectionPoints,
-      } as any,
-      (-spanW / 2) * SCALE_PX,
-      (-totalH / 2) * SCALE_PX,
-      spanW * SCALE_PX,
-      totalH * SCALE_PX
-    );
-
-    const perimM: MetricPoint2D[] = [];
-    if (isShaft) {
-      for (let i = 0; i < 96; i++) {
-        const a = (i / 96) * Math.PI * 2;
-        perimM.push({ x: (spanW / 2) * Math.cos(a), y: (spanW / 2) * Math.sin(a) });
-      }
-    } else {
-      const pushSeg = (pts: { x: number; y: number }[]) => {
-        for (let i = 0; i < pts.length - 1; i++) {
-          const p0 = { x: pts[i].x / SCALE_PX, y: pts[i].y / SCALE_PX };
-          const p1 = { x: pts[i + 1].x / SCALE_PX, y: pts[i + 1].y / SCALE_PX };
-          const steps = Math.max(1, Math.ceil(Math.hypot(p1.x - p0.x, p1.y - p0.y) / 0.25));
-          for (let k = 0; k < steps; k++) {
-            const t = k / steps;
-            perimM.push({ x: p0.x + (p1.x - p0.x) * t, y: -(p0.y + (p1.y - p0.y) * t) });
-          }
-        }
-      };
-      if (rawOutline.leftWallPoly.length >= 2) pushSeg(rawOutline.leftWallPoly);
-      if (rawOutline.crownPoly.length >= 2) pushSeg(rawOutline.crownPoly);
-      if (rawOutline.rightWallPoly.length >= 2) pushSeg(rawOutline.rightWallPoly.slice().reverse());
-      if (rawOutline.invertPoly.length >= 2) pushSeg(rawOutline.invertPoly.slice().reverse());
-    }
-
-    const refLith = matchLithologyReference(activeFemSlice.rockType);
-    const eMpa = Math.max(200, (activeFemSlice.rockMassModulusGpa || 5) * 1000);
-    const gsi = Math.max(15, Math.min(95, activeFemSlice.gsiValue || 50));
-    const sigCm = Math.max(
-      0.25,
-      activeFemSlice.intactUcsMpa * Math.exp((gsi - 100) / 14)
-    );
-
-    const mesh = buildConformalTunnelMesh({
-      rawPerimeterMeters: perimM,
-      spanWidthM: spanW,
-      totalHeightM: totalH,
-      splHeightFromInvertM: isShaft ? spanW / 2 : totalH * 0.45,
-      overburdenDepthM: Math.max(5, activeFemSlice.overburdenDepthM || 90),
-      isVertShaft: isShaft,
-      lithologyAssigner: () => ({
-        lithologyName: activeFemSlice.rockType || refLith.rockFamily,
-        lithologyColor: refLith.colorHex,
-        eModulusMpa: eMpa,
-        poissonRatio: refLith.poissonRatio,
-        cohesionMpa: Math.max(0.08, sigCm * 0.28),
-        frictionDeg: Math.max(22, Math.min(52, 24 + gsi * 0.32)),
-        unitWeightKnM3: refLith.unitWeightKnM3,
-        ucsCmMpa: sigCm,
-      }),
-      plotW: 266,
-      svgH: 220,
-    });
-
-    const boltSp = Math.max(0.6, activeFemSlice.boltSpacingM || 1.5);
-    const boltL = Math.max(1.5, activeFemSlice.boltLengthM || 3.0);
-    const bolts: FemBoltBarInput[] = [];
-    let arcAcc = boltSp * 0.45;
-    for (const ed of mesh.boundaryEdges) {
-      if (!isShaft && ed.isInvert) continue;
-      arcAcc += ed.lenM;
-      if (arcAcc >= boltSp) {
-        arcAcc = 0;
-        bolts.push({
-          x1M: ed.midM.x,
-          y1M: ed.midM.y,
-          x2M: ed.midM.x - ed.nxIntoVoid * boltL,
-          y2M: ed.midM.y - ed.nyIntoVoid * boltL,
-          zone: ed.isCrown ? 'crown' : 'wall',
-          steelAreaM2: Math.PI * 0.0125 * 0.0125,
-          steelModulusMpa: 200000,
-          spacingLongM: boltSp,
-          tensileCapacityKn: 245,
-        });
-      }
-    }
-
-    const sv = Math.max(0.15, activeFemSlice.inSituStressMpa || 2.5);
-    const isHalf = Boolean(isShaft && dataset.shaftSubMode && dataset.shaftSubMode !== 'FULL_CIRCLE');
-    const halfSide = dataset.shaftSubMode === 'HALF_CIRCLE_LEFT' ? 'left_half' : 'right_half';
-    const medStatus = dataset.shaftCenterMedianStatus || 'closed';
-
-    const feaBefore = solveFemPlaneStrain2D({
-      mesh,
-      overburdenDepthM: activeFemSlice.overburdenDepthM || 90,
-      unitWeightKnM3: refLith.unitWeightKnM3,
-      k0: 1.15,
-      poreWaterKpa: 15,
-      sigmaV_Mpa: sv,
-      sigmaH_Mpa: sv * 1.15,
-      isVertShaft: isShaft,
-      isShaftHalfFace: isHalf,
-      shaftHalfSide: halfSide,
-      shaftMedianStatus: medStatus,
-      bolts: [],
-      liner: {
-        enabled: false,
-        scope: 'crown_wall',
-        thicknessM: 0,
-        linerModulusMpa: 0,
-        ribEquivalentPressureMpa: 0,
-        wireMeshRetentionMpa: 0,
-      },
-      hoekBrownMb: 2.5,
-      hoekBrownS: 0.004,
-      hoekBrownA: 0.505,
-      intactUcsMpa: activeFemSlice.intactUcsMpa || 65,
-    });
-
-    const feaAfter = solveFemPlaneStrain2D({
-      mesh,
-      overburdenDepthM: activeFemSlice.overburdenDepthM || 90,
-      unitWeightKnM3: refLith.unitWeightKnM3,
-      k0: 1.15,
-      poreWaterKpa: 15,
-      sigmaV_Mpa: sv,
-      sigmaH_Mpa: sv * 1.15,
-      isVertShaft: isShaft,
-      isShaftHalfFace: isHalf,
-      shaftHalfSide: halfSide,
-      shaftMedianStatus: medStatus,
-      bolts,
-      liner: {
-        enabled: true,
-        scope: isShaft ? 'full' : 'crown_wall',
-        thicknessM: Math.max(0.05, (activeFemSlice.shotcreteThicknessMm || 100) / 1000),
-        linerModulusMpa: 26000,
-        ribEquivalentPressureMpa: (activeFemSlice.installedSupportPressureMpa || 0.25) * 0.4,
-        wireMeshRetentionMpa: 0.035,
-      },
-      hoekBrownMb: 2.5,
-      hoekBrownS: 0.004,
-      hoekBrownA: 0.505,
-      intactUcsMpa: activeFemSlice.intactUcsMpa || 65,
-    });
-
-    const rampColors = [
-      '#00008b',
-      '#000f9e',
-      '#0b3b3c',
-      '#006d0a',
-      '#009e0f',
-      '#4ea800',
-      '#9ca300',
-      '#a84b00',
-      '#a82400',
-      '#990000',
-      '#780000',
-    ];
-    const maxDisp = Math.max(0.4, feaBefore.maxDispMm, feaAfter.maxDispMm);
-    const trisBefore = mesh.elements.map((el) => {
-      const [a, b, c] = el.nodeIndices;
-      const na = mesh.nodes[a];
-      const nb = mesh.nodes[b];
-      const nc = mesh.nodes[c];
-      return [
-        { x: na.xSvg, y: na.ySvg, v: feaBefore.nodeDispMm[a] },
-        { x: nb.xSvg, y: nb.ySvg, v: feaBefore.nodeDispMm[b] },
-        { x: nc.xSvg, y: nc.ySvg, v: feaBefore.nodeDispMm[c] },
-      ] as [{ x: number; y: number; v: number }, { x: number; y: number; v: number }, { x: number; y: number; v: number }];
-    });
-    const trisAfter = mesh.elements.map((el) => {
-      const [a, b, c] = el.nodeIndices;
-      const na = mesh.nodes[a];
-      const nb = mesh.nodes[b];
-      const nc = mesh.nodes[c];
-      return [
-        { x: na.xSvg, y: na.ySvg, v: feaAfter.nodeDispMm[a] },
-        { x: nb.xSvg, y: nb.ySvg, v: feaAfter.nodeDispMm[b] },
-        { x: nc.xSvg, y: nc.ySvg, v: feaAfter.nodeDispMm[c] },
-      ] as [{ x: number; y: number; v: number }, { x: number; y: number; v: number }, { x: number; y: number; v: number }];
-    });
-
-    const tunnelPathD =
-      mesh.nodeGrid[0]
-        .map((nd, idx) => `${idx === 0 ? 'M' : 'L'} ${nd.xSvg.toFixed(1)} ${nd.ySvg.toFixed(1)}`)
-        .join(' ') + ' Z';
-
-    const boltsSvg = bolts.map((b) => ({
-      x1: mesh.cxSvg + b.x1M * mesh.pxPerMeter,
-      y1: mesh.cySvg - b.y1M * mesh.pxPerMeter,
-      x2: mesh.cxSvg + b.x2M * mesh.pxPerMeter,
-      y2: mesh.cySvg - b.y2M * mesh.pxPerMeter,
-    }));
-
-    return {
-      mesh,
-      feaBefore,
-      feaAfter,
-      rampColors,
-      maxDisp,
-      bandsBefore: buildMarchingTriangleIsoBands(trisBefore, 0, maxDisp, rampColors),
-      bandsAfter: buildMarchingTriangleIsoBands(trisAfter, 0, maxDisp, rampColors),
-      tunnelPathD,
-      boltsSvg,
-      spanW,
-      totalH,
-    };
-  }, [activeFemSlice, dataset, isShaft]);
-
   const wizardSteps: Array<{
-    stage: 1 | 2 | 3 | 4 | 5 | 6;
+    stage: 1 | 2 | 3 | 4;
     title: string;
     subtitle: string;
     icon: React.ReactNode;
@@ -596,9 +321,9 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
     },
     {
       stage: 2,
-      title: '2. ESWA 3D CAD',
-      subtitle: 'Clean Strip & Edit',
-      icon: <PenTool className="w-3.5 h-3.5" />,
+      title: '2. Continuous Strip Log',
+      subtitle: 'Auto-Synced Face Strips',
+      icon: <Layers className="w-3.5 h-3.5" />,
     },
     {
       stage: 3,
@@ -608,19 +333,7 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
     },
     {
       stage: 4,
-      title: '4. Continuous FEM/DEM',
-      subtitle: 'Before vs After Support',
-      icon: <Cpu className="w-3.5 h-3.5" />,
-    },
-    {
-      stage: 5,
-      title: '5. Advanced Analysis',
-      subtitle: 'Q/RMR & Look-Ahead',
-      icon: <TrendingUp className="w-3.5 h-3.5" />,
-    },
-    {
-      stage: 6,
-      title: '6. Final A3 Report',
+      title: '4. Final A3 Report',
       subtitle: 'ISO A3 Engineering Sheet',
       icon: <FileText className="w-3.5 h-3.5" />,
     },
@@ -824,8 +537,8 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
             </button>
             <button
               onClick={() => {
-                if (activeWizardStage !== 6) {
-                  setActiveWizardStage(6);
+                if (activeWizardStage !== 4) {
+                  setActiveWizardStage(4);
                   setTimeout(() => window.print(), 250);
                 } else {
                   window.print();
@@ -860,8 +573,8 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
           </div>
         )}
 
-        {/* 6-Step Wizard Navigation Bar */}
-        <div className="grid grid-cols-2 md:grid-cols-6 gap-1.5 pt-1">
+        {/* 4-Step Wizard Navigation Bar */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-1.5 pt-1">
           {wizardSteps.map((s) => {
             const isActive = activeWizardStage === s.stage;
             const isCompleted = activeWizardStage > s.stage;
@@ -913,7 +626,7 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
                 <div>
                   <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">
-                    Stage 1 of 6 • Underground Face Mapping Synchronization
+                    Stage 1 of 4 • Underground Face Mapping Synchronization
                   </span>
                   <h3 className="text-lg font-black text-white mt-0.5">
                     Select Excavation Mode, Project, Location &amp; Target{' '}
@@ -1148,19 +861,18 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
       )}
 
       {/* ============================================================================
-          STAGE 2: CLEAN ESWA 3D CAD STRIP LOG EDITOR (EMBEDDED)
+          STAGE 2: READ-ONLY CONTINUOUS FACE STRIP LOG (AUTO-SYNCED BY LOCATION & PULL)
          ============================================================================ */}
       {activeWizardStage === 2 && (
         <div className="flex-1 overflow-hidden flex flex-col">
-          <EswaCadContinuousStripModal
-            isOpen={true}
-            embeddedMode={true}
-            onClose={() => setActiveWizardStage(6)}
+          <ContinuousReadOnlyStripLogView
             dataset={dataset}
-            onSaveDataset={handleSaveCadEdits}
-            onNextStage={(updatedDataset) => {
-              handleSaveCadEdits(updatedDataset);
-              setActiveWizardStage(3);
+            savedProjects={savedProjects}
+            onUpdateDataset={handleSaveCadEdits}
+            onExportPdf={() => exportContinuousTunnelLogAsA3Pdf(dataset)}
+            onPrintReport={() => {
+              setActiveWizardStage(4);
+              setTimeout(() => window.print(), 250);
             }}
           />
         </div>
@@ -1176,7 +888,7 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
             <div className="flex items-center justify-between mb-3">
               <div>
                 <span className="text-[10px] font-black uppercase tracking-widest text-cyan-400">
-                  Stage 3 of 6 • High-Precision 3D Structural &amp; Wedge Inspection
+                  Stage 3 of 4 • High-Precision 3D Structural &amp; Wedge Inspection
                 </span>
                 <h3 className="text-sm font-black text-white">
                   3D {isShaft ? 'Vertical Shaft Cylinder / Half-Circle' : 'NATM Tunnel Arch'}{' '}
@@ -1198,7 +910,7 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
                   onClick={() => setActiveWizardStage(4)}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black cursor-pointer"
                 >
-                  Next: Continuous FEM/DEM
+                  Next: Final A3 Report
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
@@ -3020,50 +2732,81 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
                       {/* 1. Pure White Strip Background */}
                       <rect x={padL} y={padT} width={plotW} height={plotH} fill="#ffffff" />
 
-                      {/* 2. CAD Engineering Grid (1m Minor & 5m Major Vertical Chainage/Depth Lines + Top/Bottom Labels) */}
+                      {/* 2. Top Pull Reference Line & Bottom Every-1m Reference Line */}
+                      <line
+                        x1={padL}
+                        y1={padT - 10}
+                        x2={padL + plotW}
+                        y2={padT - 10}
+                        stroke="#0f172a"
+                        strokeWidth={0.9}
+                      />
+                      <line
+                        x1={padL}
+                        y1={padT + plotH + 10}
+                        x2={padL + plotW}
+                        y2={padT + plotH + 10}
+                        stroke="#0f172a"
+                        strokeWidth={0.9}
+                      />
                       {gridChList.map((ch) => {
                         const scrX = rdToX(ch);
-                        const isMajor = ch % 5 === 0;
-                        const prefix = isShaft ? 'DEPTH' : 'RD';
+                        const labelStep = totalRdLength > 30 ? Math.ceil(totalRdLength / 25) : 1;
+                        const showNum = ch % labelStep === 0 || ch === gridChList[0] || ch === gridChList[gridChList.length - 1];
                         return (
                           <g key={`cad-grid-${ch}`}>
                             <line
                               x1={scrX}
-                              y1={padT}
+                              y1={padT + plotH}
                               x2={scrX}
-                              y2={padT + plotH}
-                              stroke={isMajor ? '#e2e8f0' : '#f1f5f9'}
-                              strokeWidth={isMajor ? 1 : 0.5}
+                              y2={padT + plotH + 13}
+                              stroke="#0f172a"
+                              strokeWidth={0.85}
                             />
-                            {isMajor && (
-                              <>
-                                <text
-                                  x={scrX}
-                                  y={padT - 6}
-                                  fontSize={8.5}
-                                  fontFamily="monospace"
-                                  fontWeight={700}
-                                  fill="#ea580c"
-                                  textAnchor="middle"
-                                >
-                                  {prefix} {ch.toFixed(1)}m
-                                </text>
-                                <text
-                                  x={scrX}
-                                  y={padT + plotH + 14}
-                                  fontSize={8.5}
-                                  fontFamily="monospace"
-                                  fontWeight={700}
-                                  fill="#ea580c"
-                                  textAnchor="middle"
-                                >
-                                  {prefix} {ch.toFixed(1)}m
-                                </text>
-                              </>
+                            {showNum && (
+                              <text
+                                x={scrX}
+                                y={padT + plotH + 21}
+                                fontSize={7.8}
+                                fontFamily="monospace"
+                                fontWeight={700}
+                                fill="#0f172a"
+                                textAnchor="middle"
+                              >
+                                {ch}m
+                              </text>
                             )}
                           </g>
                         );
                       })}
+                      {(dataset.pulls || [])
+                        .filter((p) => p.status !== 'MISSING_GAP')
+                        .map((p, pIdx) => {
+                          const x1 = rdToX(p.fromRd);
+                          const x2 = rdToX(p.toRd);
+                          const pw = x2 - x1;
+                          return (
+                            <g key={`top-pull-ref-${p.id}-${pIdx}`}>
+                              <line x1={x1} y1={padT - 14} x2={x1} y2={padT} stroke="#0f172a" strokeWidth={0.9} />
+                              <line x1={x2} y1={padT - 14} x2={x2} y2={padT} stroke="#0f172a" strokeWidth={0.9} />
+                              {pw >= 28 && (
+                                <text
+                                  x={(x1 + x2) / 2}
+                                  y={padT - 13}
+                                  fontSize={7.8}
+                                  fontFamily="monospace"
+                                  fontWeight={700}
+                                  fill="#0f172a"
+                                  textAnchor="middle"
+                                >
+                                  {pw >= 85
+                                    ? `${p.excavationDefiningNo || `P#${pIdx + 1}`} (${p.fromRd.toFixed(1)}–${p.toRd.toFixed(1)}m)`
+                                    : p.excavationDefiningNo || `P#${pIdx + 1}`}
+                                </text>
+                              )}
+                            </g>
+                          );
+                        })}
 
                       {/* Clipped Interior Layers (Lithology Zones, Pull Boundaries, Joint Traces, Water Symbols, Custom Text) */}
                       <g clipPath="url(#eswa-cad-strip-clip)">
@@ -3239,8 +2982,8 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
                                         x2={pullStartX}
                                         y2={padT + plotH}
                                         stroke="#64748b"
-                                        strokeWidth={1.5}
-                                        strokeDasharray="6,4"
+                                        strokeWidth={1.1}
+                                        strokeDasharray="5,4"
                                       />
                                       <line
                                         x1={pullEndX}
@@ -3248,25 +2991,9 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
                                         x2={pullEndX}
                                         y2={padT + plotH}
                                         stroke="#64748b"
-                                        strokeWidth={1.5}
-                                        strokeDasharray="6,4"
+                                        strokeWidth={1.1}
+                                        strokeDasharray="5,4"
                                       />
-                                      {pullW >= 46 && (
-                                        <text
-                                          x={(pullStartX + pullEndX) / 2}
-                                          y={padT + plotH / 2}
-                                          fontSize={8.5}
-                                          fontFamily="monospace"
-                                          fontWeight={700}
-                                          fill="#64748b"
-                                          textAnchor="middle"
-                                          dominantBaseline="middle"
-                                        >
-                                          {pullW >= 110
-                                            ? `UNLOGGED GAP (${pull.fromRd.toFixed(1)}–${pull.toRd.toFixed(1)}m)`
-                                            : 'UNLOGGED GAP'}
-                                        </text>
-                                      )}
                                     </g>
                                   );
                                 }
@@ -3822,65 +3549,6 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
                               <span className="font-black">{p.rockClass}</span>
                               <div className="text-[9px] text-slate-700">
                                 {p.supportDescription}
-                              </div>
-                            </div>
-                          )}
-                        </td>
-                      ))}
-                    </tr>
-
-                    <tr className="border-b border-slate-400 bg-rose-50/40">
-                      <td className="p-1.5 border-r border-slate-900 font-bold bg-slate-50">
-                        FEM Disp: Before → After Support
-                      </td>
-                      {femDemProfile.map((f, i) => (
-                        <td
-                          key={i}
-                          className="p-1.5 border-r border-slate-300 text-center font-mono"
-                        >
-                          {f.status === 'MISSING_GAP' ? (
-                            '—'
-                          ) : (
-                            <span>
-                              <span className="text-rose-700 font-bold">
-                                {f.unreinforcedDispMm.toFixed(1)}mm
-                              </span>{' '}
-                              →{' '}
-                              <span className="text-emerald-700 font-black">
-                                {f.reinforcedDispMm.toFixed(1)}mm
-                              </span>
-                            </span>
-                          )}
-                        </td>
-                      ))}
-                    </tr>
-
-                    <tr className="border-b border-slate-900 bg-emerald-50/40">
-                      <td className="p-1.5 border-r border-slate-900 font-bold bg-slate-50">
-                        FEM / DEM FoS (Bef → Aft Support)
-                      </td>
-                      {femDemProfile.map((f, i) => (
-                        <td
-                          key={i}
-                          className="p-1.5 border-r border-slate-300 text-center font-mono"
-                        >
-                          {f.status === 'MISSING_GAP' ? (
-                            '—'
-                          ) : (
-                            <div>
-                              <div>
-                                Cont:{' '}
-                                <span className="text-rose-700">
-                                  {f.unreinforcedContinuumFos.toFixed(2)}
-                                </span>{' '}
-                                →{' '}
-                                <b className="text-emerald-800">
-                                  {f.reinforcedContinuumFos.toFixed(2)}
-                                </b>
-                              </div>
-                              <div className="text-[9px]">
-                                Wedge: {f.unreinforcedDiscreteWedgeFos.toFixed(2)} →{' '}
-                                <b>{f.reinforcedDiscreteWedgeFos.toFixed(2)}</b>
                               </div>
                             </div>
                           )}

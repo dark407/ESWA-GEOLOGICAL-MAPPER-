@@ -31,6 +31,47 @@ export interface CoreRunRecord {
   remarks?: string;
 }
 
+export type StrataProfilePattern =
+  | 'fill'
+  | 'sand'
+  | 'clay'
+  | 'silt'
+  | 'gravel'
+  | 'shale'
+  | 'sandstone'
+  | 'quartzite'
+  | 'granite'
+  | 'limestone'
+  | 'schist'
+  | 'solid';
+
+export interface StrataLayerRecord {
+  id: string;
+  depthFrom: number; // Depth from Ground Level (m)
+  depthTo: number; // Bottom depth from Ground Level (m)
+  thickness: number; // Layer thickness (m) = depthTo - depthFrom
+  soilOrRockName: string; // e.g. "Filling soil", "River sand", "Stiff clay", "Black shale rock"
+  visualDescription: string; // Detailed visual classification for borelog
+  profileColor: string; // Hex color for Soil Profile strip column
+  patternType: StrataProfilePattern;
+}
+
+export interface SptSampleRecord {
+  id: string;
+  depthM: number; // Sample / SPT test depth from GL (m)
+  sampleCategory: 'DS' | 'UDS' | 'CR'; // Disturbed Sample, Undisturbed Sample, Core Run note
+  sampleNumber: string; // e.g. "1", "2", ... or "CR" or "UDS-1"
+  sampleWeightKg?: number | null; // Weight of sample in Kgm (e.g. 0.556)
+  blows0to15?: number | null; // Seating 0-15 cm blow count
+  blows15to30?: number | null; // Test 15-30 cm blow count
+  blows30to45?: number | null; // Test 30-45 cm blow count
+  nValue?: number | null; // Auto-sum of 15-30 cm + 30-45 cm (or null if refusal/no test)
+  isRefusal?: boolean; // Whether refusal / rebound occurred
+  refusalNotation?: string; // e.g. "55/6.5cm rebound"
+  corePiecesNote?: string; // e.g. "(23cm, 7.5cm, 8cm, 6.5cm, 6cm)" for CR rows
+  remarks?: string;
+}
+
 export interface CoreBoxPhotoRecord {
   id: string;
   boxNumber: string | number;
@@ -75,7 +116,9 @@ export interface BoreholeRecord {
   inclinationDeg: number; // -90 = Vertical
   azimuthDeg: number; // 0 - 360 (for inclined holes)
   drillingMethod: string;
+  boreType?: string; // Field Borelog header: e.g. "Rotary Drilling"
   coreDiameter: string; // e.g. HQ3 (61.1mm), NQ (47.6mm), PQ (85mm)
+  boreDiameterMm?: string; // Field Borelog header: e.g. "150 mm"
   drillingContractor: string;
   pmcConsultant: string;
   clientEmployer: string;
@@ -84,6 +127,11 @@ export interface BoreholeRecord {
   startDate: string;
   completionDate: string;
   waterTableDepth?: number;
+  waterTableElevation?: number; // Reduced level of groundwater (e.g. G.L. - Water Table)
+  terminationNote?: string; // e.g. "Bore Hole terminated at 40.30m"
+  includeSpt?: boolean; // Optional SPT & soil sampling workflow/report toggle
+  strataLayers?: StrataLayerRecord[];
+  sptTests?: SptSampleRecord[];
   runs: CoreRunRecord[];
   photos: CoreBoxPhotoRecord[];
   signOff: CoreLogSignOff;
@@ -102,6 +150,18 @@ export interface BoreholeSummaryMetrics {
   dominantWeathering: string;
   runCount: number;
   boxCount: number;
+  strataCount: number;
+  sptCount: number;
+  udsCount: number;
+  dsCount: number;
+  maxNValue: number | null;
+  averageNValue: number | null;
+}
+
+export function hasSptEnabled(borehole?: BoreholeRecord | null): boolean {
+  if (!borehole) return false;
+  if (typeof borehole.includeSpt === 'boolean') return borehole.includeSpt;
+  return Array.isArray(borehole.sptTests) && borehole.sptTests.length > 0;
 }
 
 export const WEATHERING_GRADES: {
@@ -134,6 +194,7 @@ export const STRENGTH_GRADES: {
 ];
 
 export const CORE_DIAMETERS = [
+  '150 mm (Rotary)',
   'HQ3 (61.1 mm)',
   'HQ (63.5 mm)',
   'NQ (47.6 mm)',
@@ -141,14 +202,40 @@ export const CORE_DIAMETERS = [
   'PQ (85.0 mm)',
   'PQ3 (83.0 mm)',
   'BQ (36.4 mm)',
+  '100 mm (Soil/Auger)',
 ];
 
 export const DRILLING_METHODS = [
+  'Rotary Drilling',
+  'Rotary Wash Boring + Diamond Core',
   'Wireline Diamond Core (Triple Tube HQ3)',
   'Wireline Diamond Core (Standard HQ)',
   'Wireline Diamond Core (NQ)',
   'Rotary Conventional Core Barrel',
   'Percussive Rotary Coring',
+];
+
+export const FIELD_STRATA_PRESETS: {
+  name: string;
+  color: string;
+  pattern: StrataProfilePattern;
+  category: 'Overburden / Soil' | 'Weathered / Transition' | 'Bedrock';
+}[] = [
+  { name: 'Filling soil', color: '#451A03', pattern: 'fill', category: 'Overburden / Soil' },
+  { name: 'Top soil / Alluvium', color: '#78350F', pattern: 'fill', category: 'Overburden / Soil' },
+  { name: 'River sand', color: '#B45309', pattern: 'sand', category: 'Overburden / Soil' },
+  { name: 'Silty sand', color: '#D97706', pattern: 'sand', category: 'Overburden / Soil' },
+  { name: 'Sandy gravel / Cobbles', color: '#92400E', pattern: 'gravel', category: 'Overburden / Soil' },
+  { name: 'Stiff clay', color: '#1F2937', pattern: 'clay', category: 'Overburden / Soil' },
+  { name: 'Silty clay / Silt', color: '#4B5563', pattern: 'silt', category: 'Overburden / Soil' },
+  { name: 'Completely weathered rock', color: '#854D0E', pattern: 'sand', category: 'Weathered / Transition' },
+  { name: 'Black shale', color: '#6B7280', pattern: 'shale', category: 'Weathered / Transition' },
+  { name: 'Black shale rock', color: '#9CA3AF', pattern: 'shale', category: 'Bedrock' },
+  { name: 'Sandstone', color: '#F59E0B', pattern: 'sandstone', category: 'Bedrock' },
+  { name: 'Quartzite', color: '#EAB308', pattern: 'quartzite', category: 'Bedrock' },
+  { name: 'Granite / Gneiss', color: '#FB7185', pattern: 'granite', category: 'Bedrock' },
+  { name: 'Limestone / Dolomite', color: '#38BDF8', pattern: 'limestone', category: 'Bedrock' },
+  { name: 'Schist / Phyllite', color: '#8B5CF6', pattern: 'schist', category: 'Bedrock' },
 ];
 
 export const COMMON_LITHOLOGIES: { name: string; color: string; group: 'Igneous' | 'Sedimentary' | 'Metamorphic' }[] = [
@@ -162,6 +249,7 @@ export const COMMON_LITHOLOGIES: { name: string; color: string; group: 'Igneous'
   { name: 'Quartzite', color: '#EAB308', group: 'Metamorphic' },
   { name: 'Limestone', color: '#38BDF8', group: 'Sedimentary' },
   { name: 'Dolomite', color: '#0EA5E9', group: 'Sedimentary' },
+  { name: 'Black shale rock', color: '#6B7280', group: 'Sedimentary' },
   { name: 'Shale', color: '#A8A29E', group: 'Sedimentary' },
   { name: 'Siltstone', color: '#D97706', group: 'Sedimentary' },
   { name: 'Conglomerate', color: '#D946EF', group: 'Sedimentary' },
@@ -219,32 +307,46 @@ export function calculateRunMetrics(depthFrom: number, depthTo: number, coreReco
   };
 }
 
+/**
+ * Compute SPT N-Value per IS 2131 / ASTM D1586:
+ * N = sum of blows for 15-30 cm and 30-45 cm penetration intervals.
+ * Returns null if refusal/rebound or either test interval is missing.
+ */
+export function calculateSptNValue(
+  blows15to30?: number | null,
+  blows30to45?: number | null,
+  isRefusal?: boolean
+): number | null {
+  if (isRefusal) return null;
+  if (
+    blows15to30 === null ||
+    blows15to30 === undefined ||
+    Number.isNaN(blows15to30) ||
+    blows30to45 === null ||
+    blows30to45 === undefined ||
+    Number.isNaN(blows30to45)
+  ) {
+    return null;
+  }
+  return Math.max(0, Math.round(blows15to30) + Math.round(blows30to45));
+}
+
 export function calculateBoreholeSummary(borehole: BoreholeRecord): BoreholeSummaryMetrics {
   const runs = borehole.runs || [];
-  if (runs.length === 0) {
-    return {
-      totalDrilledDepth: 0,
-      totalCoreRecovered: 0,
-      totalSoundPieces: 0,
-      averageTcr: 0,
-      averageRqd: 0,
-      overallRqdRating: 'Very Poor',
-      dominantLithology: 'None',
-      dominantWeathering: 'W1',
-      runCount: 0,
-      boxCount: borehole.photos?.length || 0,
-    };
-  }
+  const strata = borehole.strataLayers || [];
+  const spts = borehole.sptTests || [];
 
   let totalDrilledDepth = 0;
   let totalCoreRecovered = 0;
   let totalSoundPieces = 0;
+  let totalRunSpan = 0;
   const lithoDist: Record<string, number> = {};
   const weathDist: Record<string, number> = {};
 
   for (const r of runs) {
     const len = r.runLength > 0 ? r.runLength : Math.max(0.01, r.depthTo - r.depthFrom);
-    totalDrilledDepth += len;
+    totalRunSpan += len;
+    totalDrilledDepth = Math.max(totalDrilledDepth, r.depthTo || 0);
     totalCoreRecovered += r.coreRecovered || 0;
     totalSoundPieces += r.soundPiecesOver10cm || 0;
 
@@ -255,15 +357,30 @@ export function calculateBoreholeSummary(borehole: BoreholeRecord): BoreholeSumm
     weathDist[wth] = (weathDist[wth] || 0) + len;
   }
 
-  const averageTcr = totalDrilledDepth > 0
-    ? parseFloat(Math.min(100, (totalCoreRecovered / totalDrilledDepth) * 100).toFixed(1))
+  for (const st of strata) {
+    totalDrilledDepth = Math.max(totalDrilledDepth, st.depthTo || 0);
+    if (runs.length === 0) {
+      const thk = Math.max(0.01, (st.depthTo || 0) - (st.depthFrom || 0));
+      const lit = st.soilOrRockName || 'Strata';
+      lithoDist[lit] = (lithoDist[lit] || 0) + thk;
+    }
+  }
+  for (const sp of spts) {
+    totalDrilledDepth = Math.max(totalDrilledDepth, sp.depthM || 0);
+  }
+  if (totalDrilledDepth === 0 && totalRunSpan > 0) {
+    totalDrilledDepth = totalRunSpan;
+  }
+
+  const averageTcr = totalRunSpan > 0
+    ? parseFloat(Math.min(100, (totalCoreRecovered / totalRunSpan) * 100).toFixed(1))
     : 0;
 
-  const averageRqd = totalDrilledDepth > 0
-    ? parseFloat(Math.min(100, (totalSoundPieces / totalDrilledDepth) * 100).toFixed(1))
+  const averageRqd = totalRunSpan > 0
+    ? parseFloat(Math.min(100, (totalSoundPieces / totalRunSpan) * 100).toFixed(1))
     : 0;
 
-  let dominantLithology = 'Granite';
+  let dominantLithology = strata[0]?.soilOrRockName || 'None';
   let maxLitLen = -1;
   for (const [k, v] of Object.entries(lithoDist)) {
     if (v > maxLitLen) {
@@ -272,7 +389,7 @@ export function calculateBoreholeSummary(borehole: BoreholeRecord): BoreholeSumm
     }
   }
 
-  let dominantWeathering = 'W1';
+  let dominantWeathering = runs.length > 0 ? 'W1' : 'Soil/Overburden';
   let maxWthLen = -1;
   for (const [k, v] of Object.entries(weathDist)) {
     if (v > maxWthLen) {
@@ -283,6 +400,24 @@ export function calculateBoreholeSummary(borehole: BoreholeRecord): BoreholeSumm
 
   const uniqueBoxes = new Set(runs.map((r) => String(r.coreBoxNumber).trim()).filter(Boolean));
   const boxCount = Math.max(uniqueBoxes.size, borehole.photos?.length || 0);
+
+  const numericNs: number[] = [];
+  let udsCount = 0;
+  let dsCount = 0;
+  for (const sp of spts) {
+    if (sp.sampleCategory === 'UDS') udsCount++;
+    if (sp.sampleCategory === 'DS') dsCount++;
+    const resolvedN = sp.nValue ?? calculateSptNValue(sp.blows15to30, sp.blows30to45, sp.isRefusal);
+    if (typeof resolvedN === 'number' && Number.isFinite(resolvedN)) {
+      numericNs.push(resolvedN);
+    }
+  }
+
+  const maxNValue = numericNs.length > 0 ? Math.max(...numericNs) : null;
+  const averageNValue =
+    numericNs.length > 0
+      ? parseFloat((numericNs.reduce((a, b) => a + b, 0) / numericNs.length).toFixed(1))
+      : null;
 
   return {
     totalDrilledDepth: parseFloat(totalDrilledDepth.toFixed(2)),
@@ -295,6 +430,12 @@ export function calculateBoreholeSummary(borehole: BoreholeRecord): BoreholeSumm
     dominantWeathering,
     runCount: runs.length,
     boxCount,
+    strataCount: strata.length,
+    sptCount: spts.filter((s) => s.sampleCategory !== 'CR').length,
+    udsCount,
+    dsCount,
+    maxNValue,
+    averageNValue,
   };
 }
 
@@ -321,8 +462,10 @@ export function createEmptyBorehole(boreholeId = 'BH-01'): BoreholeRecord {
     },
     inclinationDeg: -90,
     azimuthDeg: 0,
-    drillingMethod: 'Wireline Diamond Core (Triple Tube HQ3)',
-    coreDiameter: 'HQ3 (61.1 mm)',
+    drillingMethod: 'Rotary Drilling',
+    boreType: 'Rotary Drilling',
+    coreDiameter: '150 mm (Rotary)',
+    boreDiameterMm: '150 mm',
     drillingContractor: '',
     pmcConsultant: '',
     clientEmployer: '',
@@ -331,6 +474,11 @@ export function createEmptyBorehole(boreholeId = 'BH-01'): BoreholeRecord {
     startDate: nowStr,
     completionDate: nowStr,
     waterTableDepth: 0,
+    waterTableElevation: 0,
+    terminationNote: '',
+    includeSpt: false,
+    strataLayers: [],
+    sptTests: [],
     runs: [],
     photos: [],
     signOff: {
@@ -342,6 +490,257 @@ export function createEmptyBorehole(boreholeId = 'BH-01'): BoreholeRecord {
       pmcDesignation: 'PMC Geotechnical Engineer',
       clientName: '',
       clientDate: nowStr,
+      clientDesignation: 'Client Representative',
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Create a complete Field Borelog Reference Borehole matching standard SPT + Overburden + Core Drilling format
+ */
+export function createFieldBorelogReferenceExample(): BoreholeRecord {
+  const strataLayers: StrataLayerRecord[] = [
+    {
+      id: 'st-ref-1',
+      depthFrom: 0.0,
+      depthTo: 1.5,
+      thickness: 1.5,
+      soilOrRockName: 'Filling soil',
+      visualDescription: 'Filling soil',
+      profileColor: '#451A03',
+      patternType: 'fill',
+    },
+    {
+      id: 'st-ref-2',
+      depthFrom: 1.5,
+      depthTo: 29.5,
+      thickness: 28.0,
+      soilOrRockName: 'River sand',
+      visualDescription: 'River sand',
+      profileColor: '#B45309',
+      patternType: 'sand',
+    },
+    {
+      id: 'st-ref-3',
+      depthFrom: 29.5,
+      depthTo: 31.5,
+      thickness: 2.0,
+      soilOrRockName: 'Stiff clay',
+      visualDescription: 'Stiff clay',
+      profileColor: '#1F2937',
+      patternType: 'clay',
+    },
+    {
+      id: 'st-ref-4',
+      depthFrom: 31.5,
+      depthTo: 36.0,
+      thickness: 4.5,
+      soilOrRockName: 'Black shale',
+      visualDescription: 'Black shale',
+      profileColor: '#6B7280',
+      patternType: 'shale',
+    },
+    {
+      id: 'st-ref-5',
+      depthFrom: 36.0,
+      depthTo: 40.3,
+      thickness: 4.3,
+      soilOrRockName: 'Black shale rock',
+      visualDescription: 'Black shale rock',
+      profileColor: '#9CA3AF',
+      patternType: 'shale',
+    },
+  ];
+
+  const sptTests: SptSampleRecord[] = [
+    { id: 'spt-1', depthM: 1.5, sampleCategory: 'DS', sampleNumber: '1', sampleWeightKg: null, blows0to15: null, blows15to30: null, blows30to45: null, nValue: null },
+    { id: 'spt-2', depthM: 3.0, sampleCategory: 'DS', sampleNumber: '2', sampleWeightKg: 0.556, blows0to15: 9, blows15to30: 9, blows30to45: 10, nValue: 19 },
+    { id: 'spt-3', depthM: 4.5, sampleCategory: 'DS', sampleNumber: '3', sampleWeightKg: 0.636, blows0to15: 39, blows15to30: 21, blows30to45: 20, nValue: 41 },
+    { id: 'spt-4', depthM: 6.0, sampleCategory: 'DS', sampleNumber: '4', sampleWeightKg: 0.674, blows0to15: 22, blows15to30: 23, blows30to45: 22, nValue: 45 },
+    { id: 'spt-5', depthM: 7.5, sampleCategory: 'DS', sampleNumber: '5', sampleWeightKg: 0.663, blows0to15: 12, blows15to30: 15, blows30to45: 17, nValue: 32 },
+    { id: 'spt-6', depthM: 9.0, sampleCategory: 'DS', sampleNumber: '6', sampleWeightKg: 0.494, blows0to15: 23, blows15to30: 31, blows30to45: 38, nValue: 69 },
+    { id: 'spt-7', depthM: 10.5, sampleCategory: 'DS', sampleNumber: '7', sampleWeightKg: 1.055, blows0to15: 17, blows15to30: 17, blows30to45: 16, nValue: 33 },
+    { id: 'spt-8', depthM: 12.0, sampleCategory: 'DS', sampleNumber: '8', sampleWeightKg: 0.648, blows0to15: 17, blows15to30: 19, blows30to45: 23, nValue: 42 },
+    { id: 'spt-9', depthM: 13.5, sampleCategory: 'DS', sampleNumber: '9', sampleWeightKg: 0.499, blows0to15: 25, blows15to30: 44, blows30to45: 42, nValue: 86 },
+    { id: 'spt-10', depthM: 15.0, sampleCategory: 'DS', sampleNumber: '10', sampleWeightKg: 0.556, blows0to15: 28, blows15to30: 37, blows30to45: 42, nValue: 79 },
+    { id: 'spt-11', depthM: 17.5, sampleCategory: 'DS', sampleNumber: '11', sampleWeightKg: 0.497, blows0to15: 31, blows15to30: 25, blows30to45: 23, nValue: 48 },
+    { id: 'spt-12', depthM: 19.0, sampleCategory: 'DS', sampleNumber: '12', sampleWeightKg: 0.531, blows0to15: 24, blows15to30: 25, blows30to45: 25, nValue: 50 },
+    { id: 'spt-13', depthM: 20.5, sampleCategory: 'DS', sampleNumber: '13', sampleWeightKg: 1.040, blows0to15: 29, blows15to30: 31, blows30to45: 32, nValue: 63 },
+    { id: 'spt-14', depthM: 22.0, sampleCategory: 'DS', sampleNumber: '14', sampleWeightKg: 1.000, blows0to15: 33, blows15to30: 38, blows30to45: 40, nValue: 78 },
+    { id: 'spt-15', depthM: 23.5, sampleCategory: 'DS', sampleNumber: '15', sampleWeightKg: 1.045, blows0to15: 35, blows15to30: 40, blows30to45: 43, nValue: 83 },
+    { id: 'spt-16', depthM: 25.0, sampleCategory: 'DS', sampleNumber: '16', sampleWeightKg: 0.962, blows0to15: 33, blows15to30: 34, blows30to45: 23, nValue: 57 },
+    { id: 'spt-17', depthM: 26.5, sampleCategory: 'DS', sampleNumber: '17', sampleWeightKg: 0.812, blows0to15: 79, blows15to30: 27, blows30to45: 33, nValue: 60 },
+    { id: 'spt-18', depthM: 28.0, sampleCategory: 'DS', sampleNumber: '18', sampleWeightKg: 0.886, blows0to15: 36, blows15to30: 42, blows30to45: 47, nValue: 89 },
+    { id: 'spt-19', depthM: 29.5, sampleCategory: 'DS', sampleNumber: '19', sampleWeightKg: 0.136, blows0to15: null, blows15to30: null, blows30to45: null, nValue: null, isRefusal: true, refusalNotation: '55/6.5cm rebound' },
+    { id: 'cr-1', depthM: 31.5, sampleCategory: 'CR', sampleNumber: 'CR', sampleWeightKg: null, corePiecesNote: '(2cm, 3cm, small pieces)' },
+    { id: 'cr-2', depthM: 33.0, sampleCategory: 'CR', sampleNumber: 'CR', sampleWeightKg: null, corePiecesNote: '(23cm, 7.5cm, 8cm, 6.5cm, 6cm)' },
+    { id: 'cr-3', depthM: 34.5, sampleCategory: 'CR', sampleNumber: 'CR', sampleWeightKg: null, corePiecesNote: '(small pieces)' },
+    { id: 'cr-4', depthM: 36.0, sampleCategory: 'CR', sampleNumber: 'CR', sampleWeightKg: null, corePiecesNote: '(16cm, 7cm, 3.5cm)' },
+    { id: 'cr-5', depthM: 38.3, sampleCategory: 'CR', sampleNumber: 'CR', sampleWeightKg: null, corePiecesNote: '12cm, small pieces' },
+    { id: 'cr-6', depthM: 40.3, sampleCategory: 'CR', sampleNumber: 'CR', sampleWeightKg: null, corePiecesNote: '(19, 16, 17, 6, 8, small pieces)' },
+  ];
+
+  const runs: CoreRunRecord[] = [
+    {
+      id: 'cr-run-1',
+      runNumber: 1,
+      depthFrom: 29.5,
+      depthTo: 31.5,
+      runLength: 2.0,
+      coreRecovered: 0.1,
+      soundPiecesOver10cm: 0.0,
+      tcrPercent: 5.0,
+      rqdPercent: 0.0,
+      rqdRating: 'Very Poor',
+      lithology: 'Stiff clay',
+      lithologyColor: '#1F2937',
+      weathering: 'W5',
+      strengthGrade: 'R0',
+      coreBoxNumber: 1,
+      discontinuitiesDescription: '(2cm, 3cm, small pieces)',
+      remarks: 'Wash sample recovery in stiff clay horizon',
+    },
+    {
+      id: 'cr-run-2',
+      runNumber: 2,
+      depthFrom: 31.5,
+      depthTo: 33.0,
+      runLength: 1.5,
+      coreRecovered: 0.51,
+      soundPiecesOver10cm: 0.23,
+      tcrPercent: 34.0,
+      rqdPercent: 15.33,
+      rqdRating: 'Very Poor',
+      lithology: 'Black shale',
+      lithologyColor: '#6B7280',
+      weathering: 'W4',
+      strengthGrade: 'R2',
+      coreBoxNumber: 1,
+      discontinuitiesDescription: '(23cm, 7.5cm, 8cm, 6.5cm, 6cm)',
+      remarks: 'Fractured black shale',
+    },
+    {
+      id: 'cr-run-3',
+      runNumber: 3,
+      depthFrom: 33.0,
+      depthTo: 34.5,
+      runLength: 1.5,
+      coreRecovered: 0.0,
+      soundPiecesOver10cm: 0.0,
+      tcrPercent: 0.0,
+      rqdPercent: 0.0,
+      rqdRating: 'Very Poor',
+      lithology: 'Black shale',
+      lithologyColor: '#6B7280',
+      weathering: 'W4',
+      strengthGrade: 'R1',
+      coreBoxNumber: 1,
+      discontinuitiesDescription: '(small pieces)',
+      remarks: 'Broken zone',
+    },
+    {
+      id: 'cr-run-4',
+      runNumber: 4,
+      depthFrom: 34.5,
+      depthTo: 36.0,
+      runLength: 1.5,
+      coreRecovered: 0.265,
+      soundPiecesOver10cm: 0.16,
+      tcrPercent: 17.66,
+      rqdPercent: 10.66,
+      rqdRating: 'Very Poor',
+      lithology: 'Black shale',
+      lithologyColor: '#6B7280',
+      weathering: 'W3',
+      strengthGrade: 'R2',
+      coreBoxNumber: 2,
+      discontinuitiesDescription: '(16cm, 7cm, 3.5cm)',
+      remarks: 'Shale transition',
+    },
+    {
+      id: 'cr-run-5',
+      runNumber: 5,
+      depthFrom: 36.0,
+      depthTo: 38.3,
+      runLength: 2.3,
+      coreRecovered: 0.184,
+      soundPiecesOver10cm: 0.184,
+      tcrPercent: 8.0,
+      rqdPercent: 8.0,
+      rqdRating: 'Very Poor',
+      lithology: 'Black shale rock',
+      lithologyColor: '#9CA3AF',
+      weathering: 'W3',
+      strengthGrade: 'R3',
+      coreBoxNumber: 2,
+      discontinuitiesDescription: '12cm, small pieces',
+      remarks: 'Moderately weathered black shale rock',
+    },
+    {
+      id: 'cr-run-6',
+      runNumber: 6,
+      depthFrom: 38.3,
+      depthTo: 40.3,
+      runLength: 2.0,
+      coreRecovered: 0.867,
+      soundPiecesOver10cm: 0.68,
+      tcrPercent: 43.33,
+      rqdPercent: 34.0,
+      rqdRating: 'Poor',
+      lithology: 'Black shale rock',
+      lithologyColor: '#9CA3AF',
+      weathering: 'W2',
+      strengthGrade: 'R3',
+      coreBoxNumber: 2,
+      discontinuitiesDescription: '(19, 16, 17, 6, 8, small pieces)',
+      remarks: 'Bore Hole terminated at 40.30m',
+    },
+  ];
+
+  return {
+    id: 'bh-field-borelog-sample-02',
+    boreholeId: '2',
+    projectName: 'Tunnel & River Crossing Geotechnical Investigation',
+    tunnelName: 'Subsurface Alignment Section',
+    chainageLabel: 'CH : 269.7',
+    collarElevation: 32.73,
+    coordinates: {
+      northing: "N 13°3'12.0348''",
+      easting: "E 79°50'28.5972''",
+      elevation: '32.730',
+    },
+    inclinationDeg: -90,
+    azimuthDeg: 0,
+    drillingMethod: 'Rotary Drilling',
+    boreType: 'Rotary Drilling',
+    coreDiameter: '150 mm (Rotary)',
+    boreDiameterMm: '150 mm',
+    drillingContractor: '',
+    pmcConsultant: '',
+    clientEmployer: '',
+    loggedBy: '',
+    reviewedBy: '',
+    startDate: '2018-05-31',
+    completionDate: '2018-06-03',
+    waterTableDepth: 6.3,
+    waterTableElevation: 26.43,
+    terminationNote: 'Bore Hole terminated at 40.30m',
+    includeSpt: true,
+    strataLayers,
+    sptTests,
+    runs,
+    photos: [],
+    signOff: {
+      contractorName: '',
+      contractorDate: '2018-06-03',
+      contractorDesignation: 'Field Geologist',
+      pmcName: '',
+      pmcDate: '2018-06-03',
+      pmcDesignation: 'PMC Engineer',
+      clientName: '',
+      clientDate: '2018-06-03',
       clientDesignation: 'Client Representative',
     },
     createdAt: new Date().toISOString(),
@@ -788,6 +1187,14 @@ export function duplicateBoreholeRecord(source: BoreholeRecord, nextBoreholeId: 
     completionDate: nowStr,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
+    strataLayers: (source.strataLayers || []).map((st, i) => ({
+      ...st,
+      id: `st-${Date.now()}-${i + 1}`,
+    })),
+    sptTests: (source.sptTests || []).map((sp, i) => ({
+      ...sp,
+      id: `spt-${Date.now()}-${i + 1}`,
+    })),
     runs: source.runs.map((r, i) => ({
       ...r,
       id: `run-${Date.now()}-${i + 1}`,
@@ -924,10 +1331,12 @@ export function importBoreholesFromJSON(jsonStr: string): { success: boolean; re
 
     const validated: BoreholeRecord[] = [];
     for (const item of rawList) {
-      if (item && typeof item === 'object' && 'boreholeId' in item && 'runs' in item) {
+      if (item && typeof item === 'object' && 'boreholeId' in item) {
         const bh = item as BoreholeRecord;
         if (!bh.id) bh.id = `bh-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
         if (!Array.isArray(bh.runs)) bh.runs = [];
+        if (!Array.isArray(bh.strataLayers)) bh.strataLayers = [];
+        if (!Array.isArray(bh.sptTests)) bh.sptTests = [];
         if (!Array.isArray(bh.photos)) bh.photos = [];
         if (!bh.signOff) {
           bh.signOff = {

@@ -1416,6 +1416,8 @@ export const FieldVeinFoliationBandSvgElement: React.FC<{
   colorMode?: 'bw' | 'color';
   isSelected?: boolean;
   isReportSheet?: boolean;
+  horizontalContinuousStrip?: boolean;
+  isVerticalShaft?: boolean;
   onClick?: (e: React.MouseEvent<SVGGElement>) => void;
 }> = ({
   stroke: st,
@@ -1424,6 +1426,8 @@ export const FieldVeinFoliationBandSvgElement: React.FC<{
   colorMode = 'bw',
   isSelected = false,
   isReportSheet = false,
+  horizontalContinuousStrip = false,
+  isVerticalShaft = false,
   onClick,
 }) => {
   if (!st.points || st.points.length === 0) return null;
@@ -1614,7 +1618,10 @@ export const FieldVeinFoliationBandSvgElement: React.FC<{
     pts,
     st.panel,
     dipDir,
-    round.tunnelDriveDirection
+    round.tunnelDriveDirection,
+    horizontalContinuousStrip
+      ? { horizontalContinuousStrip: true, isVerticalShaft }
+      : undefined
   );
   const tickLen = halfW + (isReportSheet ? 15 : 22);
   const tickX = mid.x + tickUx * tickLen;
@@ -2632,6 +2639,8 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
   tunnelDriveDirection?: number;
   isSelected?: boolean;
   isCompactStrip?: boolean;
+  horizontalContinuousStrip?: boolean;
+  isVerticalShaft?: boolean;
   onClick?: (e: React.MouseEvent<SVGGElement>) => void;
 }> = ({
   feature,
@@ -2639,6 +2648,8 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
   tunnelDriveDirection = 45,
   isSelected = false,
   isCompactStrip = false,
+  horizontalContinuousStrip = false,
+  isVerticalShaft = false,
   onClick,
 }) => {
   if (feature.points.length < 2) return null;
@@ -2658,7 +2669,10 @@ export const FieldStructuralFeatureSvgElement: React.FC<{
     feature.points,
     feature.panel,
     feature.dipDirection,
-    tunnelDriveDirection
+    tunnelDriveDirection,
+    horizontalContinuousStrip
+      ? { horizontalContinuousStrip: true, isVerticalShaft }
+      : undefined
   );
 
   // Compute an inline label point along the feature at 64% arc length (away from the 50% dip tick)

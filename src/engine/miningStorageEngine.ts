@@ -10,6 +10,10 @@ import {
   MiningDrillHoleRecord,
   MiningCoreRun,
   MiningAssayInterval,
+  ExplorationMeterSplit,
+  ExplorationGeologyNoteBlock,
+  ExplorationAssayColumn,
+  ExplorationLegendItem,
 } from '../types/mining';
 import {
   loadHighCapacityCollection,
@@ -406,6 +410,75 @@ export function sanitizeMiningDrillHole(raw: Partial<MiningDrillHoleRecord>): Mi
       }))
     : [];
 
+  const meterSplits: ExplorationMeterSplit[] = Array.isArray(raw.meterSplits)
+    ? raw.meterSplits.filter(Boolean).map((m, idx) => ({
+        ...m,
+        id: m?.id || `SPLIT-${idx + 1}`,
+        fromDepthM: Number(m?.fromDepthM ?? idx),
+        toDepthM: Number(m?.toDepthM ?? idx + 1),
+        coreRecoveryPercent:
+          m?.coreRecoveryPercent === null || m?.coreRecoveryPercent === undefined
+            ? null
+            : Number(m.coreRecoveryPercent),
+        rqdPercent:
+          m?.rqdPercent === null || m?.rqdPercent === undefined
+            ? null
+            : Number(m.rqdPercent),
+        sampleNo: m?.sampleNo || '',
+        assayAuPpm:
+          m?.assayAuPpm === null || m?.assayAuPpm === undefined ? null : Number(m.assayAuPpm),
+        assayRptAuPpm:
+          m?.assayRptAuPpm === null || m?.assayRptAuPpm === undefined
+            ? null
+            : Number(m.assayRptAuPpm),
+        assayAsPpm:
+          m?.assayAsPpm === null || m?.assayAsPpm === undefined ? null : Number(m.assayAsPpm),
+        assayValues:
+          m?.assayValues && typeof m.assayValues === 'object' ? { ...m.assayValues } : undefined,
+        lithStrucSymbols: Array.isArray(m?.lithStrucSymbols) ? m.lithStrucSymbols : [],
+        lithDipDeg: m?.lithDipDeg !== undefined ? Number(m.lithDipDeg) : 55,
+        faultTag: m?.faultTag || '',
+        minAltText: m?.minAltText || '',
+        minAltColorHex: m?.minAltColorHex || '',
+        minAltSymbols: Array.isArray(m?.minAltSymbols) ? m.minAltSymbols : [],
+        totalSulphidePercent:
+          m?.totalSulphidePercent === null || m?.totalSulphidePercent === undefined
+            ? null
+            : Number(m.totalSulphidePercent),
+        summaryCode: m?.summaryCode || '',
+        isSummaryFaultBand: Boolean(m?.isSummaryFaultBand),
+        recoveryGroupLabel: m?.recoveryGroupLabel || '',
+      }))
+    : [];
+
+  const geologyNoteBlocks: ExplorationGeologyNoteBlock[] = Array.isArray(raw.geologyNoteBlocks)
+    ? raw.geologyNoteBlocks.filter(Boolean).map((g, idx) => ({
+        ...g,
+        id: g?.id || `GNOTE-${idx + 1}`,
+        fromDepthM: Number(g?.fromDepthM ?? 0),
+        toDepthM: Number(g?.toDepthM ?? 1),
+        noteText: g?.noteText || '',
+        assemblageFormula: g?.assemblageFormula || '',
+        assemblageDepthM: g?.assemblageDepthM !== undefined ? Number(g.assemblageDepthM) : undefined,
+        structuralReading: g?.structuralReading || '',
+        structuralDepthM: g?.structuralDepthM !== undefined ? Number(g.structuralDepthM) : undefined,
+        showTopDivider: Boolean(g?.showTopDivider),
+        showBottomDivider: Boolean(g?.showBottomDivider),
+        showExtentArrow: Boolean(g?.showExtentArrow),
+        coreSketch: g?.coreSketch
+          ? {
+              depthM: Number(g.coreSketch.depthM ?? g?.fromDepthM ?? 0),
+              title: g.coreSketch.title || '',
+              imageDataUrl: g.coreSketch.imageDataUrl || '',
+              presetKind: g.coreSketch.presetKind,
+              captionLabels: Array.isArray(g.coreSketch.captionLabels)
+                ? g.coreSketch.captionLabels
+                : [],
+            }
+          : undefined,
+      }))
+    : [];
+
   return {
     id: raw.id || `DH-${Date.now().toString(36).toUpperCase()}`,
     projectId: raw.projectId || 'PRJ-MIN-001',
@@ -430,6 +503,31 @@ export function sanitizeMiningDrillHole(raw: Partial<MiningDrillHoleRecord>): Mi
     targetOreZone: raw.targetOreZone || '',
     cutOffGrade: Number(raw.cutOffGrade ?? 1.5),
     primaryGradeUnit: raw.primaryGradeUnit || 'g/t Au',
+    organizationName: raw.organizationName || raw.miningCompany || 'EXPLORATION DIVISION',
+    projectName: raw.projectName || raw.targetOreZone || '',
+    prospectName: raw.prospectName || '',
+    sheetLogDate: raw.sheetLogDate || raw.startDate || today,
+    samplePrefix: raw.samplePrefix || '',
+    sheetNumberOverride: raw.sheetNumberOverride,
+    totalSheetsOverride: raw.totalSheetsOverride,
+    orientedCoreFromM:
+      raw.orientedCoreFromM === null || raw.orientedCoreFromM === undefined
+        ? null
+        : Number(raw.orientedCoreFromM),
+    sheetRemarks: raw.sheetRemarks || '',
+    geostatNote:
+      raw.geostatNote ||
+      'NOTE: CORE SAMPLED ON EVEN ONE METER SPLITS TO SATISFY GEOSTATISTICAL REQUIREMENTS.',
+    mineralProfile: raw.mineralProfile || 'GOLD_OROGENIC',
+    assayHeaderUnit: raw.assayHeaderUnit || 'P.P.M.',
+    assayColumns: Array.isArray(raw.assayColumns)
+      ? (raw.assayColumns as ExplorationAssayColumn[])
+      : undefined,
+    legendItems: Array.isArray(raw.legendItems)
+      ? (raw.legendItems as ExplorationLegendItem[])
+      : undefined,
+    meterSplits,
+    geologyNoteBlocks,
     runs,
     assayIntervals,
     coreBoxPhotos,
@@ -495,6 +593,24 @@ export function createMiningDrillHole(partial: Partial<MiningDrillHoleRecord>): 
     targetOreZone: partial.targetOreZone || '',
     cutOffGrade: partial.cutOffGrade ?? 1.5,
     primaryGradeUnit: partial.primaryGradeUnit || 'g/t Au',
+    organizationName: partial.organizationName || partial.miningCompany || 'EXPLORATION DIVISION',
+    projectName: partial.projectName || partial.targetOreZone || '',
+    prospectName: partial.prospectName || '',
+    sheetLogDate: partial.sheetLogDate || partial.startDate || new Date().toISOString().slice(0, 10),
+    samplePrefix: partial.samplePrefix || '',
+    sheetNumberOverride: partial.sheetNumberOverride,
+    totalSheetsOverride: partial.totalSheetsOverride,
+    orientedCoreFromM: partial.orientedCoreFromM ?? null,
+    sheetRemarks: partial.sheetRemarks || '',
+    geostatNote:
+      partial.geostatNote ||
+      'NOTE: CORE SAMPLED ON EVEN ONE METER SPLITS TO SATISFY GEOSTATISTICAL REQUIREMENTS.',
+    mineralProfile: partial.mineralProfile || 'GOLD_OROGENIC',
+    assayHeaderUnit: partial.assayHeaderUnit || 'P.P.M.',
+    assayColumns: partial.assayColumns,
+    legendItems: partial.legendItems,
+    meterSplits: partial.meterSplits || [],
+    geologyNoteBlocks: partial.geologyNoteBlocks || [],
     runs: partial.runs || [],
     assayIntervals: partial.assayIntervals || [],
     coreBoxPhotos: partial.coreBoxPhotos || [],

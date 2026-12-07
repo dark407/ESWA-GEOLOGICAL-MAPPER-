@@ -3,19 +3,23 @@ import {
   BoreholeRecord,
   CoreRunRecord,
   CoreBoxPhotoRecord,
+  StrataLayerRecord,
+  SptSampleRecord,
   calculateRunMetrics,
   calculateBoreholeSummary,
+  calculateSptNValue,
+  hasSptEnabled,
   getRqdBadgeColor,
   WEATHERING_GRADES,
   STRENGTH_GRADES,
   COMMON_LITHOLOGIES,
+  FIELD_STRATA_PRESETS,
   CORE_DIAMETERS,
   DRILLING_METHODS,
   loadBoreholeRecordsFromStorage,
   saveBoreholeRecordsToStorage,
-  createDefaultBorehole,
   createEmptyBorehole,
-  getActiveBoreholeId,
+  createFieldBorelogReferenceExample,
   setActiveBoreholeId,
 } from '../engine/coreLoggingEngine';
 import { IndustryMode } from '../types/tunnel';
@@ -24,12 +28,9 @@ import {
   syncCoreLogForAiTraining,
 } from '../engine/userCloudAndPackageEngine';
 import { syncEngineeringModuleRecord } from '../engine/engineeringPersistenceEngine';
-import {
-  CoreLogReportModal,
-} from './CoreLogReportModal';
-import {
-  CoreDataAndStorageModal,
-} from './CoreDataAndStorageModal';
+import { CoreLogReportModal } from './CoreLogReportModal';
+import { CoreDataAndStorageModal } from './CoreDataAndStorageModal';
+import { FieldBorelogGraphicColumn } from './FieldBorelogGraphicColumn';
 import { EswaAppBackgroundWatermark } from './EswaBrandIdentity';
 import { useTheme } from '../context/ThemeContext';
 import {
@@ -39,21 +40,16 @@ import {
   Edit2,
   Camera,
   ShieldCheck,
-  Info,
   Upload,
   ChevronDown,
   Printer,
   PenTool,
   X,
   Database,
-  Sparkles,
   Layers,
-  Activity,
-  FileText,
   Flame,
   ShieldAlert,
-  CheckCircle2,
-  Target,
+  FileSpreadsheet,
 } from 'lucide-react';
 
 export function createNatmExampleBorehole(): BoreholeRecord {
@@ -711,11 +707,13 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
     loggedBy: '',
     startDate: new Date().toISOString().split('T')[0],
     waterTableDepth: '',
+    includeSpt: false,
   });
 
   // Run editing state
   const [editingRun, setEditingRun] = useState<CoreRunRecord | null>(null);
   const [isRunModalOpen, setIsRunModalOpen] = useState(false);
+  const [selectedDepthM, setSelectedDepthM] = useState<number | null>(null);
 
   // Photo editing state
   const [editingPhoto, setEditingPhoto] = useState<CoreBoxPhotoRecord | null>(null);
@@ -772,8 +770,16 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
 
   const blankFallbackBorehole = useMemo(() => createEmptyBorehole('BH-01'), []);
   const currentBorehole = boreholes.find((b) => b.id === activeBoreholeIdState) || boreholes[0] || blankFallbackBorehole;
+  const isSptEnabled = hasSptEnabled(currentBorehole);
   const summary = calculateBoreholeSummary(currentBorehole);
   const rqdBadge = getRqdBadgeColor(summary.overallRqdRating);
+
+  const handleToggleSptMode = (enabled: boolean) => {
+    updateBorehole({
+      ...currentBorehole,
+      includeSpt: enabled,
+    });
+  };
 
   // Switch active borehole
   const handleSelectBorehole = (id: string) => {
@@ -783,22 +789,22 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
     } catch {}
   };
 
-  // Load Authentic Example Borehole for active mode
-  const handleLoadExampleCoreLog = () => {
-    const example =
+  // Load Sample Log (adapts to current SPT mode: Rock Core Only vs Field Borelog + SPT)
+  const handleLoadFieldBorelogSample = (forceSptSample?: boolean) => {
+    const useSptSample = typeof forceSptSample === 'boolean' ? forceSptSample : isSptEnabled;
+    const sample =
       activeIndustryMode === 'MINING'
         ? createMiningExampleBorehole()
         : activeIndustryMode === 'TBM'
         ? createTbmExampleBorehole()
+        : useSptSample
+        ? createFieldBorelogReferenceExample()
         : createNatmExampleBorehole();
-    const filtered = boreholes.filter((b) => b.id !== example.id);
-    const nextList = [example, ...filtered];
-    setBoreholes(nextList);
-    setActiveBoreholeIdState(example.id);
-    try {
-      localStorage.setItem(getModeStorageKey(activeIndustryMode), JSON.stringify(nextList));
-      localStorage.setItem(getModeActiveIdKey(activeIndustryMode), example.id);
-    } catch {}
+    const filtered = boreholes.filter((b) => b.id !== sample.id);
+    const nextList = [sample, ...filtered];
+    persistBoreholesForMode(nextList, sample.id);
+    setActiveBoreholeIdState(sample.id);
+    setActiveTab('runs');
   };
 
   // Live length-weighted ore intercept compositor for underground mining
@@ -869,6 +875,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
       loggedBy: activeGeologistProfile?.name || currentBorehole.loggedBy || '',
       startDate: new Date().toISOString().split('T')[0],
       waterTableDepth: '',
+      includeSpt: isSptEnabled,
     });
     setIsCreateBoreholeModalOpen(true);
   };
@@ -878,6 +885,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
     if (e) e.preventDefault();
     const customId = newBoreholeForm.boreholeId.trim() || `BH-${boreholes.length + 1}`;
     const newBh = createEmptyBorehole(customId);
+    newBh.includeSpt = newBoreholeForm.includeSpt;
     newBh.projectName = newBoreholeForm.projectName.trim() || 'Tunnel Project';
     newBh.tunnelName = newBoreholeForm.tunnelName.trim();
     newBh.chainageLabel = newBoreholeForm.chainageLabel.trim();
@@ -886,6 +894,8 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
     newBh.azimuthDeg = Number(newBoreholeForm.azimuthDeg) || 0;
     newBh.coreDiameter = newBoreholeForm.coreDiameter;
     newBh.drillingMethod = newBoreholeForm.drillingMethod;
+    newBh.boreType = newBoreholeForm.drillingMethod;
+    newBh.boreDiameterMm = newBoreholeForm.coreDiameter;
     newBh.drillingContractor = newBoreholeForm.drillingContractor.trim();
     newBh.pmcConsultant = newBoreholeForm.pmcConsultant.trim();
     newBh.clientEmployer = newBoreholeForm.clientEmployer.trim();
@@ -1008,6 +1018,114 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
     } catch {
       // Non-blocking telemetry
     }
+  };
+
+  // Strata Layer CRUD Handlers
+  const handleAddStrataLayer = () => {
+    const existing = [...(currentBorehole.strataLayers || [])].sort((a, b) => a.depthFrom - b.depthFrom);
+    const last = existing[existing.length - 1];
+    const depthFrom = last ? Number(last.depthTo.toFixed(2)) : 0.0;
+    const depthTo = Number((depthFrom + 1.5).toFixed(2));
+    const defaultPreset = existing.length === 0 ? FIELD_STRATA_PRESETS[0] : FIELD_STRATA_PRESETS[2];
+    const nextLayer: StrataLayerRecord = {
+      id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      depthFrom,
+      depthTo,
+      thickness: Number((depthTo - depthFrom).toFixed(2)),
+      soilOrRockName: defaultPreset.name,
+      visualDescription: defaultPreset.name,
+      profileColor: defaultPreset.color,
+      patternType: defaultPreset.pattern,
+    };
+    updateBorehole({
+      ...currentBorehole,
+      strataLayers: [...existing, nextLayer],
+    });
+  };
+
+  const handleUpdateStrataLayer = (id: string, patch: Partial<StrataLayerRecord>) => {
+    const next = (currentBorehole.strataLayers || [])
+      .map((st) => {
+        if (st.id !== id) return st;
+        const merged: StrataLayerRecord = { ...st, ...patch };
+        merged.thickness = Number(Math.max(0, (merged.depthTo || 0) - (merged.depthFrom || 0)).toFixed(2));
+        return merged;
+      })
+      .sort((a, b) => a.depthFrom - b.depthFrom);
+    updateBorehole({
+      ...currentBorehole,
+      strataLayers: next,
+    });
+  };
+
+  const handleDeleteStrataLayer = (id: string) => {
+    updateBorehole({
+      ...currentBorehole,
+      strataLayers: (currentBorehole.strataLayers || []).filter((st) => st.id !== id),
+    });
+  };
+
+  // SPT & Sample Test CRUD Handlers
+  const handleAddSptRecord = (category: 'DS' | 'UDS' | 'CR') => {
+    const existing = [...(currentBorehole.sptTests || [])].sort((a, b) => a.depthM - b.depthM);
+    const last = existing[existing.length - 1];
+    const nextDepth = last ? Number((last.depthM + 1.5).toFixed(2)) : 1.5;
+
+    let nextNumber = 'CR';
+    if (category === 'DS') {
+      const dsCount = existing.filter((s) => s.sampleCategory === 'DS').length;
+      nextNumber = String(dsCount + 1);
+    } else if (category === 'UDS') {
+      const udsCount = existing.filter((s) => s.sampleCategory === 'UDS').length;
+      nextNumber = `UDS-${udsCount + 1}`;
+    }
+
+    const nextTest: SptSampleRecord = {
+      id: `spt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      depthM: nextDepth,
+      sampleCategory: category,
+      sampleNumber: nextNumber,
+      sampleWeightKg: category === 'CR' ? null : 0.5,
+      blows0to15: category === 'CR' ? null : 0,
+      blows15to30: category === 'CR' ? null : 0,
+      blows30to45: category === 'CR' ? null : 0,
+      nValue: category === 'CR' ? null : 0,
+      isRefusal: false,
+      refusalNotation: '',
+      corePiecesNote: category === 'CR' ? '(small pieces)' : '',
+    };
+
+    updateBorehole({
+      ...currentBorehole,
+      sptTests: [...existing, nextTest].sort((a, b) => a.depthM - b.depthM),
+    });
+  };
+
+  const handleUpdateSptRecord = (id: string, patch: Partial<SptSampleRecord>) => {
+    const next = (currentBorehole.sptTests || [])
+      .map((sp) => {
+        if (sp.id !== id) return sp;
+        const merged: SptSampleRecord = { ...sp, ...patch };
+        if (merged.sampleCategory === 'CR') {
+          merged.nValue = null;
+          merged.isRefusal = false;
+        } else {
+          merged.nValue = calculateSptNValue(merged.blows15to30, merged.blows30to45, merged.isRefusal);
+        }
+        return merged;
+      })
+      .sort((a, b) => a.depthM - b.depthM);
+    updateBorehole({
+      ...currentBorehole,
+      sptTests: next,
+    });
+  };
+
+  const handleDeleteSptRecord = (id: string) => {
+    updateBorehole({
+      ...currentBorehole,
+      sptTests: (currentBorehole.sptTests || []).filter((sp) => sp.id !== id),
+    });
   };
 
   // Add / Edit Photo helpers
@@ -1298,65 +1416,71 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
           <button
             type="button"
             onClick={() => setIsReportOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-slate-950 shadow-md transition-all cursor-pointer active:scale-95"
-            title="Generate &amp; Print Full Geotechnical Core Strip Log Report (A4)"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-sm transition-all cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
+            title={isSptEnabled ? 'Preview & Export Field Borelog Report (A4)' : 'Preview & Export Core Log Report (A4)'}
           >
             <Printer className="w-4 h-4 text-slate-950" />
-            <span className="font-extrabold">Generate Report (A4)</span>
+            <span className="font-extrabold">{isSptEnabled ? 'Field Borelog (A4)' : 'Core Log Report (A4)'}</span>
           </button>
         </div>
       </header>
 
       {/* Geotechnical Summary Metrics Strip */}
-      <div className="relative z-20 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-4 py-2 shrink-0 flex items-center justify-between gap-3 overflow-x-auto text-xs text-slate-300 shadow-md">
-        <div className="flex items-center gap-4 shrink-0">
+      <div className="relative z-20 bg-slate-900 border-b border-slate-800 px-4 py-2 shrink-0 flex items-center justify-between gap-3 overflow-x-auto text-xs text-slate-300">
+        <div className="flex items-center gap-4 shrink-0 font-mono tabular-nums">
           <div className="flex items-center gap-1.5">
-            <span className="text-slate-400 uppercase font-bold text-[10.5px]">Total Drilled:</span>
-            <span className="font-mono font-black text-slate-100 text-sm">
-              {summary.totalDrilledDepth.toFixed(2)} m
+            <span className="text-slate-400 uppercase font-sans font-bold text-[10.5px]">Depth</span>
+            <span className="font-black text-slate-100 text-sm">{summary.totalDrilledDepth.toFixed(2)} m</span>
+          </div>
+
+          <span className="text-slate-700">|</span>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400 uppercase font-sans font-bold text-[10.5px]">
+              {isSptEnabled ? 'Strata' : 'Runs'}
+            </span>
+            <span className="font-black text-slate-100">
+              {isSptEnabled ? summary.strataCount : summary.runCount}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <span className="text-slate-400 uppercase font-bold text-[10.5px]">TCR:</span>
-            <span className="font-mono font-black text-slate-100 text-sm">{summary.averageTcr.toFixed(1)}%</span>
-            <span className="text-[10.5px] font-semibold text-slate-400">({summary.totalCoreRecovered.toFixed(2)}m)</span>
-          </div>
+          {isSptEnabled && (
+            <>
+              <span className="text-slate-700">|</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-400 uppercase font-sans font-bold text-[10.5px]">SPT</span>
+                <span className="font-black text-amber-400">
+                  {summary.sptCount} ({summary.maxNValue !== null ? `Max N=${summary.maxNValue}` : 'No N'}
+                  {summary.averageNValue !== null ? ` / Avg ${summary.averageNValue}` : ''})
+                </span>
+              </div>
+            </>
+          )}
+
+          <span className="text-slate-700">|</span>
 
           <div className="flex items-center gap-1.5">
-            <span className="text-slate-400 uppercase font-bold text-[10.5px]">RQD:</span>
-            <span className="font-mono font-black text-slate-100 text-sm">{summary.averageRqd.toFixed(1)}%</span>
-            <span
-              className={`px-1.5 py-0.2 rounded text-[10px] font-black border ${rqdBadge.bg} ${rqdBadge.text} ${rqdBadge.border}`}
-            >
-              {summary.overallRqdRating}
-            </span>
+            <span className="text-slate-400 uppercase font-sans font-bold text-[10.5px]">CRR</span>
+            <span className="font-black text-emerald-400">{summary.averageTcr.toFixed(1)}%</span>
           </div>
 
-          <div className="hidden sm:flex items-center gap-1.5">
-            <span className="text-slate-400 uppercase font-bold text-[10.5px]">Dominant Rock:</span>
-            <span className="font-bold text-slate-200">{summary.dominantLithology}</span>
-            <span className="px-1.5 py-0.2 rounded bg-slate-800 text-[10.5px] font-bold text-slate-300 border border-slate-700">
-              {summary.dominantWeathering}
-            </span>
-          </div>
+          <span className="text-slate-700">|</span>
 
-          <div className="hidden md:flex items-center gap-1.5">
-            <span className="text-slate-400 uppercase font-bold text-[10.5px]">Runs:</span>
-            <span className="font-mono font-black text-slate-200">{summary.runCount}</span>
-            <span className="text-slate-400 uppercase font-bold text-[10.5px] ml-2">Boxes:</span>
-            <span className="font-mono font-black text-slate-200">{summary.boxCount}</span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400 uppercase font-sans font-bold text-[10.5px]">RQD</span>
+            <span className="font-black text-sky-400">{summary.averageRqd.toFixed(1)}%</span>
+            <span className={`text-[10px] font-sans font-bold ${rqdBadge.text}`}>({summary.overallRqdRating})</span>
           </div>
         </div>
 
-        {/* Tab Switcher Pills - Hole Details is FIRST */}
-        <div className="flex items-center gap-1 bg-slate-950/80 p-1 rounded-lg shrink-0 border border-slate-800">
+        {/* Tab Switcher */}
+        <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg shrink-0 border border-slate-800">
           <button
             type="button"
             onClick={() => setActiveTab('metadata')}
-            className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer ${
+            className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'metadata'
-                ? 'bg-orange-500 text-slate-950 font-black shadow-md'
+                ? 'bg-amber-400 text-slate-950 font-black'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/60 font-semibold'
             }`}
           >
@@ -1365,31 +1489,33 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
           <button
             type="button"
             onClick={() => setActiveTab('runs')}
-            className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer ${
+            className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'runs'
-                ? 'bg-orange-500 text-slate-950 font-black shadow-md'
+                ? 'bg-amber-400 text-slate-950 font-black'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/60 font-semibold'
             }`}
           >
-            Core Runs ({currentBorehole.runs.length})
+            {isSptEnabled
+              ? `Field Borelog (${(currentBorehole.strataLayers?.length || 0) + (currentBorehole.sptTests?.length || 0) + currentBorehole.runs.length})`
+              : `Core & Strata Log (${currentBorehole.runs.length + (currentBorehole.strataLayers?.length || 0)})`}
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('visual')}
-            className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer ${
+            className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'visual'
-                ? 'bg-orange-500 text-slate-950 font-black shadow-md'
+                ? 'bg-amber-400 text-slate-950 font-black'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/60 font-semibold'
             }`}
           >
-            Visual Strip Log
+            {isSptEnabled ? 'Visual Field Borelog' : 'Visual Core Strip'}
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('photos')}
-            className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer ${
+            className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'photos'
-                ? 'bg-orange-500 text-slate-950 font-black shadow-md'
+                ? 'bg-amber-400 text-slate-950 font-black'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/60 font-semibold'
             }`}
           >
@@ -1398,87 +1524,141 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
           <button
             type="button"
             onClick={() => setActiveTab('signoff')}
-            className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer ${
+            className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'signoff'
-                ? 'bg-orange-500 text-slate-950 font-black shadow-md'
+                ? 'bg-amber-400 text-slate-950 font-black'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/60 font-semibold'
             }`}
           >
-            Tri-Party Sign-Off
+            Sign-Off
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('storage')}
-            className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'storage'
-                ? 'bg-orange-500 text-slate-950 font-black shadow-md'
+                ? 'bg-amber-400 text-slate-950 font-black'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/60 font-semibold'
             }`}
           >
-            <Database className="w-3.5 h-3.5 text-amber-400" />
+            <Database className="w-3.5 h-3.5" />
             <span>Data &amp; Storage ({boreholes.length})</span>
           </button>
         </div>
       </div>
 
       {/* Main Workspace Body */}
-      <main className="relative z-10 flex-1 overflow-y-auto p-4 sm:p-6 no-scrollbar text-slate-100">
-        {/* TAB 1: CORE RUNS SHEET */}
+      <main className="relative z-10 flex-1 overflow-y-auto p-4 sm:p-5 no-scrollbar text-slate-100">
+        {/* TAB 1: LOGGING WORKSPACE (CORE DRILLING + OPTIONAL STRATA & SPT) */}
         {activeTab === 'runs' && (
-          <div className="space-y-4 max-w-7xl mx-auto text-slate-100">
-            <div className="flex items-center justify-between">
+          <div className="space-y-4 max-w-[1600px] mx-auto text-slate-100">
+            {/* Toolbar Header */}
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 border border-slate-800 rounded-xl px-4 py-3">
               <div>
                 <h2 className="text-base font-black text-slate-100 flex items-center gap-2">
+                  <FileSpreadsheet className="w-4 h-4 text-amber-400" />
                   <span>
                     {activeIndustryMode === 'MINING'
-                      ? 'Underground Exploration Diamond Core Log (DDH)'
+                      ? 'Underground Exploration Diamond Core Log'
                       : activeIndustryMode === 'TBM'
-                      ? 'TBM Ahead-of-Cutterhead Probe Borehole Log'
-                      : activeIndustryMode === 'SURFACE_MAPPING'
-                      ? 'Surface & Geotechnical Investigation Core Log'
-                      : 'Geotechnical Civil Tunnel Core Run Log'}
-                  </span>
-                  <span className="text-xs font-bold text-slate-400">
-                    {activeIndustryMode === 'MINING'
-                      ? '(JORC / NI 43-101 compliant assay, alteration & oriented core schedule)'
-                      : activeIndustryMode === 'TBM'
-                      ? '(DAUB / ITA standard horizontal probe boreability & hazard profiling)'
-                      : activeIndustryMode === 'SURFACE_MAPPING'
-                      ? '(ISO 22475-1 / ASTM D2113 surface outcrop & borehole log)'
-                      : '(ISO 22475-1 / ASTM D2113 continuous geotech evaluation)'}
+                      ? 'TBM Probe & Geotechnical Core Log'
+                      : isSptEnabled
+                      ? 'Unified Field Borelog (Soil Strata · SPT Blows · Core Drilling)'
+                      : 'Geotechnical Core Logging (Core Drilling CRR/RQD · Lithology Strata)'}
                   </span>
                 </h2>
-                <p className="text-xs text-slate-400 font-semibold mt-0.5">
-                  {activeIndustryMode === 'MINING'
-                    ? 'Track downhole From–To lithology, alteration intensity (1–5), sulfide mineralogy, assay grades, QA/QC, and oriented core angles.'
-                    : activeIndustryMode === 'TBM'
-                    ? 'Track cutterhead ahead-of-face probe hardness (UCS MPa), Cerchar Abrasivity (CAI), quartz content, water inflow, and hazard shears.'
-                    : 'Enter drilled depth, core recovery, and sound core pieces (≥100mm) for instant TCR & RQD calculation.'}
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {isSptEnabled
+                    ? 'SPT workflow enabled: N-Value auto-computes from (15–30 cm) + (30–45 cm) blows and plots live alongside Core CRR/RQD.'
+                    : 'Core drilling workflow active (SPT hidden). Enable SPT anytime if soil penetration tests and N-value charts are required.'}
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Optional SPT Mode Toggle Switch */}
+                <button
+                  type="button"
+                  onClick={() => handleToggleSptMode(!isSptEnabled)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    isSptEnabled
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/60 hover:bg-amber-500/30'
+                      : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700 hover:text-white'
+                  }`}
+                  title="SPT is optional per borehole. Toggle ON to log SPT blow counts, DS/UDS samples, and export the 17-column Field Borelog."
+                >
+                  <span className={`w-2 h-2 rounded-full ${isSptEnabled ? 'bg-amber-400' : 'bg-slate-500'}`} />
+                  <span>{isSptEnabled ? 'SPT Enabled (Optional ✓)' : '+ Enable SPT Logging'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleLoadFieldBorelogSample()}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                  title={isSptEnabled ? 'Load standard 40.30m Bore #2 SPT + Core sample' : 'Load diamond rock core sample'}
+                >
+                  <Layers className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{isSptEnabled ? 'Load 40.3m SPT Sample' : 'Load Core Sample'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleAddStrataLayer}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Strata</span>
+                </button>
+
+                {isSptEnabled && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleAddSptRecord('DS')}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add SPT (DS)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddSptRecord('UDS')}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add UDS</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddSptRecord('CR')}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add CR Note</span>
+                    </button>
+                  </>
+                )}
+
                 <button
                   type="button"
                   onClick={handleOpenAddRun}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 border border-amber-300 shadow-sm transition-all cursor-pointer active:scale-95"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 border border-amber-300 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Plus className="w-4 h-4 text-slate-950" />
-                  <span className="font-extrabold">Add Run #{currentBorehole.runs.length + 1}</span>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Core Run #{currentBorehole.runs.length + 1}</span>
                 </button>
               </div>
             </div>
 
             {/* MINING LIVE COMPOSITOR BANNER */}
             {activeIndustryMode === 'MINING' && oreComposite && (
-              <div className="bg-amber-950/60 border border-amber-500/60 p-3 rounded-xl flex flex-wrap items-center justify-between gap-3 shadow-md text-slate-100">
+              <div className="bg-amber-950/60 border border-amber-500/60 p-3 rounded-xl flex flex-wrap items-center justify-between gap-3 text-slate-100">
                 <div className="flex items-center gap-3">
-                  <div className="px-2.5 py-1.5 bg-amber-500 text-slate-950 font-black text-xs rounded-lg uppercase tracking-wider flex items-center gap-1.5 shadow-xs border border-amber-400">
+                  <div className="px-2.5 py-1.5 bg-amber-500 text-slate-950 font-black text-xs rounded-lg uppercase tracking-wider flex items-center gap-1.5 border border-amber-400">
                     <Flame className="w-4 h-4 text-slate-950" />
                     <span>Ore Intercept Compositor</span>
                   </div>
                   <div>
-                    <div className="text-sm font-black text-amber-300 font-mono">
+                    <div className="text-sm font-black text-amber-300 font-mono tabular-nums">
                       {oreComposite.length.toFixed(1)}m @ {oreComposite.weightedGrade} {oreComposite.unit} (From {oreComposite.from.toFixed(2)}m to {oreComposite.to.toFixed(2)}m)
                     </div>
                     <div className="text-[11px] text-slate-300 font-bold">
@@ -1486,359 +1666,621 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-1 rounded-md bg-emerald-950 text-emerald-300 border border-emerald-500 font-mono font-black text-xs">
-                    MUCK ROUTE: MILL FEED (HIGH-GRADE)
-                  </span>
-                </div>
               </div>
             )}
 
             {/* TBM PROBE HAZARD BANNER */}
             {activeIndustryMode === 'TBM' && tbmProbeSummary && (
-              <div className="bg-indigo-950/60 border border-indigo-500/60 p-3 rounded-xl flex flex-wrap items-center justify-between gap-3 shadow-md text-slate-100">
+              <div className="bg-indigo-950/60 border border-indigo-500/60 p-3 rounded-xl flex flex-wrap items-center justify-between gap-3 text-slate-100">
                 <div className="flex items-center gap-3">
-                  <div className="px-2.5 py-1.5 bg-indigo-600 text-white font-black text-xs rounded-lg uppercase tracking-wider flex items-center gap-1.5 shadow-xs">
+                  <div className="px-2.5 py-1.5 bg-indigo-600 text-white font-black text-xs rounded-lg uppercase tracking-wider flex items-center gap-1.5">
                     <ShieldAlert className="w-4 h-4 text-white" />
                     <span>Ahead Probe Hazard Profile</span>
                   </div>
-                  <div>
-                    <div className="text-sm font-black text-indigo-300 font-mono">
-                      {tbmProbeSummary.totalAhead}m Ahead of Cutterhead · Mean RQD: {tbmProbeSummary.avgRqd}% · Alignment Dip: +2.0°
-                    </div>
-                    <div className="text-[11px] text-slate-300 font-bold">
-                      Critical Hazard Zone: <strong className="text-rose-400 font-black">Zone 22.0m–32.0m Water-Bearing Fault Shear (4.8 bar water ingress)</strong>
-                    </div>
+                  <div className="text-sm font-black text-indigo-300 font-mono tabular-nums">
+                    {tbmProbeSummary.totalAhead}m Ahead of Cutterhead · Mean RQD: {tbmProbeSummary.avgRqd}%
                   </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-1 rounded-md bg-rose-950 text-rose-300 border border-rose-500 font-mono font-black text-xs">
-                    ACTION: PRE-EXCAVATION GROUTING
-                  </span>
                 </div>
               </div>
             )}
 
-            {/* Table Container */}
-            <div className="bg-slate-900/90 backdrop-blur-md rounded-xl shadow-xl border border-slate-800 overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs text-slate-200">
-                  <thead>
-                    <tr className="bg-slate-950 text-slate-400 font-black uppercase text-[10px] border-b border-slate-800 tracking-wider">
-                      <th className="py-2.5 px-3 text-center w-10">#</th>
-                      <th className="py-2.5 px-3 text-center">From (m)</th>
-                      <th className="py-2.5 px-3 text-center">To (m)</th>
-                      <th className="py-2.5 px-3 text-center">Len (m)</th>
-                      <th className="py-2.5 px-3 text-center">Lithology</th>
-                      {activeIndustryMode === 'MINING' ? (
-                        <>
-                          <th className="py-2.5 px-3 text-center">Alteration &amp; Sulfide %</th>
-                          <th className="py-2.5 px-3 text-center">Sample ID</th>
-                          <th className="py-2.5 px-3 text-center">QA/QC Type</th>
-                          <th className="py-2.5 px-3 text-center">Assay Grade</th>
-                          <th className="py-2.5 px-3 text-center">Oriented (α / β)</th>
-                          <th className="py-2.5 px-3 text-center">RQD %</th>
-                          <th className="py-2.5 px-3">Geological Observations</th>
-                        </>
-                      ) : activeIndustryMode === 'TBM' ? (
-                        <>
-                          <th className="py-2.5 px-3 text-center">Hardness (UCS)</th>
-                          <th className="py-2.5 px-3 text-center">Cerchar CAI / Qz%</th>
-                          <th className="py-2.5 px-3 text-center">Water Inflow</th>
-                          <th className="py-2.5 px-3 text-center">TCR %</th>
-                          <th className="py-2.5 px-3 text-center">RQD %</th>
-                          <th className="py-2.5 px-3">Ahead Hazard Diagnosis</th>
-                        </>
-                      ) : (
-                        <>
-                          <th className="py-2.5 px-3 text-center">Recovered (m)</th>
-                          <th className="py-2.5 px-3 text-center">TCR %</th>
-                          <th className="py-2.5 px-3 text-center">≥10cm (m)</th>
-                          <th className="py-2.5 px-3 text-center">RQD %</th>
-                          <th className="py-2.5 px-3 text-center">Rating</th>
-                          <th className="py-2.5 px-3 text-center">Wth</th>
-                          <th className="py-2.5 px-3 text-center">Strength</th>
-                          <th className="py-2.5 px-3 text-center">Box</th>
-                          <th className="py-2.5 px-3">Discontinuities / Remarks</th>
-                        </>
-                      )}
-                      <th className="py-2.5 px-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/80">
-                    {currentBorehole.runs.map((run) => {
-                      const ratingColor = getRqdBadgeColor(run.rqdRating);
-                      return (
-                        <tr
-                          key={run.id}
-                          className="hover:bg-slate-800/40 transition-colors"
-                        >
-                          <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-200">
-                            {run.runNumber}
-                          </td>
-                          <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-200">{run.depthFrom.toFixed(2)}</td>
-                          <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-200">{run.depthTo.toFixed(2)}</td>
-                          <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-200">
-                            {run.runLength.toFixed(2)}
-                          </td>
-                          <td className="py-2.5 px-3 text-center">
-                            <span
-                              className="inline-block px-2 py-0.5 rounded text-[11px] font-bold"
-                              style={{
-                                backgroundColor: run.lithologyColor ? `${run.lithologyColor}30` : '#1e293b',
-                                color: '#f8fafc',
-                                border: `1.5px solid ${run.lithologyColor || '#64748b'}`,
-                              }}
-                            >
-                              {run.lithology}
-                            </span>
-                          </td>
+            {/* SPLIT CONSOLE: LEFT TABLES (7/8 COLS) + RIGHT STICKY LIVE CHART (5/4 COLS) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              <div className="lg:col-span-7 xl:col-span-8 flex flex-col gap-4">
+                {/* SECTION A: SOIL PROFILE & VISUAL STRATA TABLE (when SPT off, displays below Core Runs via flex order) */}
+                <div className={`bg-slate-900 border border-slate-800 rounded-xl overflow-hidden ${isSptEnabled ? 'order-1' : 'order-3'}`}>
+                  <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-xs font-black uppercase tracking-wider text-slate-100">
+                        {isSptEnabled ? 'A.' : 'B.'} Soil / Lithology Strata Profile ({(currentBorehole.strataLayers || []).length})
+                      </h3>
+                      <p className="text-[11px] text-slate-400">
+                        {isSptEnabled
+                          ? 'Depth from GL, auto-calculated layer thickness, hatch symbol & visual strata classification.'
+                          : 'Optional overburden/lithology horizon boundaries (core runs auto-plot if left blank).'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddStrataLayer}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Layer</span>
+                    </button>
+                  </div>
 
-                          {activeIndustryMode === 'MINING' ? (
-                            <>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-300 text-[11px]">
-                                {run.discontinuitiesDescription?.includes('Silicification') || run.discontinuitiesDescription?.includes('Chlorit') || run.discontinuitiesDescription?.includes('Sericit')
-                                  ? run.discontinuitiesDescription.split('.')[1] || 'Alteration halo'
-                                  : 'Silicified + Pyrite'}
+                  {(currentBorehole.strataLayers || []).length === 0 ? (
+                    <div className="p-5 text-center text-xs text-slate-400">
+                      No strata layers defined yet. Click <strong className="text-sky-300">Add Layer</strong> or load the 40.3m sample.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-950/70 text-slate-400 uppercase font-bold text-[10px] border-b border-slate-800">
+                            <th className="py-2 px-2.5 w-20 text-center">From (m)</th>
+                            <th className="py-2 px-2.5 w-20 text-center">To (m)</th>
+                            <th className="py-2 px-2.5 w-20 text-center">Thk (m)</th>
+                            <th className="py-2 px-2.5 w-44">Strata / Hatch</th>
+                            <th className="py-2 px-2.5">Visual Description of Strata</th>
+                            <th className="py-2 px-2.5 w-10 text-right">Del</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {(currentBorehole.strataLayers || []).map((st) => (
+                            <tr
+                              key={st.id}
+                              onClick={() => setSelectedDepthM(st.depthTo)}
+                              className={`transition-colors ${
+                                selectedDepthM === st.depthTo ? 'bg-amber-950/20' : 'hover:bg-slate-800/30'
+                              }`}
+                            >
+                              <td className="p-1.5">
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  value={st.depthFrom}
+                                  onChange={(e) =>
+                                    handleUpdateStrataLayer(st.id, { depthFrom: parseFloat(e.target.value) || 0 })
+                                  }
+                                  className="w-full px-2 py-1 rounded border border-slate-700 bg-slate-950 text-slate-100 font-mono tabular-nums text-center focus:border-amber-400 focus:outline-hidden"
+                                />
                               </td>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-200">
-                                {run.discontinuitiesDescription?.match(/Sample ID:\s*([A-Za-z0-9-]+)/)?.[1] || `S-620-${String(run.runNumber).padStart(2, '0')}`}
+                              <td className="p-1.5">
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  value={st.depthTo}
+                                  onChange={(e) =>
+                                    handleUpdateStrataLayer(st.id, { depthTo: parseFloat(e.target.value) || 0 })
+                                  }
+                                  className="w-full px-2 py-1 rounded border border-slate-700 bg-slate-950 text-slate-100 font-mono tabular-nums text-center focus:border-amber-400 focus:outline-hidden"
+                                />
                               </td>
-                              <td className="py-2.5 px-3 text-center">
-                                <span className={`px-1.5 py-0.5 rounded text-[10.5px] font-bold ${
-                                  run.discontinuitiesDescription?.includes('CRM Standard')
-                                    ? 'bg-emerald-950 text-emerald-300 border border-emerald-500'
-                                    : 'bg-slate-800 text-slate-300 border border-slate-700'
-                                }`}>
-                                  {run.discontinuitiesDescription?.includes('CRM Standard') ? 'CRM Standard' : 'Regular'}
-                                </span>
+                              <td className="p-1.5 text-center font-mono tabular-nums font-bold text-slate-300">
+                                {st.thickness.toFixed(2)}
                               </td>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-sm text-amber-300">
-                                {run.assayGrade || '—'}
+                              <td className="p-1.5">
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className="w-3.5 h-5 rounded-xs border border-slate-600 shrink-0"
+                                    style={{ backgroundColor: st.profileColor }}
+                                    title={`Pattern: ${st.patternType}`}
+                                  />
+                                  <select
+                                    value={
+                                      FIELD_STRATA_PRESETS.some((p) => p.name === st.soilOrRockName)
+                                        ? st.soilOrRockName
+                                        : 'Custom'
+                                    }
+                                    onChange={(e) => {
+                                      const preset = FIELD_STRATA_PRESETS.find((p) => p.name === e.target.value);
+                                      if (preset) {
+                                        handleUpdateStrataLayer(st.id, {
+                                          soilOrRockName: preset.name,
+                                          visualDescription:
+                                            !st.visualDescription || st.visualDescription === st.soilOrRockName
+                                              ? preset.name
+                                              : st.visualDescription,
+                                          profileColor: preset.color,
+                                          patternType: preset.pattern,
+                                        });
+                                      }
+                                    }}
+                                    className="w-full px-1.5 py-1 rounded border border-slate-700 bg-slate-950 text-slate-100 font-semibold focus:border-amber-400 focus:outline-hidden"
+                                  >
+                                    {FIELD_STRATA_PRESETS.map((p) => (
+                                      <option key={p.name} value={p.name}>
+                                        {p.name}
+                                      </option>
+                                    ))}
+                                    <option value="Custom">Custom Strata</option>
+                                  </select>
+                                </div>
                               </td>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-[11px] text-slate-300">
-                                {run.discontinuitiesDescription?.match(/Alpha:\s*([0-9°]+),\s*Beta:\s*([0-9°]+)/)
-                                  ? `${run.discontinuitiesDescription.match(/Alpha:\s*([0-9°]+)/)?.[1]} / ${run.discontinuitiesDescription.match(/Beta:\s*([0-9°]+)/)?.[1]}`
-                                  : '65° / 130°'}
+                              <td className="p-1.5">
+                                <input
+                                  type="text"
+                                  value={st.visualDescription}
+                                  onChange={(e) =>
+                                    handleUpdateStrataLayer(st.id, {
+                                      visualDescription: e.target.value,
+                                      soilOrRockName: st.soilOrRockName || e.target.value,
+                                    })
+                                  }
+                                  placeholder="Visual classification of strata..."
+                                  className="w-full px-2 py-1 rounded border border-slate-700 bg-slate-950 text-slate-100 focus:border-amber-400 focus:outline-hidden"
+                                />
                               </td>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-200">
-                                {run.rqdPercent.toFixed(1)}%
-                              </td>
-                              <td className="py-2.5 px-3 text-slate-300 font-medium max-w-[200px] truncate">
-                                {run.remarks || run.discontinuitiesDescription || '—'}
-                              </td>
-                            </>
-                          ) : activeIndustryMode === 'TBM' ? (
-                            <>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-200">
-                                {run.discontinuitiesDescription?.match(/UCS:\s*([0-9\sA-Za-z()]+),/)?.[1] || '125 MPa'}
-                              </td>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-300 text-[11px]">
-                                {run.discontinuitiesDescription?.match(/CAI:\s*([0-9.\sA-Za-z()]+),/)?.[1] || 'CAI 3.4'}
-                              </td>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-300 text-[11px]">
-                                {run.discontinuitiesDescription?.match(/Water\s*(?:Inflow|Pressure):\s*([^.]+)\./)?.[1] || '1.0 bar'}
-                              </td>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold">
-                                <span className={run.tcrPercent >= 90 ? 'text-emerald-400 font-bold' : run.tcrPercent >= 70 ? 'text-amber-400 font-bold' : 'text-rose-400 font-bold'}>
-                                  {run.tcrPercent.toFixed(1)}%
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-200">
-                                {run.rqdPercent.toFixed(1)}%
-                              </td>
-                              <td className="py-2.5 px-3 text-slate-200 max-w-[260px] truncate font-medium">
-                                <span className={run.discontinuitiesDescription?.includes('FAULT SHEAR') ? 'text-rose-400 font-bold' : run.discontinuitiesDescription?.includes('HIGH CUTTER WEAR') ? 'text-amber-400 font-bold' : 'text-slate-200'}>
-                                  {run.discontinuitiesDescription?.match(/Ahead Hazard:\s*([^.]+)\./)?.[1] || 'OPTIMAL BORING'}
-                                </span>
-                              </td>
-                            </>
-                          ) : (
-                            <>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-200">
-                                {run.coreRecovered.toFixed(2)}
-                              </td>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold">
-                                <span className={run.tcrPercent >= 90 ? 'text-emerald-400 font-bold' : run.tcrPercent >= 70 ? 'text-amber-400 font-bold' : 'text-rose-400 font-bold'}>
-                                  {run.tcrPercent.toFixed(1)}%
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-200">
-                                {run.soundPiecesOver10cm.toFixed(2)}
-                              </td>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-200">
-                                {run.rqdPercent.toFixed(1)}%
-                              </td>
-                              <td className="py-2.5 px-3 text-center">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold border ${ratingColor.bg} ${ratingColor.text} ${ratingColor.border}`}
+                              <td className="p-1.5 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteStrataLayer(st.id)}
+                                  className="p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-rose-950/50 cursor-pointer"
+                                  title="Delete strata layer"
                                 >
-                                  {run.rqdRating}
-                                </span>
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
                               </td>
-                              <td className="py-2.5 px-3 text-center font-mono">
-                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-xs">
-                                  {run.weathering}
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-3 text-center font-mono">
-                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-xs">
-                                  {run.strengthGrade}
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-300">
-                                #{run.coreBoxNumber}
-                              </td>
-                              <td className="py-2.5 px-3 text-slate-200 max-w-[240px] truncate">
-                                <div className="truncate font-medium text-slate-200">{run.discontinuitiesDescription || '—'}</div>
-                                {run.remarks && <div className="text-[10.5px] text-slate-400 truncate">{run.remarks}</div>}
-                              </td>
-                            </>
-                          )}
-                          <td className="py-2.5 px-3 text-right">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingRun(run);
-                                  setIsRunModalOpen(true);
-                                }}
-                                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-orange-400 cursor-pointer"
-                                title="Edit Run"
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* SECTION B: SPT DETAILS, SAMPLES (DS/UDS/CR) & WEIGHT (ONLY WHEN SPT ENABLED) */}
+                {isSptEnabled && (
+                <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden order-2">
+                  <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-black uppercase tracking-wider text-slate-100">
+                        B. Sample Details &amp; SPT Schedule ({(currentBorehole.sptTests || []).length})
+                      </h3>
+                      <p className="text-[11px] text-slate-400">
+                        Enter Sample No., Weight (Kgm), Blows (0-15 / 15-30 / 30-45 Cm). N-Value auto-sums (15-30 + 30-45).
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleAddSptRecord('DS')}
+                        className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>+DS</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAddSptRecord('UDS')}
+                        className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>+UDS</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAddSptRecord('CR')}
+                        className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>+CR</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {(currentBorehole.sptTests || []).length === 0 ? (
+                    <div className="p-5 text-center text-xs text-slate-400">
+                      No SPT tests or samples recorded yet. Click <strong className="text-amber-300">+DS</strong>,{' '}
+                      <strong className="text-emerald-300">+UDS</strong>, or <strong className="text-slate-200">+CR</strong> above.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-950/70 text-slate-400 uppercase font-bold text-[10px] border-b border-slate-800">
+                            <th className="py-2 px-2 w-16 text-center">Type</th>
+                            <th className="py-2 px-2 w-16 text-center">No.</th>
+                            <th className="py-2 px-2 w-20 text-center">Depth (m)</th>
+                            <th className="py-2 px-2 w-20 text-center">Wt (Kgm)</th>
+                            <th className="py-2 px-2 w-16 text-center">0-15cm</th>
+                            <th className="py-2 px-2 w-16 text-center">15-30</th>
+                            <th className="py-2 px-2 w-16 text-center">30-45</th>
+                            <th className="py-2 px-2 w-16 text-center text-amber-400">N-Val</th>
+                            <th className="py-2 px-2">Refusal / Rebound / CR Pieces Note</th>
+                            <th className="py-2 px-2 w-9 text-right">Del</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {(currentBorehole.sptTests || []).map((sp) => {
+                            const computedN =
+                              sp.nValue ?? calculateSptNValue(sp.blows15to30, sp.blows30to45, sp.isRefusal);
+                            return (
+                              <tr
+                                key={sp.id}
+                                onClick={() => setSelectedDepthM(sp.depthM)}
+                                className={`transition-colors ${
+                                  selectedDepthM === sp.depthM ? 'bg-amber-950/25' : 'hover:bg-slate-800/30'
+                                }`}
                               >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteRun(run.id)}
-                                className="p-1 rounded hover:bg-rose-950/60 text-slate-400 hover:text-rose-400 cursor-pointer"
-                                title="Delete Run"
-                              >
-                                <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                                <td className="p-1">
+                                  <select
+                                    value={sp.sampleCategory}
+                                    onChange={(e) =>
+                                      handleUpdateSptRecord(sp.id, {
+                                        sampleCategory: e.target.value as SptSampleRecord['sampleCategory'],
+                                      })
+                                    }
+                                    className="w-full px-1 py-1 rounded border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold text-center focus:border-amber-400 focus:outline-hidden"
+                                  >
+                                    <option value="DS">DS</option>
+                                    <option value="UDS">UDS</option>
+                                    <option value="CR">CR</option>
+                                  </select>
+                                </td>
+                                <td className="p-1">
+                                  <input
+                                    type="text"
+                                    value={sp.sampleNumber}
+                                    onChange={(e) => handleUpdateSptRecord(sp.id, { sampleNumber: e.target.value })}
+                                    className="w-full px-1.5 py-1 rounded border border-slate-700 bg-slate-950 text-slate-100 font-mono tabular-nums text-center focus:border-amber-400 focus:outline-hidden"
+                                  />
+                                </td>
+                                <td className="p-1">
+                                  <input
+                                    type="number"
+                                    step="0.1"
+                                    value={sp.depthM}
+                                    onChange={(e) =>
+                                      handleUpdateSptRecord(sp.id, { depthM: parseFloat(e.target.value) || 0 })
+                                    }
+                                    className="w-full px-1.5 py-1 rounded border border-slate-700 bg-slate-950 text-slate-100 font-mono tabular-nums font-bold text-center focus:border-amber-400 focus:outline-hidden"
+                                  />
+                                </td>
+                                <td className="p-1">
+                                  <input
+                                    type="number"
+                                    step="0.001"
+                                    value={sp.sampleWeightKg ?? ''}
+                                    onChange={(e) =>
+                                      handleUpdateSptRecord(sp.id, {
+                                        sampleWeightKg: e.target.value === '' ? null : parseFloat(e.target.value),
+                                      })
+                                    }
+                                    placeholder="-"
+                                    className="w-full px-1.5 py-1 rounded border border-slate-700 bg-slate-950 text-slate-100 font-mono tabular-nums text-center placeholder:text-slate-600 focus:border-amber-400 focus:outline-hidden"
+                                  />
+                                </td>
+
+                                {sp.sampleCategory === 'CR' ? (
+                                  <>
+                                    <td colSpan={4} className="p-1 text-center font-mono text-slate-500 text-[11px]">
+                                      Core Run Breakdown (Non-SPT)
+                                    </td>
+                                    <td className="p-1">
+                                      <input
+                                        type="text"
+                                        value={sp.corePiecesNote || ''}
+                                        onChange={(e) => handleUpdateSptRecord(sp.id, { corePiecesNote: e.target.value })}
+                                        placeholder="e.g. (23cm, 7.5cm, 8cm, 6.5cm)"
+                                        className="w-full px-2 py-1 rounded border border-slate-700 bg-slate-950 text-slate-100 font-mono text-[11px] focus:border-amber-400 focus:outline-hidden"
+                                      />
+                                    </td>
+                                  </>
+                                ) : sp.isRefusal ? (
+                                  <>
+                                    <td colSpan={3} className="p-1 text-center font-mono text-rose-300 font-bold text-[11px]">
+                                      Rebound / Refusal
+                                    </td>
+                                    <td className="p-1 text-center font-mono font-black text-rose-400">REF</td>
+                                    <td className="p-1">
+                                      <div className="flex items-center gap-1.5">
+                                        <label className="flex items-center gap-1 text-[10px] font-bold text-rose-300 shrink-0 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={Boolean(sp.isRefusal)}
+                                            onChange={(e) =>
+                                              handleUpdateSptRecord(sp.id, { isRefusal: e.target.checked })
+                                            }
+                                          />
+                                          Ref
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={sp.refusalNotation || ''}
+                                          onChange={(e) =>
+                                            handleUpdateSptRecord(sp.id, { refusalNotation: e.target.value })
+                                          }
+                                          placeholder="e.g. 55/6.5cm rebound"
+                                          className="w-full px-2 py-1 rounded border border-rose-500/50 bg-slate-950 text-rose-200 font-mono text-[11px] focus:border-rose-400 focus:outline-hidden"
+                                        />
+                                      </div>
+                                    </td>
+                                  </>
+                                ) : (
+                                  <>
+                                    <td className="p-1">
+                                      <input
+                                        type="number"
+                                        value={sp.blows0to15 ?? ''}
+                                        onChange={(e) =>
+                                          handleUpdateSptRecord(sp.id, {
+                                            blows0to15: e.target.value === '' ? null : parseInt(e.target.value, 10),
+                                          })
+                                        }
+                                        placeholder="-"
+                                        className="w-full px-1 py-1 rounded border border-slate-700 bg-slate-950 text-slate-300 font-mono tabular-nums text-center focus:border-amber-400 focus:outline-hidden"
+                                      />
+                                    </td>
+                                    <td className="p-1">
+                                      <input
+                                        type="number"
+                                        value={sp.blows15to30 ?? ''}
+                                        onChange={(e) =>
+                                          handleUpdateSptRecord(sp.id, {
+                                            blows15to30: e.target.value === '' ? null : parseInt(e.target.value, 10),
+                                          })
+                                        }
+                                        placeholder="-"
+                                        className="w-full px-1 py-1 rounded border border-slate-700 bg-slate-950 text-slate-100 font-mono tabular-nums font-bold text-center focus:border-amber-400 focus:outline-hidden"
+                                      />
+                                    </td>
+                                    <td className="p-1">
+                                      <input
+                                        type="number"
+                                        value={sp.blows30to45 ?? ''}
+                                        onChange={(e) =>
+                                          handleUpdateSptRecord(sp.id, {
+                                            blows30to45: e.target.value === '' ? null : parseInt(e.target.value, 10),
+                                          })
+                                        }
+                                        placeholder="-"
+                                        className="w-full px-1 py-1 rounded border border-slate-700 bg-slate-950 text-slate-100 font-mono tabular-nums font-bold text-center focus:border-amber-400 focus:outline-hidden"
+                                      />
+                                    </td>
+                                    <td className="p-1 text-center font-mono tabular-nums font-black text-amber-400">
+                                      {computedN !== null ? computedN : '—'}
+                                    </td>
+                                    <td className="p-1">
+                                      <div className="flex items-center gap-2">
+                                        <label className="flex items-center gap-1 text-[10px] font-bold text-slate-400 hover:text-rose-300 cursor-pointer shrink-0">
+                                          <input
+                                            type="checkbox"
+                                            checked={Boolean(sp.isRefusal)}
+                                            onChange={(e) =>
+                                              handleUpdateSptRecord(sp.id, {
+                                                isRefusal: e.target.checked,
+                                                refusalNotation:
+                                                  e.target.checked && !sp.refusalNotation ? '50/5cm rebound' : sp.refusalNotation,
+                                              })
+                                            }
+                                          />
+                                          Refusal
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={sp.remarks || ''}
+                                          onChange={(e) => handleUpdateSptRecord(sp.id, { remarks: e.target.value })}
+                                          placeholder="Optional note..."
+                                          className="w-full px-1.5 py-1 rounded border border-slate-800 bg-slate-950 text-slate-300 text-[11px] placeholder:text-slate-600 focus:border-amber-400 focus:outline-hidden"
+                                        />
+                                      </div>
+                                    </td>
+                                  </>
+                                )}
+
+                                <td className="p-1 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteSptRecord(sp.id)}
+                                    className="p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-rose-950/50 cursor-pointer"
+                                    title="Delete SPT/Sample row"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+                )}
+
+                {/* SECTION C: CORE DRILLING RUNS (RUN FROM-TO, CRR %, R.Q.D %) */}
+                <div className={`bg-slate-900 border border-slate-800 rounded-xl overflow-hidden ${isSptEnabled ? 'order-3' : 'order-1'}`}>
+                  <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-xs font-black uppercase tracking-wider text-slate-100">
+                        {isSptEnabled ? 'C.' : 'A.'} Core Drilling Runs — CRR (%) &amp; R.Q.D (%) ({currentBorehole.runs.length})
+                      </h3>
+                      <p className="text-[11px] text-slate-400">
+                        Run From–To depth intervals, Core Recovery Ratio (CRR %), and Rock Quality Designation (R.Q.D %).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleOpenAddRun}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-black bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Run #{currentBorehole.runs.length + 1}</span>
+                    </button>
+                  </div>
+
+                  {currentBorehole.runs.length === 0 ? (
+                    <div className="p-5 text-center text-xs text-slate-400">
+                      No diamond core runs recorded yet. Click <strong className="text-amber-300">Add Run</strong> when rock coring starts.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs text-slate-200">
+                        <thead>
+                          <tr className="bg-slate-950/70 text-slate-400 font-bold uppercase text-[10px] border-b border-slate-800">
+                            <th className="py-2 px-2.5 text-center w-10">Run</th>
+                            <th className="py-2 px-2.5 text-center">From (m)</th>
+                            <th className="py-2 px-2.5 text-center">To (m)</th>
+                            <th className="py-2 px-2.5 text-center">Len (m)</th>
+                            <th className="py-2 px-2.5 text-center">Rock / Lithology</th>
+                            {activeIndustryMode === 'MINING' ? (
+                              <>
+                                <th className="py-2 px-2.5 text-center">Sample / QAQC</th>
+                                <th className="py-2 px-2.5 text-center">Assay</th>
+                                <th className="py-2 px-2.5 text-center">RQD %</th>
+                              </>
+                            ) : activeIndustryMode === 'TBM' ? (
+                              <>
+                                <th className="py-2 px-2.5 text-center">CRR %</th>
+                                <th className="py-2 px-2.5 text-center">R.Q.D %</th>
+                                <th className="py-2 px-2.5">Hazard / UCS</th>
+                              </>
+                            ) : (
+                              <>
+                                <th className="py-2 px-2.5 text-center">CRR (%)</th>
+                                <th className="py-2 px-2.5 text-center">R.Q.D (%)</th>
+                                <th className="py-2 px-2.5 text-center">Wth/Str</th>
+                                <th className="py-2 px-2.5 text-center">Box</th>
+                                <th className="py-2 px-2.5">Core Pieces / Notes</th>
+                              </>
+                            )}
+                            <th className="py-2 px-2.5 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/80 font-mono tabular-nums">
+                          {currentBorehole.runs.map((run) => (
+                            <tr
+                              key={run.id}
+                              onClick={() => setSelectedDepthM(run.depthTo)}
+                              className={`transition-colors ${
+                                selectedDepthM === run.depthTo ? 'bg-amber-950/20' : 'hover:bg-slate-800/40'
+                              }`}
+                            >
+                              <td className="py-2 px-2.5 text-center font-bold text-slate-200">{run.runNumber}</td>
+                              <td className="py-2 px-2.5 text-center font-bold text-slate-200">{run.depthFrom.toFixed(2)}</td>
+                              <td className="py-2 px-2.5 text-center font-bold text-slate-200">{run.depthTo.toFixed(2)}</td>
+                              <td className="py-2 px-2.5 text-center text-slate-300">{run.runLength.toFixed(2)}</td>
+                              <td className="py-2 px-2.5 text-center font-sans">
+                                <span className="font-semibold text-slate-100">{run.lithology}</span>
+                              </td>
+                              {activeIndustryMode === 'MINING' ? (
+                                <>
+                                  <td className="py-2 px-2.5 text-center text-slate-300">
+                                    {run.discontinuitiesDescription?.match(/Sample ID:\s*([A-Za-z0-9-]+)/)?.[1] || `#${run.runNumber}`}
+                                  </td>
+                                  <td className="py-2 px-2.5 text-center font-bold text-amber-300">{run.assayGrade || '—'}</td>
+                                  <td className="py-2 px-2.5 text-center font-bold text-sky-300">{run.rqdPercent.toFixed(1)}%</td>
+                                </>
+                              ) : activeIndustryMode === 'TBM' ? (
+                                <>
+                                  <td className="py-2 px-2.5 text-center font-bold text-emerald-400">{run.tcrPercent.toFixed(1)}%</td>
+                                  <td className="py-2 px-2.5 text-center font-bold text-sky-300">{run.rqdPercent.toFixed(1)}%</td>
+                                  <td className="py-2 px-2.5 font-sans text-slate-300 truncate max-w-[180px]">
+                                    {run.discontinuitiesDescription || run.remarks || '—'}
+                                  </td>
+                                </>
+                              ) : (
+                                <>
+                                  <td className="py-2 px-2.5 text-center font-bold text-emerald-400">
+                                    {run.tcrPercent.toFixed(2)}
+                                  </td>
+                                  <td className="py-2 px-2.5 text-center font-bold text-sky-300">
+                                    {run.rqdPercent.toFixed(2)}
+                                  </td>
+                                  <td className="py-2 px-2.5 text-center text-slate-300">
+                                    {run.weathering}/{run.strengthGrade}
+                                  </td>
+                                  <td className="py-2 px-2.5 text-center text-slate-300">#{run.coreBoxNumber}</td>
+                                  <td className="py-2 px-2.5 font-sans text-slate-300 max-w-[180px] truncate">
+                                    {run.discontinuitiesDescription || run.remarks || '—'}
+                                  </td>
+                                </>
+                              )}
+                              <td className="py-2 px-2.5 text-right font-sans">
+                                <div className="flex items-center justify-end gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setEditingRun(run);
+                                      setIsRunModalOpen(true);
+                                    }}
+                                    className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-amber-400 cursor-pointer"
+                                    title="Edit Run"
+                                  >
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDeleteRun(run.id);
+                                    }}
+                                    className="p-1 rounded hover:bg-rose-950/60 text-slate-400 hover:text-rose-400 cursor-pointer"
+                                    title="Delete Run"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* STICKY RIGHT COLUMN: LIVE SYNCHRONIZED BORELOG STRIP */}
+              <div className="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-0">
+                <FieldBorelogGraphicColumn
+                  borehole={currentBorehole}
+                  detailed={false}
+                  showSpt={isSptEnabled}
+                  selectedDepthM={selectedDepthM}
+                  onSelectDepth={setSelectedDepthM}
+                />
               </div>
             </div>
           </div>
         )}
 
-        {/* TAB 2: VISUAL STRIP LOG */}
+        {/* TAB 2: FULL VISUAL STRIP LOG */}
         {activeTab === 'visual' && (
-          <div className="space-y-4 max-w-5xl mx-auto text-slate-100">
-            <div className="flex items-center justify-between">
+          <div className="space-y-4 max-w-6xl mx-auto text-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-black text-slate-100">
-                  Visual Borehole Strip Log &amp; Stratigraphy
+                  {isSptEnabled ? 'Visual Field Borelog & Stratigraphy Column' : 'Visual Core Strip Log & Stratigraphy Column'}
                 </h2>
                 <p className="text-xs text-slate-400 font-medium">
-                  Continuous geotechnical drillhole column illustrating depth, lithological units, RQD rating spectrum, and fracture density.
+                  {isSptEnabled
+                    ? 'Continuous depth-aligned soil profile, visual strata descriptions, SPT N-value curve (0–100), and CRR / RQD bars.'
+                    : 'Continuous depth-aligned lithology column, weathering/rock descriptions, and CRR / RQD bars.'}
                 </p>
               </div>
 
               <button
                 type="button"
                 onClick={() => setIsReportOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-orange-500 hover:bg-orange-600 text-white shadow-sm transition-all cursor-pointer active:scale-95"
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Printer className="w-4 h-4" />
-                <span>Print Graphic Log</span>
+                <span>{isSptEnabled ? 'Print Field Borelog (A4)' : 'Print Core Log (A4)'}</span>
               </button>
             </div>
 
-            <div className="bg-slate-900/90 backdrop-blur-md rounded-xl shadow-xl border border-slate-800 p-5 space-y-4 text-slate-100">
-              {/* Graphic Column Header */}
-              <div className="grid grid-cols-12 gap-2 pb-2 border-b border-slate-800 text-[11px] font-black uppercase text-slate-400 tracking-wide">
-                <div className="col-span-2 text-right pr-2">Depth (m)</div>
-                <div className="col-span-2 text-center">Lithology</div>
-                <div className="col-span-4 text-center">RQD % Rating Spectrum</div>
-                <div className="col-span-1 text-center">TCR %</div>
-                <div className="col-span-1 text-center">Wth / Str</div>
-                <div className="col-span-2 pl-2">Joints / Discontinuities</div>
-              </div>
-
-              {/* Strip Runs */}
-              <div className="space-y-2">
-                {currentBorehole.runs.map((run) => (
-                  <div
-                    key={`visual-row-${run.id}`}
-                    onClick={() => {
-                      setEditingRun(run);
-                      setIsRunModalOpen(true);
-                    }}
-                    className="grid grid-cols-12 gap-2 items-center p-2 rounded-lg bg-slate-950/60 hover:bg-slate-800/60 border border-slate-800 transition-all cursor-pointer text-xs text-slate-200"
-                    title="Click to edit run data"
-                  >
-                    {/* Depth Range */}
-                    <div className="col-span-2 text-right pr-2 font-mono font-bold text-slate-100">
-                      {run.depthFrom.toFixed(2)} – {run.depthTo.toFixed(2)}m
-                      <div className="text-[10.5px] font-semibold text-slate-400">Run #{run.runNumber}</div>
-                    </div>
-
-                    {/* Lithology Pill */}
-                    <div className="col-span-2">
-                      <div
-                        className="py-1 px-2 rounded-md font-bold text-center text-xs truncate border"
-                        style={{
-                          backgroundColor: run.lithologyColor ? `${run.lithologyColor}30` : '#1e293b',
-                          borderColor: run.lithologyColor || '#64748b',
-                          color: '#f8fafc',
-                        }}
-                      >
-                        {run.lithology}
-                      </div>
-                    </div>
-
-                    {/* RQD Bar Graphic */}
-                    <div className="col-span-4">
-                      <div className="bg-slate-800 rounded-full h-5 overflow-hidden relative border border-slate-700 flex items-center">
-                        <div
-                          className="h-full transition-all duration-500"
-                          style={{
-                            width: `${Math.min(100, Math.max(0, run.rqdPercent))}%`,
-                            backgroundColor:
-                              run.rqdPercent >= 90
-                                ? '#10B981'
-                                : run.rqdPercent >= 75
-                                ? '#14B8A6'
-                                : run.rqdPercent >= 50
-                                ? '#F59E0B'
-                                : run.rqdPercent >= 25
-                                ? '#F97316'
-                                : '#EF4444',
-                          }}
-                        />
-                        <span className="absolute left-2.5 font-mono text-[10.5px] font-black text-white drop-shadow-xs">
-                          {run.rqdPercent.toFixed(1)}% &bull; {run.rqdRating}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* TCR */}
-                    <div className="col-span-1 text-center font-mono font-bold text-slate-200">
-                      {run.tcrPercent.toFixed(0)}%
-                    </div>
-
-                    {/* Weathering & Strength */}
-                    <div className="col-span-1 text-center">
-                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[11px] font-mono font-bold text-slate-300 border border-slate-700">
-                        {run.weathering}/{run.strengthGrade}
-                      </span>
-                    </div>
-
-                    {/* Discontinuities */}
-                    <div className="col-span-2 pl-2 text-[11px] font-medium text-slate-300 truncate">
-                      {run.discontinuitiesDescription || run.remarks || 'Intact rock'}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <FieldBorelogGraphicColumn
+              borehole={currentBorehole}
+              detailed={true}
+              showSpt={isSptEnabled}
+              selectedDepthM={selectedDepthM}
+              onSelectDepth={setSelectedDepthM}
+            />
           </div>
         )}
 
@@ -1962,177 +2404,226 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
           </div>
         )}
 
-        {/* TAB 4: BOREHOLE DETAILS & METADATA (FIRST VIEW) */}
+        {/* TAB 4: BOREHOLE DETAILS & METADATA (FIELD BORELOG HEADER SETUP) */}
         {activeTab === 'metadata' && (
-          <div className="max-w-5xl mx-auto space-y-6 text-slate-100">
+          <div className="max-w-5xl mx-auto space-y-5 text-slate-100">
             {/* Top Action Header */}
-            <div className="bg-slate-900/90 backdrop-blur-md rounded-xl p-5 shadow-xl border border-slate-800 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-slate-100">
+            <div className="bg-slate-900 rounded-xl p-5 border border-slate-800 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-slate-100">
               <div>
                 <div className="flex items-center gap-2 mb-1">
                   <h2 className="text-base font-black text-slate-100">
-                    Borehole Setup &amp; Geotechnical Parameters
+                    Field Borelog Header &amp; Geotechnical Setup
                   </h2>
-                  <span className="px-2 py-0.5 rounded text-xs font-mono font-bold bg-orange-500/20 text-orange-300 border border-orange-500/50">
-                    {currentBorehole.boreholeId}
+                  <span className="px-2 py-0.5 rounded text-xs font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/50">
+                    Bore #{currentBorehole.boreholeId}
                   </span>
                 </div>
                 <p className="text-xs text-slate-400 font-medium">
-                  Collar survey coordinates, diamond core barrel geometry, drilling rig method, and client/contractor entities.
+                  Configure Name of Work, CH/Coordinates, G.L., Bore Type &amp; Dia, Groundwater Table/Level, and Commenced/Completed dates.
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleToggleSptMode(!isSptEnabled)}
+                  className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border cursor-pointer whitespace-nowrap shrink-0 ${
+                    isSptEnabled
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/60 hover:bg-amber-500/30'
+                      : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                  }`}
+                >
+                  <span className={`w-2 h-2 rounded-full ${isSptEnabled ? 'bg-amber-400' : 'bg-slate-500'}`} />
+                  <span>{isSptEnabled ? 'SPT Mode: Enabled ✓' : 'SPT Mode: Optional (Off)'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleLoadFieldBorelogSample()}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>{isSptEnabled ? 'Load 40.3m SPT Sample' : 'Load Core Sample'}</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={handleOpenCreateBorehole}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 shadow-xs transition-all cursor-pointer active:scale-95"
-                  title="Create a new borehole log"
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Plus className="w-4 h-4 text-orange-400" />
+                  <Plus className="w-3.5 h-3.5 text-amber-400" />
                   <span>Create Hole</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setIsStorageCenterOpen(true)}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 shadow-xs transition-all cursor-pointer active:scale-95"
-                  title="Access already logged boreholes, inspection details, backups, and storage"
-                >
-                  <Database className="w-4 h-4 text-amber-400" />
-                  <span>Logged Holes ({boreholes.length})</span>
-                </button>
-
-                <button
-                  type="button"
                   onClick={() => setActiveTab('runs')}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-orange-500 hover:bg-orange-600 text-white shadow-sm transition-all cursor-pointer active:scale-95"
-                  title="Proceed to continuous core run logging"
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <span>Proceed to Run Log</span>
+                  <span>{isSptEnabled ? 'Proceed to Field Borelog' : 'Proceed to Core Logging'}</span>
                   <span className="font-mono text-sm">&rarr;</span>
                 </button>
               </div>
             </div>
 
-            {/* Quick Hole Overview Metrics */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-slate-100">
-              <div className="bg-slate-900/90 backdrop-blur-md p-3.5 rounded-xl border border-slate-800 shadow-md">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Total Depth</span>
-                <span className="text-lg font-black font-mono text-slate-100">
-                  {summary.totalDrilledDepth.toFixed(2)} m
-                </span>
-                <span className="text-[11px] font-medium text-slate-400 block mt-0.5">{summary.runCount} continuous runs logged</span>
-              </div>
-
-              <div className="bg-slate-900/90 backdrop-blur-md p-3.5 rounded-xl border border-slate-800 shadow-md">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Core Recovery</span>
-                <span className="text-lg font-black font-mono text-slate-100">
-                  {summary.averageTcr.toFixed(1)}% TCR
-                </span>
-                <span className="text-[11px] font-medium text-slate-400 block mt-0.5">
-                  {summary.totalCoreRecovered.toFixed(2)}m recovered
-                </span>
-              </div>
-
-              <div className="bg-slate-900/90 backdrop-blur-md p-3.5 rounded-xl border border-slate-800 shadow-md">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">RQD Rating</span>
-                <div className="flex items-center gap-2 mt-0.5">
-                  <span className="text-lg font-black font-mono text-slate-100">
-                    {summary.averageRqd.toFixed(1)}%
-                  </span>
-                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${rqdBadge.bg} ${rqdBadge.text} ${rqdBadge.border}`}>
-                    {summary.overallRqdRating}
+            {/* Optional SPT & Soil Testing Mode Selector Card */}
+            <div className="bg-slate-900/80 border border-slate-800 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-black text-slate-100 flex items-center gap-2">
+                  <span>Include SPT &amp; Soil Sampling Workflow (Optional)</span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                      isSptEnabled
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        : 'bg-slate-800 text-slate-400 border border-slate-700'
+                    }`}
+                  >
+                    {isSptEnabled ? 'ACTIVE IN WORKFLOW & REPORT' : 'HIDDEN (CORE LOG ONLY)'}
                   </span>
                 </div>
-                <span className="text-[11px] font-medium text-slate-400 block mt-0.5">{summary.totalSoundPieces.toFixed(2)}m sound (≥10cm)</span>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  {isSptEnabled
+                    ? 'Logs DS/UDS weights, 0-15 / 15-30 / 30-45 cm blows, N-value graph, and outputs the 17-column Field Borelog Report.'
+                    : 'Only rock core runs (CRR% / RQD%), lithology profile, and Core Log Report are active. Enable above if SPT testing is performed.'}
+                </p>
               </div>
+              <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={isSptEnabled}
+                  onChange={(e) => handleToggleSptMode(e.target.checked)}
+                  className="accent-amber-400 w-4 h-4"
+                />
+                <span className="text-xs font-bold text-slate-200">Enable SPT &amp; N-Value Report</span>
+              </label>
+            </div>
 
-              <div className="bg-slate-900/90 backdrop-blur-md p-3.5 rounded-xl border border-slate-800 shadow-md">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Core Boxes &amp; Sign-Off</span>
-                <span className="text-lg font-black font-mono text-slate-100">
-                  {summary.boxCount} Boxes
+            {/* Quick Hole Overview Metrics */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-slate-100">
+              <div className="bg-slate-900 p-3.5 rounded-xl border border-slate-800">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Terminated Depth</span>
+                <span className="text-lg font-black font-mono tabular-nums text-slate-100">
+                  {summary.totalDrilledDepth.toFixed(2)} m
                 </span>
                 <span className="text-[11px] font-medium text-slate-400 block mt-0.5">
-                  Signatures: {currentBorehole.signOff.contractorSignature ? '1/3' : '0/3'} recorded
+                  {summary.strataCount} strata layers
+                </span>
+              </div>
+
+              {isSptEnabled ? (
+                <div className="bg-slate-900 p-3.5 rounded-xl border border-slate-800">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">SPT &amp; Samples</span>
+                  <span className="text-lg font-black font-mono tabular-nums text-amber-400">
+                    {summary.sptCount} Tests
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-400 block mt-0.5">
+                    DS: {summary.dsCount} &bull; UDS: {summary.udsCount} &bull; Max N: {summary.maxNValue ?? '—'}
+                  </span>
+                </div>
+              ) : (
+                <div className="bg-slate-900 p-3.5 rounded-xl border border-slate-800">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Dominant Rock</span>
+                  <span className="text-base font-black text-amber-300 truncate block mt-0.5">
+                    {summary.dominantLithology}
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-400 block mt-0.5">
+                    Weathering: {summary.dominantWeathering}
+                  </span>
+                </div>
+              )}
+
+              <div className="bg-slate-900 p-3.5 rounded-xl border border-slate-800">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Core Recovery (CRR)</span>
+                <span className="text-lg font-black font-mono tabular-nums text-emerald-400">
+                  {summary.averageTcr.toFixed(1)}%
+                </span>
+                <span className="text-[11px] font-medium text-slate-400 block mt-0.5">
+                  {summary.runCount} core drilling runs
+                </span>
+              </div>
+
+              <div className="bg-slate-900 p-3.5 rounded-xl border border-slate-800">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">R.Q.D %</span>
+                <span className="text-lg font-black font-mono tabular-nums text-sky-400">
+                  {summary.averageRqd.toFixed(1)}%
+                </span>
+                <span className="text-[11px] font-medium text-slate-400 block mt-0.5">
+                  {summary.overallRqdRating}
                 </span>
               </div>
             </div>
 
-            {/* Structured Engineering Form Sections */}
-            <div className="space-y-5 text-slate-100">
-              {/* SECTION 1: Hole Identification & Alignment Context */}
-              <div className="bg-slate-900/90 backdrop-blur-md rounded-xl shadow-xl border border-slate-800 p-5 text-slate-100">
-                <h3 className="text-xs font-black uppercase tracking-wider text-orange-400 mb-3 pb-2 border-b border-slate-800">
-                  1. Borehole Identification &amp; Project Context
+            {/* Structured Field Borelog Header Form */}
+            <div className="space-y-4 text-slate-100">
+              {/* SECTION 1: Name of Work, Bore Number, Location, Sheet */}
+              <div className="bg-slate-900 rounded-xl border border-slate-800 p-5 text-slate-100">
+                <h3 className="text-xs font-black uppercase tracking-wider text-amber-400 mb-3 pb-2 border-b border-slate-800">
+                  1. Field Borelog Identification &amp; Location
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 text-xs">
-                  <div>
-                    <label className="block font-bold text-slate-300 mb-1">Borehole Identifier</label>
-                    <input
-                      type="text"
-                      value={currentBorehole.boreholeId}
-                      onChange={(e) => updateBorehole({ ...currentBorehole, boreholeId: e.target.value })}
-                      placeholder="e.g. BH-01"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-300 mb-1">Project Name</label>
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-slate-300 mb-1">Name of Work / Project</label>
                     <input
                       type="text"
                       value={currentBorehole.projectName}
                       onChange={(e) => updateBorehole({ ...currentBorehole, projectName: e.target.value })}
-                      placeholder="e.g. Expressway Tunnel Package-02"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
+                      placeholder="e.g. Tunnel & River Crossing Geotechnical Investigation"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold placeholder:text-slate-500 focus:border-amber-400 focus:outline-hidden"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-300 mb-1">Location / Chainage</label>
+                    <label className="block font-bold text-slate-300 mb-1">Bore Number</label>
+                    <input
+                      type="text"
+                      value={currentBorehole.boreholeId}
+                      onChange={(e) => updateBorehole({ ...currentBorehole, boreholeId: e.target.value })}
+                      placeholder="e.g. 2 or BH-01"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold placeholder:text-slate-500 focus:border-amber-400 focus:outline-hidden"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-300 mb-1">Location / CH</label>
                     <input
                       type="text"
                       value={currentBorehole.chainageLabel || ''}
                       onChange={(e) => updateBorehole({ ...currentBorehole, chainageLabel: e.target.value })}
-                      placeholder="e.g. Ch. 120+450"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-300 mb-1">Tunnel Drive / Section</label>
-                    <input
-                      type="text"
-                      value={currentBorehole.tunnelName || ''}
-                      onChange={(e) => updateBorehole({ ...currentBorehole, tunnelName: e.target.value })}
-                      placeholder="e.g. Main Tunnel Southbound"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
+                      placeholder="e.g. CH : 269.7"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold placeholder:text-slate-500 focus:border-amber-400 focus:outline-hidden"
                     />
                   </div>
                 </div>
               </div>
 
-              {/* SECTION 2: Spatial Coordinates & Geometry */}
-              <div className="bg-slate-900/90 backdrop-blur-md rounded-xl shadow-xl border border-slate-800 p-5 text-slate-100">
-                <h3 className="text-xs font-black uppercase tracking-wider text-orange-400 mb-3 pb-2 border-b border-slate-800">
-                  2. Spatial Coordinates &amp; Borehole Geometry
+              {/* SECTION 2: G.L., Coordinates, Bore Type, Bore Dia, Water Table */}
+              <div className="bg-slate-900 rounded-xl border border-slate-800 p-5 text-slate-100">
+                <h3 className="text-xs font-black uppercase tracking-wider text-amber-400 mb-3 pb-2 border-b border-slate-800">
+                  2. Ground Level, Bore Geometry &amp; Groundwater
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 text-xs">
                   <div>
-                    <label className="block font-bold text-slate-300 mb-1">Collar Elevation (m a.s.l.)</label>
+                    <label className="block font-bold text-slate-300 mb-1">Location / G.L. (m RL)</label>
                     <input
                       type="number"
-                      step="0.01"
-                      value={currentBorehole.collarElevation || 0}
-                      onChange={(e) =>
-                        updateBorehole({ ...currentBorehole, collarElevation: parseFloat(e.target.value) || 0 })
-                      }
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold focus:border-orange-500 focus:outline-hidden"
+                      step="0.001"
+                      value={currentBorehole.collarElevation ?? 0}
+                      onChange={(e) => {
+                        const gl = parseFloat(e.target.value) || 0;
+                        const gwt = currentBorehole.waterTableDepth;
+                        updateBorehole({
+                          ...currentBorehole,
+                          collarElevation: gl,
+                          waterTableElevation:
+                            gwt !== undefined ? parseFloat((gl - gwt).toFixed(3)) : currentBorehole.waterTableElevation,
+                        });
+                      }}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono tabular-nums font-bold focus:border-amber-400 focus:outline-hidden"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-300 mb-1">Coordinates: Northing (Y)</label>
+                    <label className="block font-bold text-slate-300 mb-1">Lat / Northing</label>
                     <input
                       type="text"
                       value={currentBorehole.coordinates?.northing || ''}
@@ -2142,13 +2633,13 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                           coordinates: { ...currentBorehole.coordinates, northing: e.target.value },
                         })
                       }
-                      placeholder="e.g. 2,845,612.35 m N"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
+                      placeholder="e.g. N 13°3'12.0348''"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold placeholder:text-slate-500 focus:border-amber-400 focus:outline-hidden"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-300 mb-1">Coordinates: Easting (X)</label>
+                    <label className="block font-bold text-slate-300 mb-1">Long / Easting</label>
                     <input
                       type="text"
                       value={currentBorehole.coordinates?.easting || ''}
@@ -2158,75 +2649,26 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                           coordinates: { ...currentBorehole.coordinates, easting: e.target.value },
                         })
                       }
-                      placeholder="e.g. 412,890.12 m E"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
+                      placeholder="e.g. E 79°50'28.5972''"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold placeholder:text-slate-500 focus:border-amber-400 focus:outline-hidden"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-300 mb-1">
-                      Inclination / Plunge (°)
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="number"
-                        value={currentBorehole.inclinationDeg}
-                        onChange={(e) =>
-                          updateBorehole({ ...currentBorehole, inclinationDeg: parseInt(e.target.value, 10) || -90 })
-                        }
-                        className="w-24 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold focus:border-orange-500 focus:outline-hidden"
-                      />
-                      <span className="text-[11px] text-slate-300 font-semibold">
-                        {currentBorehole.inclinationDeg === -90 ? 'Vertical' : `${currentBorehole.inclinationDeg}° Dip`}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-300 mb-1">Azimuth / Bearing (°)</label>
-                    <input
-                      type="number"
-                      value={currentBorehole.azimuthDeg}
+                    <label className="block font-bold text-slate-300 mb-1">Bore Type / Method</label>
+                    <select
+                      value={currentBorehole.boreType || currentBorehole.drillingMethod}
                       onChange={(e) =>
-                        updateBorehole({ ...currentBorehole, azimuthDeg: parseInt(e.target.value, 10) || 0 })
+                        updateBorehole({
+                          ...currentBorehole,
+                          boreType: e.target.value,
+                          drillingMethod: e.target.value,
+                        })
                       }
-                      placeholder="0 - 360"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* SECTION 3: Drilling Specifications & Rig */}
-              <div className="bg-slate-900/90 backdrop-blur-md rounded-xl shadow-xl border border-slate-800 p-5 text-slate-100">
-                <h3 className="text-xs font-black uppercase tracking-wider text-orange-400 mb-3 pb-2 border-b border-slate-800">
-                  3. Drilling Equipment, Core Size &amp; Hydrogeology
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 text-xs">
-                  <div>
-                    <label className="block font-bold text-slate-300 mb-1">Core Diameter / Barrel</label>
-                    <select
-                      value={currentBorehole.coreDiameter}
-                      onChange={(e) => updateBorehole({ ...currentBorehole, coreDiameter: e.target.value })}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold focus:border-orange-500 focus:outline-hidden"
-                    >
-                      {CORE_DIAMETERS.map((d) => (
-                        <option key={d} value={d} className="text-slate-100 bg-slate-900 font-bold">
-                          {d}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block font-bold text-slate-300 mb-1">Drilling Method</label>
-                    <select
-                      value={currentBorehole.drillingMethod}
-                      onChange={(e) => updateBorehole({ ...currentBorehole, drillingMethod: e.target.value })}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold focus:border-orange-500 focus:outline-hidden"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold focus:border-amber-400 focus:outline-hidden"
                     >
                       {DRILLING_METHODS.map((m) => (
-                        <option key={m} value={m} className="text-slate-100 bg-slate-900 font-bold">
+                        <option key={m} value={m}>
                           {m}
                         </option>
                       ))}
@@ -2234,61 +2676,95 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-300 mb-1">Static Water Table (m)</label>
+                    <label className="block font-bold text-slate-300 mb-1">Bore Dia (mm)</label>
                     <input
-                      type="number"
-                      step="0.1"
-                      value={currentBorehole.waterTableDepth !== undefined ? currentBorehole.waterTableDepth : ''}
+                      type="text"
+                      value={currentBorehole.boreDiameterMm || currentBorehole.coreDiameter}
                       onChange={(e) =>
                         updateBorehole({
                           ...currentBorehole,
-                          waterTableDepth: e.target.value ? parseFloat(e.target.value) : undefined,
+                          boreDiameterMm: e.target.value,
+                          coreDiameter: e.target.value,
                         })
                       }
-                      placeholder="e.g. 6.80"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
+                      placeholder="e.g. 150 mm"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold focus:border-amber-400 focus:outline-hidden"
                     />
-                    <span className="text-[10px] text-slate-400 font-medium">Depth below ground level</span>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-300 mb-1">Ground Water Table (m)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={currentBorehole.waterTableDepth !== undefined ? currentBorehole.waterTableDepth : ''}
+                      onChange={(e) => {
+                        const gwt = e.target.value === '' ? undefined : parseFloat(e.target.value);
+                        const gl = currentBorehole.collarElevation ?? 0;
+                        updateBorehole({
+                          ...currentBorehole,
+                          waterTableDepth: gwt,
+                          waterTableElevation: gwt !== undefined ? parseFloat((gl - gwt).toFixed(3)) : undefined,
+                        });
+                      }}
+                      placeholder="e.g. 6.30"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono tabular-nums font-bold focus:border-amber-400 focus:outline-hidden"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-300 mb-1">Ground Water Level (RL)</label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      value={currentBorehole.waterTableElevation !== undefined ? currentBorehole.waterTableElevation : ''}
+                      onChange={(e) =>
+                        updateBorehole({
+                          ...currentBorehole,
+                          waterTableElevation: e.target.value === '' ? undefined : parseFloat(e.target.value),
+                        })
+                      }
+                      placeholder="e.g. 26.430"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono tabular-nums font-bold focus:border-amber-400 focus:outline-hidden"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-300 mb-1">Termination Note</label>
+                    <input
+                      type="text"
+                      value={currentBorehole.terminationNote || ''}
+                      onChange={(e) => updateBorehole({ ...currentBorehole, terminationNote: e.target.value })}
+                      placeholder={`Bore Hole terminated at ${summary.totalDrilledDepth.toFixed(2)}m`}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold placeholder:text-slate-500 focus:border-amber-400 focus:outline-hidden"
+                    />
                   </div>
                 </div>
               </div>
 
-              {/* SECTION 4: Professional Entities & Personnel */}
-              <div className="bg-slate-900/90 backdrop-blur-md rounded-xl shadow-xl border border-slate-800 p-5 text-slate-100">
-                <h3 className="text-xs font-black uppercase tracking-wider text-orange-400 mb-3 pb-2 border-b border-slate-800">
-                  4. Professional Entities &amp; Schedule
+              {/* SECTION 3: Dates, Personnel & Entities */}
+              <div className="bg-slate-900 rounded-xl border border-slate-800 p-5 text-slate-100">
+                <h3 className="text-xs font-black uppercase tracking-wider text-amber-400 mb-3 pb-2 border-b border-slate-800">
+                  3. Commenced / Completed Dates &amp; Entities
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 text-xs">
                   <div>
-                    <label className="block font-bold text-slate-300 mb-1">Drilling Contractor</label>
+                    <label className="block font-bold text-slate-300 mb-1">Work Commenced On</label>
                     <input
-                      type="text"
-                      value={currentBorehole.drillingContractor}
-                      onChange={(e) => updateBorehole({ ...currentBorehole, drillingContractor: e.target.value })}
-                      placeholder="e.g. Alpha Geotechnical Drilling"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
+                      type="date"
+                      value={currentBorehole.startDate}
+                      onChange={(e) => updateBorehole({ ...currentBorehole, startDate: e.target.value })}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold focus:border-amber-400 focus:outline-hidden"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-300 mb-1">PMC / Consultant</label>
+                    <label className="block font-bold text-slate-300 mb-1">Work Completed On</label>
                     <input
-                      type="text"
-                      value={currentBorehole.pmcConsultant}
-                      onChange={(e) => updateBorehole({ ...currentBorehole, pmcConsultant: e.target.value })}
-                      placeholder="e.g. Geotechnical Consultants Ltd"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-slate-300 mb-1">Client / Employer</label>
-                    <input
-                      type="text"
-                      value={currentBorehole.clientEmployer}
-                      onChange={(e) => updateBorehole({ ...currentBorehole, clientEmployer: e.target.value })}
-                      placeholder="e.g. Highway Infrastructure Authority"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
+                      type="date"
+                      value={currentBorehole.completionDate}
+                      onChange={(e) => updateBorehole({ ...currentBorehole, completionDate: e.target.value })}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono font-bold focus:border-amber-400 focus:outline-hidden"
                     />
                   </div>
 
@@ -2298,39 +2774,42 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                       type="text"
                       value={currentBorehole.loggedBy}
                       onChange={(e) => updateBorehole({ ...currentBorehole, loggedBy: e.target.value })}
-                      placeholder="e.g. Dr. A. Kumar"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
+                      placeholder="Geologist name"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold placeholder:text-slate-500 focus:border-amber-400 focus:outline-hidden"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-300 mb-1">Reviewed By (Engineer)</label>
+                    <label className="block font-bold text-slate-300 mb-1">Drilling Contractor</label>
                     <input
                       type="text"
-                      value={currentBorehole.reviewedBy}
-                      onChange={(e) => updateBorehole({ ...currentBorehole, reviewedBy: e.target.value })}
-                      placeholder="e.g. Lead Geotechnical Engineer"
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold placeholder:text-slate-500 focus:border-orange-500 focus:outline-hidden"
+                      value={currentBorehole.drillingContractor}
+                      onChange={(e) => updateBorehole({ ...currentBorehole, drillingContractor: e.target.value })}
+                      placeholder="Contractor entity"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold placeholder:text-slate-500 focus:border-amber-400 focus:outline-hidden"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-300 mb-1">Dates Commenced / Completed</label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="date"
-                        value={currentBorehole.startDate}
-                        onChange={(e) => updateBorehole({ ...currentBorehole, startDate: e.target.value })}
-                        className="w-1/2 px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono text-[11px] font-bold focus:border-orange-500 focus:outline-hidden"
-                      />
-                      <span className="text-slate-400 font-bold">to</span>
-                      <input
-                        type="date"
-                        value={currentBorehole.completionDate}
-                        onChange={(e) => updateBorehole({ ...currentBorehole, completionDate: e.target.value })}
-                        className="w-1/2 px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-mono text-[11px] font-bold focus:border-orange-500 focus:outline-hidden"
-                      />
-                    </div>
+                    <label className="block font-bold text-slate-300 mb-1">PMC / Consultant</label>
+                    <input
+                      type="text"
+                      value={currentBorehole.pmcConsultant}
+                      onChange={(e) => updateBorehole({ ...currentBorehole, pmcConsultant: e.target.value })}
+                      placeholder="PMC consultant"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold placeholder:text-slate-500 focus:border-amber-400 focus:outline-hidden"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-300 mb-1">Client / Employer</label>
+                    <input
+                      type="text"
+                      value={currentBorehole.clientEmployer}
+                      onChange={(e) => updateBorehole({ ...currentBorehole, clientEmployer: e.target.value })}
+                      placeholder="Client entity"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-100 font-bold placeholder:text-slate-500 focus:border-amber-400 focus:outline-hidden"
+                    />
                   </div>
                 </div>
               </div>
@@ -2353,16 +2832,16 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                   onClick={() => setIsReportOpen(true)}
                   className="px-4 py-2 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 cursor-pointer transition-all"
                 >
-                  <Printer className="w-3.5 h-3.5 text-orange-400" />
-                  <span>Preview A4 Report</span>
+                  <Printer className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{isSptEnabled ? 'Preview Field Borelog (A4)' : 'Preview Core Log (A4)'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setActiveTab('runs')}
-                  className="px-5 py-2 rounded-lg text-xs font-bold bg-orange-500 hover:bg-orange-600 text-white shadow-sm flex items-center gap-2 cursor-pointer transition-all active:scale-95"
+                  className="px-5 py-2 rounded-lg text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center gap-2 cursor-pointer transition-all"
                 >
-                  <span>Start Core Run Logging</span>
+                  <span>{isSptEnabled ? 'Open Unified Field Borelog' : 'Open Core Logging'}</span>
                   <span className="font-mono text-sm">&rarr;</span>
                 </button>
               </div>
@@ -3550,6 +4029,23 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                 </div>
               </div>
 
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newBoreholeForm.includeSpt}
+                  onChange={(e) => setNewBoreholeForm({ ...newBoreholeForm, includeSpt: e.target.checked })}
+                  className="mt-0.5 accent-amber-400 w-4 h-4 shrink-0"
+                />
+                <div>
+                  <div className="text-xs font-bold text-slate-100">
+                    Include SPT &amp; Soil Sampling Workflow (Optional)
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Enable for Standard Penetration Testing (DS/UDS blows &amp; N-Value chart). Leave unchecked for standard Rock Core Logging (CRR/RQD).
+                  </div>
+                </div>
+              </label>
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
                 <button
                   type="button"
@@ -3570,10 +4066,16 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
         </div>
       )}
 
-      {/* MODAL 5: FULL PRINTABLE GEOTECHNICAL STRIP LOG REPORT */}
+      {/* MODAL 5: FULL PRINTABLE FIELD BORELOG REPORT */}
       {isReportOpen && (
         <CoreLogReportModal
           borehole={targetReportBorehole || currentBorehole}
+          onUpdateBorehole={(updated) => {
+            updateBorehole(updated);
+            if (targetReportBorehole && targetReportBorehole.id === updated.id) {
+              setTargetReportBorehole(updated);
+            }
+          }}
           onClose={() => {
             setIsReportOpen(false);
             setTargetReportBorehole(null);

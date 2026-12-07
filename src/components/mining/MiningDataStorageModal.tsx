@@ -685,7 +685,9 @@ export const MiningDataStorageModal: React.FC<MiningDataStorageModalProps> = ({
                           <td className="p-2.5">
                             {h.collarDipDeg}° / {h.collarAzimuthDeg}°
                           </td>
-                          <td className="p-2.5 font-bold text-slate-100">{h.runs?.length || 0} runs</td>
+                          <td className="p-2.5 font-bold text-slate-100">
+                            {h.meterSplits?.length ? `${h.meterSplits.length} m splits` : `${h.runs?.length || 0} runs`}
+                          </td>
                           <td className="p-2.5 text-emerald-400">{(h.overallRecoveryPercent ?? 0).toFixed(1)}%</td>
                           <td className="p-2.5 text-cyan-300">{(h.overallRqdPercent ?? 0).toFixed(1)}%</td>
                           <td className="p-2.5 text-amber-300 font-bold">{h.significantInterceptsSummary || 'Awaiting User Input'}</td>

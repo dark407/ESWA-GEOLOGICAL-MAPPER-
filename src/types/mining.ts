@@ -327,10 +327,117 @@ export interface MiningAssayInterval {
   certificateNumber?: string;
 }
 
+export type ExplorationStructuralSymbol =
+  | 'BEDDING'
+  | 'CLEAVAGE'
+  | 'FOLIATION'
+  | 'FAULT_SHEAR'
+  | 'BRECCIA'
+  | 'BROKEN_CORE'
+  | (string & {});
+
+export type ExplorationMinAltSymbol =
+  | 'DISSEMINATED'
+  | 'MASSIVE'
+  | 'PERVASIVE_ALTERATION'
+  | 'NARROW_VEIN'
+  | 'VISIBLE_GOLD'
+  | 'INCREASE_ALTERATION'
+  | (string & {});
+
+export type ExplorationLegendGlyph =
+  | 'BEDDING'
+  | 'CLEAVAGE'
+  | 'FOLIATION'
+  | 'FAULT_SHEAR'
+  | 'BRECCIA'
+  | 'BROKEN_CORE'
+  | 'DISSEMINATED'
+  | 'MASSIVE'
+  | 'PERVASIVE_ALTERATION'
+  | 'NARROW_VEIN'
+  | 'VISIBLE_GOLD'
+  | 'INCREASE_ALTERATION'
+  | 'STOCKWORK'
+  | 'BANDED_LAYER'
+  | 'COLOR_SWATCH'
+  | 'STAR_MINERAL'
+  | 'NODULE_BLEB';
+
+export interface ExplorationLegendItem {
+  id: string;
+  column: 'LEFT' | 'RIGHT';
+  label: string;
+  glyph: ExplorationLegendGlyph;
+  colorHex?: string;
+}
+
+export interface ExplorationAssayColumn {
+  key: string;       // e.g. 'Au', 'RptAu', 'As', 'Cu', 'Zn', 'Pb', 'Ag', 'Ni', 'Fe'
+  label: string;     // Bottom column header e.g. 'Au', 'Cu', 'Zn'
+  subLabel?: string; // Optional top sub-header e.g. 'RPT.' or '%'
+  unit?: string;     // 'ppm' | '%' | 'ppb'
+}
+
+export type MineralExplorationProfileId =
+  | 'GOLD_OROGENIC'
+  | 'COPPER_PORPHYRY'
+  | 'BASE_METALS_VMS'
+  | 'NICKEL_ULTRAMAFIC'
+  | 'IRON_BIF'
+  | 'LITHIUM_PEGMATITE'
+  | 'CUSTOM';
+
+export interface ExplorationMeterSplit {
+  id: string;
+  fromDepthM: number;
+  toDepthM: number;
+  coreRecoveryPercent: number | null; // Often grouped or per-run / 1m e.g. 100
+  rqdPercent: number | null; // e.g. 58, 38, 44 ...
+  sampleNo?: string; // e.g. "51", "52", "53"
+  assayAuPpm?: number | null; // legacy Au ppm
+  assayRptAuPpm?: number | null; // legacy Rpt. Au ppm
+  assayAsPpm?: number | null; // legacy As ppm
+  assayValues?: Record<string, number | null>; // dynamic multi-element assay values
+  lithStrucSymbols: ExplorationStructuralSymbol[];
+  lithDipDeg?: number; // visual dip angle (0-90°) for bedding/foliation/cleavage trace
+  faultTag?: string; // e.g. "F"
+  minAltText?: string; // e.g. "CHLORITIC", "CHLORITE"
+  minAltColorHex?: string; // e.g. "#d9f99d", "#fde047", "#fca5a5"
+  minAltSymbols: ExplorationMinAltSymbol[];
+  totalSulphidePercent?: number | null; // 0-100% plotted on 0-40+ stepped graphic log
+  summaryCode?: string; // e.g. "Gs", "G", "F(Q)", "F"
+  isSummaryFaultBand?: boolean; // Renders solid black band in SUMMARY LOG
+  recoveryGroupLabel?: string; // Optional explicit recovery span label e.g. "100"
+}
+
+export interface ExplorationCoreSketchBlock {
+  depthM: number;
+  title?: string; // defaults to "SKETCH CORE AT <depthM> M"
+  imageDataUrl?: string; // Canvas PNG data URL drawn or uploaded by user
+  presetKind?: 'MP_DDH_152_64M'; // Optional sharp SVG vector preset
+  captionLabels?: string[];
+}
+
+export interface ExplorationGeologyNoteBlock {
+  id: string;
+  fromDepthM: number;
+  toDepthM: number;
+  noteText?: string; // Free-form descriptive geology prose
+  assemblageFormula?: string; // Boxed yellow label e.g. "Po 80 Py 20 Trace Asp Trace Sl"
+  assemblageDepthM?: number; // Optional vertical anchor inside [fromDepthM, toDepthM]
+  structuralReading?: string; // Boxed structural attitude e.g. "S0 75° to 185°"
+  structuralDepthM?: number; // Optional vertical anchor inside [fromDepthM, toDepthM]
+  showTopDivider?: boolean;
+  showBottomDivider?: boolean;
+  showExtentArrow?: boolean;
+  coreSketch?: ExplorationCoreSketchBlock;
+}
+
 export interface MiningDrillHoleRecord {
   id: string; // e.g. "DH-KD-042"
   projectId: string;
-  holeId: string; // e.g. "DDH-KD-042"
+  holeId: string; // e.g. "DDH-KD-042" or "MP DDH 152"
   holeType: 'DIAMOND_CORE_DDH' | 'REVERSE_CIRCULATION_RC' | 'UNDERGROUND_PROD_HOLE';
   collarEasting: number;
   collarNorthing: number;
@@ -351,6 +458,23 @@ export interface MiningDrillHoleRecord {
   targetOreZone: string;
   cutOffGrade?: number;
   primaryGradeUnit?: string;
+  // Exploration 1:100 Sheet Report Header & Strip Metadata
+  organizationName?: string; // e.g. "RGC EXPLORATION PTY LTD"
+  projectName?: string; // e.g. "MOUNT PORTER"
+  prospectName?: string; // e.g. "10400 NORTH"
+  sheetLogDate?: string; // e.g. "11th JULY 1992"
+  samplePrefix?: string; // e.g. "G802"
+  sheetNumberOverride?: number; // Optional sheet # override (e.g. Sheet 4 of 5)
+  totalSheetsOverride?: number;
+  orientedCoreFromM?: number | null; // e.g. 66
+  sheetRemarks?: string;
+  geostatNote?: string;
+  mineralProfile?: MineralExplorationProfileId;
+  assayHeaderUnit?: string; // e.g. "P.P.M." or "% / P.P.M."
+  assayColumns?: ExplorationAssayColumn[];
+  legendItems?: ExplorationLegendItem[];
+  meterSplits?: ExplorationMeterSplit[];
+  geologyNoteBlocks?: ExplorationGeologyNoteBlock[];
   runs: MiningCoreRun[];
   assayIntervals: MiningAssayInterval[];
   coreBoxPhotos?: MiningCoreBoxPhoto[];
@@ -364,4 +488,5 @@ export interface MiningDrillHoleRecord {
   createdAt: string;
   updatedAt: string;
 }
+
 

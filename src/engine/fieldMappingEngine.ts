@@ -3912,7 +3912,11 @@ export function computeTraceScreenDipTickVector(
   points: FieldPoint2D[],
   panel: FieldPanelId,
   dipDirection: number,
-  tunnelDriveAzimuth = 45
+  tunnelDriveAzimuth = 45,
+  options?: {
+    horizontalContinuousStrip?: boolean;
+    isVerticalShaft?: boolean;
+  }
 ): {
   mid: FieldPoint2D;
   ux: number;
@@ -3950,7 +3954,25 @@ export function computeTraceScreenDipTickVector(
   let targetX = 0;
   let targetY = 1;
 
-  if (panel === 'crown') {
+  if (options?.horizontalContinuousStrip) {
+    if (options.isVerticalShaft) {
+      // Horizontal +X = downward depth (gravity), +Y = clockwise perimeter azimuth
+      targetX = 1.0;
+      targetY = Math.sin(relRad) * 0.25;
+    } else if (panel === 'crown') {
+      // +X = tunnel drive azimuth, +Y = left SPL -> right SPL (drive + 90 deg)
+      targetX = Math.cos(relRad);
+      targetY = Math.sin(relRad);
+    } else if (panel === 'left_wall') {
+      // +X = tunnel drive, -Y = up toward crown (gravity is -Y)
+      targetX = Math.cos(relRad);
+      targetY = -0.35;
+    } else {
+      // right_wall: +X = tunnel drive, +Y = down toward invert (gravity is +Y)
+      targetX = Math.cos(relRad);
+      targetY = 0.35;
+    }
+  } else if (panel === 'crown') {
     // On Crown, Top (-Y) is Tunnel Drive Azimuth, Right (+X) is Drive + 90° (Left SPL -> Right SPL)
     targetX = Math.sin(relRad);
     targetY = -Math.cos(relRad);
@@ -10020,7 +10042,7 @@ export function exportContinuousTunnelLogAsA3Pdf(
       ctx.fillText(lz.label || `${lz.codeSymbol} (${lz.rockType})`, cx, cy);
     }
 
-    // 3B. Render MISSING_GAP hatched blocks & Pull vertical boundaries
+    // 3B. Render Empty Unlogged Intervals (pure blank white) & Pull Vertical Boundaries
     const pulls = dataset.pulls || [];
     for (let i = 0; i < pulls.length; i++) {
       const p = pulls[i];
@@ -10029,47 +10051,32 @@ export function exportContinuousTunnelLogAsA3Pdf(
       const w = Math.max(2, x2 - x1);
 
       if (p.status === 'MISSING_GAP') {
-        ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
+        ctx.fillStyle = '#ffffff';
         ctx.fillRect(x1, stripY, w, stripH);
-        ctx.strokeStyle = '#cbd5e1';
-        ctx.lineWidth = 1;
-        for (let hx = x1 - stripH; hx < x2; hx += 18) {
-          ctx.beginPath();
-          ctx.moveTo(hx, stripY + stripH);
-          ctx.lineTo(hx + stripH, stripY);
-          ctx.stroke();
-        }
-        ctx.fillStyle = '#64748b';
-        ctx.font = 'bold 12px Arial, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(
-          `UNLOGGED / GAP (${p.fromRd.toFixed(1)}–${p.toRd.toFixed(1)}m)`,
-          x1 + w / 2,
-          stripY + stripH / 2
-        );
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 1.0;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x1, stripY);
+        ctx.lineTo(x1, stripY + stripH);
+        ctx.moveTo(x2, stripY);
+        ctx.lineTo(x2, stripY + stripH);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        continue;
       }
 
       // Pull boundary vertical dashed line
       ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 1.3;
-      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([5, 4]);
       ctx.beginPath();
       ctx.moveTo(x1, stripY);
       ctx.lineTo(x1, stripY + stripH);
+      ctx.moveTo(x2, stripY);
+      ctx.lineTo(x2, stripY + stripH);
       ctx.stroke();
       ctx.setLineDash([]);
-
-      // Top chainage badge inside strip
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-      ctx.fillRect(x1 + 4, stripY + 6, Math.min(w - 8, 150), 22);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 11px Arial, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText(
-        `${p.excavationDefiningNo || `RD-${i + 1}`}: ${p.fromRd.toFixed(1)}–${p.toRd.toFixed(1)}m`,
-        x1 + 10,
-        stripY + 21
-      );
     }
 
     // 3C. Draw Unfolded Zone / Quadrant Horizontal Divider Lines
@@ -10248,8 +10255,62 @@ export function exportContinuousTunnelLogAsA3Pdf(
       );
     }
 
-    // 4. Section 3: Tabular Parameter & FEM/DEM Bands Aligned to Each Pull's Exact Chainage Width
-    const tableY = stripY + stripH + 14;
+    // 3H. Top Pull Reference Line & Bottom 1m Reference Line
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(plotX, stripY - 10);
+    ctx.lineTo(plotX + plotW, stripY - 10);
+    ctx.moveTo(plotX, stripY + stripH + 10);
+    ctx.lineTo(plotX + plotW, stripY + stripH + 10);
+    ctx.stroke();
+
+    for (let i = 0; i < pulls.length; i++) {
+      const p = pulls[i];
+      if (p.status === 'MISSING_GAP') continue;
+      const x1 = rdToPxX(p.fromRd);
+      const x2 = rdToPxX(p.toRd);
+      const w = x2 - x1;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(x1, stripY - 14);
+      ctx.lineTo(x1, stripY);
+      ctx.moveTo(x2, stripY - 14);
+      ctx.lineTo(x2, stripY);
+      ctx.stroke();
+      if (w >= 40) {
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 10px Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          `${p.excavationDefiningNo || `P#${i + 1}`} (${p.fromRd.toFixed(1)}–${p.toRd.toFixed(1)}m)`,
+          x1 + w / 2,
+          stripY - 13
+        );
+      }
+    }
+
+    const startTickM = Math.ceil(fromRd);
+    const endTickM = Math.floor(toRd);
+    for (let m = startTickM; m <= endTickM; m += 1) {
+      const mx = rdToPxX(m);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(mx, stripY + stripH);
+      ctx.lineTo(mx, stripY + stripH + 10);
+      ctx.stroke();
+      if (m % Math.max(1, Math.ceil(totalRdLen / 35)) === 0 || m === startTickM || m === endTickM) {
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 9.5px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${m}m`, mx, stripY + stripH + 20);
+      }
+    }
+
+    // 4. Section 3: Tabular Parameter Aligned to Each Pull's Exact Chainage Width
+    const tableY = stripY + stripH + 26;
     const bandRows = [
       { label: 'Excavation Dimensions & Pull', key: 'dims' },
       { label: 'Dominant Lithology & UCS (MPa)', key: 'lith' },
@@ -10258,8 +10319,6 @@ export function exportContinuousTunnelLogAsA3Pdf(
       { label: 'Bieniawski RMR89 & GSI', key: 'rmr' },
       { label: 'Groundwater & Overbreak (m³)', key: 'water' },
       { label: 'Installed Bolts, Shotcrete & Ribs', key: 'support' },
-      { label: 'FEM/DEM FoS (Before → After)', key: 'fem_fos' },
-      { label: 'Displacement u_max (Before → After)', key: 'fem_disp' },
     ];
     const bRowH = 38;
 
@@ -10295,10 +10354,6 @@ export function exportContinuousTunnelLogAsA3Pdf(
 
         const rmrVal = p.rmrValue ?? 55;
         const qVal = p.qValue ?? 4.5;
-        const fosBefore = Number(Math.max(0.75, 0.65 + rmrVal * 0.012).toFixed(2));
-        const fosAfter = Number(Math.max(1.35, fosBefore * 1.58).toFixed(2));
-        const uBeforeMm = Number(Math.max(4.5, (100 - rmrVal) * 0.62).toFixed(1));
-        const uAfterMm = Number(Math.max(1.8, uBeforeMm * 0.42).toFixed(1));
 
         let cellText = '-';
         if (row.key === 'dims') {
@@ -10315,10 +10370,6 @@ export function exportContinuousTunnelLogAsA3Pdf(
           cellText = `${p.seepageCondition || 'Damp'} | OB=${(p.overbreakVolumeM3 || 0).toFixed(1)}m³`;
         } else if (row.key === 'support') {
           cellText = `${p.rockBoltsInstalled || 'Bolts L=3.5m'} | ${p.shotcreteInstalled || '100mm SFRS'}`;
-        } else if (row.key === 'fem_fos') {
-          cellText = `FoS: ${fosBefore} → ${fosAfter}`;
-        } else if (row.key === 'fem_disp') {
-          cellText = `u: ${uBeforeMm}mm → ${uAfterMm}mm`;
         }
 
         ctx.fillStyle = '#0f172a';

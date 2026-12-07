@@ -4237,6 +4237,48 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
     setCadCommandInput('');
   };
 
+  mappingShortcutRef.current = {
+    radialMenuPos,
+    pendingJointConfirmation,
+    showRockSupportModal,
+    showUnfoldedRolloutModal,
+    showSheetSetModal,
+    showPhotogrammetryModal,
+    show3DPhotoTunnelModal,
+    show3DStrikeDipModal,
+    showMatlabAnalyzerModal,
+    showJunctionFactorModal,
+    showSimpleAccuracyModal,
+    showTracedFeaturesDrawer,
+    showSetTableDrawer,
+    showAILearningDrawer,
+    showLayerMenu,
+    isDrawingLithologyPolygon,
+    draftLithologyPoints,
+    draftJointPoints,
+    measurePts,
+    addingControlPointMode,
+    drawingCustomMaskMode,
+    splFirstPointUV,
+    canUndoAny: Boolean(lithologyPast.length || controlPointPast.length || symbolPast.length || canUndo),
+    selectedJointId,
+    selectedControlPointId,
+    selectedSymbolId,
+    selectedLithologyRegionId,
+    handleUndoAny: handleUndoLithology,
+    handleRedoAny: handleRedoLithology,
+    handleDeleteSelectedAny: () => {
+      if (selectedControlPointId) handleDeleteControlPoint(selectedControlPointId);
+      else if (selectedSymbolId) handleDeletePlacedSymbol(selectedSymbolId);
+      else if (selectedLithologyRegionId) {
+        handleUpdateLithologyWithHistory(
+          lithologyRegions.filter((r) => r.id !== selectedLithologyRegionId)
+        );
+        setSelectedLithologyRegionId(null);
+      } else if (selectedJoint) handleDeleteSelectedJoint();
+    },
+  };
+
   return (
     <div
       data-has-canvas={
