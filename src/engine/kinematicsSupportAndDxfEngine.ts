@@ -18,6 +18,7 @@ import {
   ISystemInput,
   ISystemSupportPrescription,
 } from './iSystemClassificationEngine';
+import { triggerSafeBlobDownload } from './safeDownload';
 
 // ============================================================================
 // 1. UNFOLDED PERIMETER PROJECTION STRIP (LEFT WALL <-> CROWN <-> RIGHT WALL)
@@ -1089,14 +1090,7 @@ export function exportMappedGeologicalSheetToDXF(params: {
 
 export function triggerDownloadDXFSheet(filename: string, dxfContent: string): void {
   const blob = new Blob([dxfContent], { type: 'application/dxf;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename.endsWith('.dxf') ? filename : `${filename}.dxf`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  triggerSafeBlobDownload(blob, filename.endsWith('.dxf') ? filename : `${filename}.dxf`);
 }
 
 // ============================================================================

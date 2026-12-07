@@ -37,6 +37,7 @@ import {
   getIsolatedVaultTelemetry,
 } from '../../engine/universalDataRouterEngine';
 import { applyImportedEswaPayload } from '../../engine/userCloudAndPackageEngine';
+import { triggerSafeBlobDownload, triggerSafeTextDownload } from '../../engine/safeDownload';
 
 interface TbmDataStorageModalProps {
   isOpen: boolean;
@@ -98,12 +99,10 @@ export const TbmDataStorageModal: React.FC<TbmDataStorageModalProps> = ({
       records,
     };
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ESWA_TBM_Project_Backup_${new Date().toISOString().slice(0, 10)}.tbm.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `ESWA_TBM_Project_Backup_${new Date().toISOString().slice(0, 10)}.tbm.json`
+    );
     setStatusMsg({ text: 'Full TBM Project JSON backup exported successfully.', type: 'success' });
   };
 
@@ -154,13 +153,11 @@ export const TbmDataStorageModal: React.FC<TbmDataStorageModalProps> = ({
     ]);
 
     const csvContent = [headers.join(','), ...rows.map((row) => row.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `TBM_Excavation_Records_RD_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerSafeTextDownload(
+      csvContent,
+      `TBM_Excavation_Records_RD_${new Date().toISOString().slice(0, 10)}.csv`,
+      'text/csv;charset=utf-8;'
+    );
     setStatusMsg({ text: 'Excavation & Geotechnical CSV exported successfully.', type: 'success' });
   };
 

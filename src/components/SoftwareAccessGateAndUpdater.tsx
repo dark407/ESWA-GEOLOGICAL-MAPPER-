@@ -37,6 +37,7 @@ import {
   isRunningInsideNativeAndroidApk,
   prepareAndroidApkBlobUrl,
 } from '../engine/windowsDesktopEngine';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 import { EswaTunnelLogo } from './EswaBrandIdentity';
 import { useTheme, ThemeToggleButton } from '../context/ThemeContext';
 import {
@@ -1030,32 +1031,38 @@ export const SoftwareLiveUpdateNotifier: React.FC<SoftwareLiveUpdateNotifierProp
     }
 
     const resolvedLink = getUpdateLinkForRelease(rel);
+    const targetFileName =
+      resolvedLink.includes('github.com/') && resolvedLink.toLowerCase().endsWith('.exe')
+        ? 'AKASH-TUNNEL-MAPPER-User-Setup.exe'
+        : `AKASH-TUNNEL-MAPPER-User-Setup-v${rel.version}.exe`;
+
+    const isRemoteHttp = /^https?:\/\//i.test(resolvedLink);
     if (
-      resolvedLink.includes('github.com/') &&
-      resolvedLink.toLowerCase().endsWith('.exe')
-    ) {
-      const link = document.createElement('a');
-      link.href = resolvedLink;
-      link.rel = 'noopener noreferrer';
-      link.download = 'AKASH-TUNNEL-MAPPER-User-Setup.exe';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    } else if (
+      !isRemoteHttp ||
       !rel.downloadUrl ||
       rel.downloadUrl === 'BUILTIN_WINDOWS_EXE' ||
-      rel.downloadUrl === 'USER_SOFTWARE_EXE' ||
-      rel.downloadUrl.toLowerCase().endsWith('.exe')
+      rel.downloadUrl === 'USER_SOFTWARE_EXE'
     ) {
-      downloadUserEditionDesktopExe(`AKASH-TUNNEL-MAPPER-User-Setup-v${rel.version}.exe`);
+      downloadUserEditionDesktopExe(targetFileName);
     } else {
-      const link = document.createElement('a');
-      link.href = resolvedLink;
-      link.rel = 'noopener noreferrer';
-      link.download = `AKASH-TUNNEL-MAPPER-User-Setup-v${rel.version}.exe`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      let fetchedBlob: Blob | null = null;
+      try {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 12000);
+        const resp = await fetch(resolvedLink, { mode: 'cors', signal: controller.signal });
+        window.clearTimeout(timer);
+        if (resp.ok) {
+          fetchedBlob = await resp.blob();
+        }
+      } catch {
+        fetchedBlob = null;
+      }
+      if (fetchedBlob && fetchedBlob.size > 0) {
+        triggerSafeBlobDownload(fetchedBlob, targetFileName);
+      } else {
+        // Cross-origin GitHub release or blocked redirect in iframe: serve signed User .exe launcher directly
+        downloadUserEditionDesktopExe(targetFileName);
+      }
     }
 
     void acknowledgeClientUpdateInstalled(rel.version, rel.releaseId);

@@ -26,6 +26,7 @@ import {
 import {
   exportGeologyAndQIndexToCSV,
 } from '../engine/photoWarpEngine';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 import {
   buildLongitudinalChainageLog,
   computeEmpiricalSupportRecommendation,
@@ -413,17 +414,13 @@ const GeologyAndQIndexDrawerComponent: React.FC<GeologyAndQIndexDrawerProps> = (
     const blob = new Blob([baseCsv + '\n' + classificationLines], {
       type: 'text/csv;charset=utf-8;',
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${settings.tunnelName.replace(/\s+/g, '_')}_${settings.faceChainage.replace(
-      /\s+/g,
-      '_'
-    )}_classification.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `${settings.tunnelName.replace(/\s+/g, '_')}_${settings.faceChainage.replace(
+        /\s+/g,
+        '_'
+      )}_classification.csv`
+    );
   };
 
   // Helper badge for parameter input status

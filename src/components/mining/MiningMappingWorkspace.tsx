@@ -14,6 +14,7 @@
 
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { registerEscapeHandler } from '../../engine/stepBackNavigationEngine';
+import { triggerSafeTextDownload } from '../../engine/safeDownload';
 import {
   Pickaxe,
   ArrowLeft,
@@ -1548,24 +1549,20 @@ export const MiningMappingWorkspace: React.FC<MiningMappingWorkspaceProps> = ({
       features,
       channelSamples
     );
-    const blob = new Blob([dxfString], { type: 'application/dxf' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${driftId}_Face_CH_${chainage.replace(/[^a-zA-Z0-9]/g, '_')}.dxf`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerSafeTextDownload(
+      dxfString,
+      `${driftId}_Face_CH_${chainage.replace(/[^a-zA-Z0-9]/g, '_')}.dxf`,
+      'application/dxf'
+    );
   };
 
   const handleExportCsv = () => {
     const csvString = generateChannelAssayCsv(currentStope, channelSamples, composites);
-    const blob = new Blob([csvString], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${driftId}_Channel_Assays_${chainage.replace(/[^a-zA-Z0-9]/g, '_')}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerSafeTextDownload(
+      csvString,
+      `${driftId}_Channel_Assays_${chainage.replace(/[^a-zA-Z0-9]/g, '_')}.csv`,
+      'text/csv;charset=utf-8;'
+    );
   };
 
   const selectedFeature = useMemo(

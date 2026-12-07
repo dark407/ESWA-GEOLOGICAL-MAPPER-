@@ -37,6 +37,7 @@ import {
   ReportHeaderLogoBox,
   ReportBorderlessGeologistSignRow,
 } from './UniversalLogoAndSignatureAdjuster';
+import { triggerSafeDataUrlDownload } from '../engine/safeDownload';
 import {
   buildSmoothSvgPath,
   computeFaceTunnelOutlineDetails,
@@ -89,6 +90,12 @@ import {
 } from '../engine/surfaceMappingEngine';
 import { SurfaceType, TunnelGeometry } from '../types/tunnel';
 import { generateSampleTunnelPhotograph } from '../engine/sampleFieldData';
+import {
+  createDefaultFemDemConfig,
+  runCompleteFemDemAnalysis,
+} from '../engine/femDemAnalysisEngine';
+import { FieldFemDemReportEmbedSection } from './FieldFemDemAnalysisStage';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 
 export const PHOTO_MAPPING_PANEL_ORDER: {
   id: FieldPanelId;
@@ -1973,10 +1980,10 @@ export const FieldInBuiltCameraStage: React.FC<{
                       <button
                         type="button"
                         onClick={() => {
-                          const link = document.createElement('a');
-                          link.download = currentPhoto.fileName || `${currentPhoto.label}.jpg`;
-                          link.href = currentPhoto.dataUrl;
-                          link.click();
+                          triggerSafeDataUrlDownload(
+                            currentPhoto.dataUrl,
+                            currentPhoto.fileName || `${currentPhoto.label}.jpg`
+                          );
                         }}
                         className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
                       >
@@ -6634,14 +6641,10 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
       </html>
     `;
     const blob = new Blob(['\ufeff', htmlDoc], { type: 'application/msword;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `RD_${activeRound.chainageFrom}_${activeRound.chainageTo}_2D_Photo_Report.doc`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 15000);
+    triggerSafeBlobDownload(
+      blob,
+      `RD_${activeRound.chainageFrom}_${activeRound.chainageTo}_2D_Photo_Report.doc`
+    );
   };
 
   const handleExportPdfPhotoReport = async () => {
@@ -6654,6 +6657,9 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
       renderSvgElementToHighResPngDataUrl(svg1, 3200),
       renderSvgElementToHighResPngDataUrl(svg2, 3200),
     ]);
+
+    const includeFemDem = Boolean(activeRound.femDemAnalysis?.includeInEswaReport);
+    const totalPdfPages = includeFemDem ? 3 : 2;
 
     const buildPhotoReportCanvas = (pngUrl: string | null, pageNum: 1 | 2): Promise<HTMLCanvasElement> => {
       return new Promise((resolve) => {
@@ -6680,7 +6686,7 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
         ctx.font = 'bold 18px Arial';
         ctx.textAlign = 'center';
         ctx.fillText(
-          `${isSurface ? '2D SURFACE EXPOSURE PHOTOGRAPH REPORT' : '2D TUNNEL PHOTOGRAPH REPORT'} — ${activeProject.projectName} (${activeLocation.name}) [Page ${pageNum}/2]`,
+          `${isSurface ? '2D SURFACE EXPOSURE PHOTOGRAPH REPORT' : '2D TUNNEL PHOTOGRAPH REPORT'} — ${activeProject.projectName} (${activeLocation.name}) [Page ${pageNum}/${totalPdfPages}]`,
           W / 2,
           62
         );
@@ -6706,7 +6712,6 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
           return;
         }
         const img = new Image();
-        img.crossOrigin = 'anonymous';
         img.onload = () => {
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = 'high';
@@ -6727,8 +6732,125 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
       buildPhotoReportCanvas(png1, 1),
       buildPhotoReportCanvas(png2, 2),
     ]);
+    const pdfCanvases: HTMLCanvasElement[] = [c1, c2];
+
+    if (includeFemDem) {
+      const femRes = runCompleteFemDemAnalysis(
+        activeProject,
+        activeLocation,
+        activeRound,
+        mappingDomain,
+        surfaceParams
+      );
+      const DPI_SCALE = 2.0;
+      const W = isSurface ? 1754 : 1240;
+      const H = isSurface ? 1240 : 1754;
+      const fCanvas = document.createElement('canvas');
+      fCanvas.width = Math.round(W * DPI_SCALE);
+      fCanvas.height = Math.round(H * DPI_SCALE);
+      const fCtx = fCanvas.getContext('2d')!;
+      fCtx.scale(DPI_SCALE, DPI_SCALE);
+      fCtx.fillStyle = '#ffffff';
+      fCtx.fillRect(0, 0, W, H);
+      fCtx.strokeStyle = '#0f172a';
+      fCtx.lineWidth = 3;
+      fCtx.strokeRect(28, 28, W - 56, H - 56);
+      fCtx.fillStyle = '#ecfeff';
+      fCtx.fillRect(36, 36, W - 72, 62);
+      fCtx.lineWidth = 1.5;
+      fCtx.strokeRect(36, 36, W - 72, 62);
+      fCtx.fillStyle = '#0f172a';
+      fCtx.font = 'bold 17px Arial';
+      fCtx.textAlign = 'center';
+      fCtx.fillText(
+        `7. INTEGRATED FEM & DEM NUMERICAL STABILITY SUMMARY — ${femRes.excavationShapeLabel} [Page 3/3]`,
+        W / 2,
+        62
+      );
+      fCtx.font = 'bold 12.5px Arial';
+      fCtx.fillText(
+        `${activeProject.projectName} (${activeLocation.name})  |  ${domainMap.stationPrefix} ${stationFrom}–${stationTo}m  |  R_eq = ${femRes.equivalentRadiusM.toFixed(2)} m`,
+        W / 2,
+        85
+      );
+
+      let fy = 118;
+      const drawFemRow = (label: string, value: string, rowH = 44) => {
+        fCtx.strokeStyle = '#0f172a';
+        fCtx.lineWidth = 1.2;
+        fCtx.strokeRect(36, fy, W - 72, rowH);
+        fCtx.beginPath();
+        fCtx.moveTo(320, fy);
+        fCtx.lineTo(320, fy + rowH);
+        fCtx.stroke();
+        fCtx.textAlign = 'left';
+        fCtx.fillStyle = '#0f172a';
+        fCtx.font = 'bold 12.5px Arial';
+        fCtx.fillText(label, 48, fy + rowH * 0.62);
+        fCtx.font = '12.5px monospace';
+        fCtx.fillText(value.slice(0, isSurface ? 130 : 96), 334, fy + rowH * 0.62);
+        fy += rowH;
+      };
+
+      drawFemRow(
+        'Before Support (pi = 0 MPa)',
+        `u_max = ${femRes.femBefore.maxDisplacementMm.toFixed(2)} mm | dp = ${femRes.femBefore.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femRes.femBefore.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${femRes.minBlockFosBefore.toFixed(2)}` : ''}`
+      );
+      drawFemRow(
+        `After Support (pi = ${femRes.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)`,
+        femRes.supportBreakdown.isSupportConfirmedInstalled
+          ? `u_max = ${femRes.femAfter.maxDisplacementMm.toFixed(2)} mm | dp = ${femRes.femAfter.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femRes.femAfter.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${femRes.minBlockFosAfter.toFixed(2)}` : ''}`
+          : 'Not Applicable — No Support System Installed'
+      );
+      drawFemRow(
+        'Installed ESWA Support',
+        femRes.supportBreakdown.activeSystemsSummary.join(' + ') || 'Unreinforced'
+      );
+      drawFemRow(
+        'Coupled Stability Status',
+        `${femRes.combinedInteraction.combinedStabilityStatusAfter} (${femRes.dominantLithology}, ${femRes.weatheringGrade})`
+      );
+
+      fy += 18;
+      fCtx.fillStyle = '#f1f5f9';
+      fCtx.fillRect(36, fy, W - 72, 32);
+      fCtx.strokeRect(36, fy, W - 72, 32);
+      fCtx.fillStyle = '#0f172a';
+      fCtx.font = 'bold 13px Arial';
+      fCtx.fillText(
+        `DEM DISCRETE KEY-BLOCK & WEDGE SUMMARY (${femRes.demKeyBlocks.length} Wedges, ${femRes.demKeyBlocks.filter((b) => b.fosAfter >= 1.5).length} Safe)`,
+        48,
+        fy + 21
+      );
+      fy += 32;
+
+      if (femRes.demKeyBlocks.length === 0) {
+        drawFemRow('Key-Block Check', 'No multi-set wedges formed; stability governed by continuum FEM stress.', 38);
+      } else {
+        femRes.demKeyBlocks.slice(0, 12).forEach((b) => {
+          if (fy + 38 < H - 96) {
+            drawFemRow(
+              `${b.label} (${b.controllingSets.join('×')})`,
+              `${b.failureMode} | Apex ${b.apexDepthMeters.toFixed(2)}m | Wt ${b.weightKnPerM.toFixed(0)} kN/m | FoS ${b.fosBefore.toFixed(2)} -> ${b.fosAfter.toFixed(2)} (${b.statusAfter})`,
+              36
+            );
+          }
+        });
+      }
+
+      fCtx.strokeRect(36, H - 78, W - 72, 42);
+      fCtx.textAlign = 'left';
+      fCtx.font = 'bold 13.5px Arial';
+      fCtx.fillText(
+        `CONTRACTOR GEOLOGIST: ${activeRound.contractorGeologistName || activeRound.geologistName || ''}  |  CLIENT GEOLOGIST: ${activeRound.clientGeologistName || ''}`,
+        48,
+        H - 52
+      );
+      pdfCanvases.push(fCanvas);
+    }
+
     exportCanvasesAsPdfDocument(
-      [c1, c2],
+      pdfCanvases,
       `RD_${activeRound.chainageFrom}_${activeRound.chainageTo}_2D_Photo_Report.pdf`,
       isSurface ? 'landscape' : 'portrait'
     );
@@ -7043,6 +7165,55 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
               >
                 B&amp;W
               </button>
+            </div>
+
+            {/* Include FEM & DEM Analysis Summary Toggle */}
+            <div className="flex items-center gap-1">
+              <label
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-all ${
+                  activeRound.femDemAnalysis?.includeInEswaReport
+                    ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-sm'
+                    : 'bg-slate-950 border-cyan-500/50 text-cyan-300 hover:bg-slate-900'
+                }`}
+                title="Include Section 7 FEM & DEM Stability Summary in Photo Report & Word/PDF exports"
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(activeRound.femDemAnalysis?.includeInEswaReport)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    onUpdateRound((r) => ({
+                      ...r,
+                      femDemAnalysis: {
+                        ...(r.femDemAnalysis || createDefaultFemDemConfig()),
+                        includeInEswaReport: checked,
+                      },
+                    }));
+                    if (checked) {
+                      setTimeout(() => {
+                        document
+                          .getElementById('field-photo-fem-dem-section')
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }, 120);
+                    }
+                  }}
+                  className="w-3.5 h-3.5 accent-cyan-500 cursor-pointer"
+                />
+                <span>+ FEM &amp; DEM Summary</span>
+              </label>
+              {activeRound.femDemAnalysis?.includeInEswaReport && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    document
+                      .getElementById('field-photo-fem-dem-section')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                  }
+                  className="px-2 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-200 text-[10px] font-black cursor-pointer"
+                >
+                  View §7 ↓
+                </button>
+              )}
             </div>
 
             <button
@@ -8163,6 +8334,19 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
             )}
           </div>
 
+          {/* Optional Section 7: Integrated FEM & DEM Numerical Stability Summary */}
+          {activeRound.femDemAnalysis?.includeInEswaReport && (
+            <div id="field-photo-fem-dem-section" className="shrink-0 mt-1">
+              <FieldFemDemReportEmbedSection
+                activeProject={activeProject}
+                activeLocation={activeLocation}
+                activeRound={activeRound}
+                mappingDomain={mappingDomain}
+                surfaceParams={surfaceParams}
+              />
+            </div>
+          )}
+
           {/* BOTTOM: Compact Geologist Sign (Small in size, zero wasted space) */}
           {renderCompactBottomGeologistSign()}
         </div>
@@ -8248,6 +8432,26 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
   const handleExport3DWordReport = async () => {
     const svg3d = container3DRef.current?.querySelector('svg') as SVGSVGElement | null;
     const png3d = await renderSvgElementToHighResPngDataUrl(svg3d, 1500);
+    const includeFemDem = Boolean(activeRound.femDemAnalysis?.includeInEswaReport);
+    const femRes = includeFemDem
+      ? runCompleteFemDemAnalysis(activeProject, activeLocation, activeRound)
+      : null;
+    const femHtml = femRes
+      ? `
+        <h3 style="margin:10pt 0 4pt 0;">7. INTEGRATED FEM &amp; DEM NUMERICAL STABILITY SUMMARY — ${femRes.excavationShapeLabel}</h3>
+        <table>
+          <tr>
+            <th>Before Support (pi = 0 MPa)</th>
+            <td>u_max = ${femRes.femBefore.maxDisplacementMm.toFixed(2)} mm | dp = ${femRes.femBefore.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femRes.femBefore.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${femRes.minBlockFosBefore.toFixed(2)}` : ''}</td>
+            <th>After Support (pi = ${femRes.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)</th>
+            <td>${femRes.supportBreakdown.isSupportConfirmedInstalled ? `u_max = ${femRes.femAfter.maxDisplacementMm.toFixed(2)} mm | dp = ${femRes.femAfter.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femRes.femAfter.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${femRes.minBlockFosAfter.toFixed(2)}` : ''}` : 'Not Applicable — No Support Installed'}</td>
+          </tr>
+          <tr>
+            <th>Installed ESWA Support</th>
+            <td colspan="3"><strong>Support:</strong> ${femRes.supportBreakdown.activeSystemsSummary.join(' + ') || 'Unreinforced'} | <strong>Status:</strong> ${femRes.combinedInteraction.combinedStabilityStatusAfter} | <strong>DEM Wedges:</strong> ${femRes.demKeyBlocks.length} (${femRes.demKeyBlocks.filter((b) => b.fosAfter >= 1.5).length} safe)</td>
+          </tr>
+        </table>`
+      : '';
     const htmlDoc = `
       <html xmlns:o="urn:schemas-microsoft-com:office:office"
             xmlns:w="urn:schemas-microsoft-com:office:word"
@@ -8283,23 +8487,24 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
               .join('')}
           </tbody>
         </table>
+        ${femHtml}
       </body>
       </html>
     `;
     const blob = new Blob(['\ufeff', htmlDoc], { type: 'application/msword;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `RD_${activeRound.chainageFrom}_${activeRound.chainageTo}_3D_Geological_Report.doc`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 15000);
+    triggerSafeBlobDownload(
+      blob,
+      `RD_${activeRound.chainageFrom}_${activeRound.chainageTo}_3D_Geological_Report.doc`
+    );
   };
 
   const handleExport3DPdfReport = async () => {
     const svg3d = container3DRef.current?.querySelector('svg') as SVGSVGElement | null;
     const png3d = await renderSvgElementToHighResPngDataUrl(svg3d, 1500);
+    const includeFemDem = Boolean(activeRound.femDemAnalysis?.includeInEswaReport);
+    const femRes = includeFemDem
+      ? runCompleteFemDemAnalysis(activeProject, activeLocation, activeRound)
+      : null;
     const W = 1240;
     const H = 1754;
     const canvas = document.createElement('canvas');
@@ -8332,7 +8537,7 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
         const img = new Image();
         img.onload = () => {
           const availW = W - 96;
-          const availH = 1120;
+          const availH = 1040;
           const sc = Math.min(availW / Math.max(1, img.width), availH / Math.max(1, img.height));
           const dw = img.width * sc;
           const dh = img.height * sc;
@@ -8345,7 +8550,7 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
       });
     }
 
-    let y = 1280;
+    let y = 1200;
     ctx.textAlign = 'left';
     ctx.font = 'bold 15px Arial';
     ctx.fillText(
@@ -8353,9 +8558,9 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
       48,
       y
     );
-    y += 28;
+    y += 26;
     ctx.font = '13px Arial';
-    activeRound.jointTraces.slice(0, 14).forEach((tr, i) => {
+    activeRound.jointTraces.slice(0, 12).forEach((tr, i) => {
       ctx.fillText(
         `${i + 1}. [${tr.setId}] ${tr.panel.toUpperCase()} — Dip Dir: ${String(tr.dipDirection).padStart(3, '0')}° / Dip: ${tr.dipAmount}° (Strike ${String(tr.strike).padStart(3, '0')}°)`,
         56,
@@ -8363,6 +8568,37 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
       );
       y += 22;
     });
+
+    if (femRes) {
+      y += 12;
+      ctx.fillStyle = '#0e7490';
+      ctx.font = 'bold 15px Arial';
+      ctx.fillText(
+        `7. INTEGRATED FEM & DEM STABILITY SUMMARY (${femRes.excavationShapeLabel}, R_eq=${femRes.equivalentRadiusM.toFixed(2)}m)`,
+        48,
+        y
+      );
+      y += 24;
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '12.5px Arial';
+      ctx.fillText(
+        `Before Support: u_max=${femRes.femBefore.maxDisplacementMm.toFixed(2)}mm, dp=${femRes.femBefore.plasticZoneDepthMeters.toFixed(2)}m, FoS(FEM)=${femRes.femBefore.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? `, FoS(DEM)=${femRes.minBlockFosBefore.toFixed(2)}` : ''}`,
+        56,
+        y
+      );
+      y += 21;
+      ctx.fillText(
+        `After Support (pi=${femRes.femAfter.internalSupportPressureMpa.toFixed(3)} MPa): ${femRes.supportBreakdown.isSupportConfirmedInstalled ? `u_max=${femRes.femAfter.maxDisplacementMm.toFixed(2)}mm, dp=${femRes.femAfter.plasticZoneDepthMeters.toFixed(2)}m, FoS(FEM)=${femRes.femAfter.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? `, FoS(DEM)=${femRes.minBlockFosAfter.toFixed(2)}` : ''}` : 'No Support Installed'}`,
+        56,
+        y
+      );
+      y += 21;
+      ctx.fillText(
+        `Status: ${femRes.combinedInteraction.combinedStabilityStatusAfter} | Support: ${femRes.supportBreakdown.activeSystemsSummary.join(' + ') || 'Unreinforced'} | DEM Wedges: ${femRes.demKeyBlocks.length}`,
+        56,
+        y
+      );
+    }
 
     exportCanvasesAsPdfDocument(
       [canvas],
@@ -8410,6 +8646,37 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
             <ImageIcon className="w-3.5 h-3.5" />
             2D Photo Report
           </button>
+          <label
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-all ${
+              activeRound.femDemAnalysis?.includeInEswaReport
+                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-sm'
+                : 'bg-slate-950 border-cyan-500/50 text-cyan-300 hover:bg-slate-900'
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(activeRound.femDemAnalysis?.includeInEswaReport)}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                onUpdateRound((r) => ({
+                  ...r,
+                  femDemAnalysis: {
+                    ...(r.femDemAnalysis || createDefaultFemDemConfig()),
+                    includeInEswaReport: checked,
+                  },
+                }));
+                if (checked) {
+                  setTimeout(() => {
+                    document
+                      .getElementById('field-3d-fem-dem-section')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }, 120);
+                }
+              }}
+              className="w-3.5 h-3.5 accent-cyan-500 cursor-pointer"
+            />
+            <span>+ FEM &amp; DEM Summary</span>
+          </label>
           <button
             type="button"
             onClick={handleExport3DWordReport}
@@ -8603,6 +8870,43 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
                 <span className="font-bold text-emerald-300">{activeRound.gsiValue}</span>
               </div>
             </div>
+
+            {activeRound.femDemAnalysis?.includeInEswaReport && (() => {
+              const femSummary = runCompleteFemDemAnalysis(activeProject, activeLocation, activeRound);
+              return (
+                <div
+                  id="field-3d-fem-dem-section"
+                  className="bg-slate-950 border border-cyan-600/60 rounded-lg p-2.5 font-mono text-[10.5px] space-y-1"
+                >
+                  <div className="text-[10px] font-bold uppercase text-cyan-300">
+                    7. FEM &amp; DEM Stability Summary
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Before Support:</span>
+                    <span className="font-bold text-rose-300">
+                      u={femSummary.femBefore.maxDisplacementMm.toFixed(1)}mm | FoS={femSummary.femBefore.continuumFactorOfSafety.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">After Support:</span>
+                    <span className="font-bold text-emerald-300">
+                      {femSummary.supportBreakdown.isSupportConfirmedInstalled
+                        ? `u=${femSummary.femAfter.maxDisplacementMm.toFixed(1)}mm | FoS=${femSummary.femAfter.continuumFactorOfSafety.toFixed(2)}`
+                        : 'Unreinforced'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">DEM Key-Blocks:</span>
+                    <span className="font-bold text-amber-300">
+                      {femSummary.demKeyBlocks.length} ({femSummary.demKeyBlocks.filter((b) => b.fosAfter >= 1.5).length} safe)
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-300 pt-0.5">
+                    Status: <strong className="text-cyan-200">{femSummary.combinedInteraction.combinedStabilityStatusAfter}</strong>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       </div>

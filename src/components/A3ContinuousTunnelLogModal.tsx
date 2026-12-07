@@ -21,6 +21,7 @@ import {
   computeFaceTunnelOutlineDetails,
   exportContinuousTunnelLogAsA3Pdf,
 } from '../engine/fieldMappingEngine';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 import {
   buildConformalTunnelMesh,
   buildMarchingTriangleIsoBands,
@@ -116,6 +117,7 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
   );
 
   const importJsonInputRef = useRef<HTMLInputElement | null>(null);
+  const [importErrorMsg, setImportErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (propDataset) {
@@ -738,14 +740,10 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
               onClick={() => {
                 const dxfContent = exportContinuousStripToDXF(dataset);
                 const blob = new Blob([dxfContent], { type: 'application/dxf' });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `${(dataset.projectName || 'Project').replace(/\s+/g, '_')}_${(dataset.tunnelLocationName || 'Tunnel').replace(/\s+/g, '_')}_RD_${dataset.viewFromRd}_${dataset.viewToRd}m.dxf`;
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-                URL.revokeObjectURL(url);
+                triggerSafeBlobDownload(
+                  blob,
+                  `${(dataset.projectName || 'Project').replace(/\s+/g, '_')}_${(dataset.tunnelLocationName || 'Tunnel').replace(/\s+/g, '_')}_RD_${dataset.viewFromRd}_${dataset.viewToRd}m.dxf`
+                );
               }}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-bold transition-all cursor-pointer"
               title="Export Continuous Strip Log as AutoCAD DXF"
@@ -758,14 +756,10 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
               onClick={() => {
                 const jsonContent = JSON.stringify(dataset, null, 2);
                 const blob = new Blob([jsonContent], { type: 'application/json' });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `${(dataset.projectName || 'Project').replace(/\s+/g, '_')}_${(dataset.tunnelLocationName || 'Tunnel').replace(/\s+/g, '_')}_3D_Log.json`;
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-                URL.revokeObjectURL(url);
+                triggerSafeBlobDownload(
+                  blob,
+                  `${(dataset.projectName || 'Project').replace(/\s+/g, '_')}_${(dataset.tunnelLocationName || 'Tunnel').replace(/\s+/g, '_')}_3D_Log.json`
+                );
               }}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-bold transition-all cursor-pointer"
               title="Export Continuous 3D Log Dataset as JSON"
@@ -789,7 +783,9 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
+                e.target.value = '';
                 if (!file) return;
+                setImportErrorMsg(null);
                 const reader = new FileReader();
                 reader.onload = (ev) => {
                   try {
@@ -807,13 +803,14 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
                         updatedAt: new Date().toISOString(),
                       };
                       handleSaveCadEdits(imported);
+                    } else {
+                      setImportErrorMsg('Selected JSON file is missing required pulls/traces strip dataset.');
                     }
                   } catch {
-                    // ignore invalid file
+                    setImportErrorMsg('Unable to parse JSON file. Please choose a valid ESWA 3D Log JSON.');
                   }
                 };
                 reader.readAsText(file);
-                e.target.value = '';
               }}
             />
 
@@ -849,6 +846,19 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
             </button>
           </div>
         </div>
+
+        {importErrorMsg && (
+          <div className="mt-1 px-3 py-1.5 rounded-lg bg-rose-950/80 border border-rose-500/60 text-rose-200 text-xs flex items-center justify-between">
+            <span>{importErrorMsg}</span>
+            <button
+              type="button"
+              onClick={() => setImportErrorMsg(null)}
+              className="text-rose-300 hover:text-white font-bold ml-3 cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         {/* 6-Step Wizard Navigation Bar */}
         <div className="grid grid-cols-2 md:grid-cols-6 gap-1.5 pt-1">

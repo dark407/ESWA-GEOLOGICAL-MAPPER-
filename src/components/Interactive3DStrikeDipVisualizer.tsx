@@ -986,8 +986,15 @@ export const Interactive3DStrikeDipVisualizerModal: React.FC<
 
     const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(svgBlob);
-    const img = new Image();
-    img.onload = () => {
+    let settled = false;
+    const drawSnapshot = (img: HTMLImageElement) => {
+      if (settled) return;
+      settled = true;
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
       const canvas = document.createElement('canvas');
       canvas.width = svgW * 1.5;
       canvas.height = svgH * 1.5;
@@ -1025,7 +1032,22 @@ export const Interactive3DStrikeDipVisualizerModal: React.FC<
           `Captured 3D snapshot (${primaryPlane.label} — Strike ${primaryVectors.strikeDeg}° / Dip ${primaryVectors.dipDeg}°) to Final Engineering Mapping Sheet Appendix!`
         );
       }
-      URL.revokeObjectURL(url);
+    };
+
+    const img = new Image();
+    img.onload = () => drawSnapshot(img);
+    img.onerror = () => {
+      const fallbackImg = new Image();
+      fallbackImg.onload = () => drawSnapshot(fallbackImg);
+      fallbackImg.onerror = () => {
+        settled = true;
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      };
+      fallbackImg.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgString)}`;
     };
     img.src = url;
   };

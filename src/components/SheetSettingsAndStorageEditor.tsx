@@ -18,6 +18,7 @@ import {
   groupSavedProjectsByHierarchy,
   parseNumericChainageMeters,
 } from '../engine/projectMemoryEngine';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 import {
   ArrowDown,
   ArrowUp,
@@ -170,14 +171,10 @@ export const SheetSettingsAndStorageEditor: React.FC<SheetSettingsAndStorageEdit
   const handleDownloadChainageRegisterCSV = () => {
     const csv = exportProjectHierarchyRegisterToCSV(savedProjects);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(sheetConfig.projectName || settings.tunnelName).replace(/\s+/g, '_')}_Chainage_Face_Register.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `${(sheetConfig.projectName || settings.tunnelName).replace(/\s+/g, '_')}_Chainage_Face_Register.csv`
+    );
   };
 
   const handleAdvanceChainageByPull = () => {

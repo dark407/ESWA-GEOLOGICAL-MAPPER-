@@ -1212,7 +1212,10 @@ export const FieldReportTemplateEditorPanel: React.FC<{
                 type="file"
                 accept="image/*"
                 className="hidden"
-                onChange={(e) => handleLogoUpload('left', e.target.files?.[0])}
+                onChange={(e) => {
+                  handleLogoUpload('left', e.target.files?.[0]);
+                  e.target.value = '';
+                }}
               />
             </label>
             {activeProject.leftLogoDataUrl && (
@@ -1262,7 +1265,10 @@ export const FieldReportTemplateEditorPanel: React.FC<{
                 type="file"
                 accept="image/*"
                 className="hidden"
-                onChange={(e) => handleLogoUpload('right', e.target.files?.[0])}
+                onChange={(e) => {
+                  handleLogoUpload('right', e.target.files?.[0]);
+                  e.target.value = '';
+                }}
               />
             </label>
             {activeProject.rightLogoDataUrl && (
@@ -1338,6 +1344,7 @@ export const FieldReportTemplateEditorPanel: React.FC<{
                       setCropEditorTarget('contractor_sign');
                     };
                     reader.readAsDataURL(file);
+                    e.target.value = '';
                   }}
                 />
               </label>
@@ -1405,6 +1412,7 @@ export const FieldReportTemplateEditorPanel: React.FC<{
                       setCropEditorTarget('client_sign');
                     };
                     reader.readAsDataURL(file);
+                    e.target.value = '';
                   }}
                 />
               </label>
@@ -1574,7 +1582,10 @@ export const FieldReportTemplateEditorPanel: React.FC<{
             type="file"
             accept=".doc,.docx,.xml,.html,.txt"
             className="hidden"
-            onChange={(e) => handleWordTemplateUpload(e.target.files?.[0])}
+            onChange={(e) => {
+              handleWordTemplateUpload(e.target.files?.[0]);
+              e.target.value = '';
+            }}
           />
         </label>
         {templateStatus && (
@@ -3070,7 +3081,7 @@ export const FieldSurfaceMappingThreePageReport: React.FC<{
       {hasPage3 && (
         <div
           id="field-surface-report-page-3"
-          className="surface-landscape-page bg-white text-slate-950 shadow-xl border-2 border-slate-900 p-2 sm:p-2.5 mx-auto w-full max-w-[297mm] min-h-[210mm] flex flex-col justify-between gap-1.5 overflow-hidden print:shadow-none print:w-[297mm] print:min-h-[210mm]"
+          className="surface-landscape-page bg-white text-slate-950 shadow-xl border-2 border-slate-900 p-2 sm:p-2.5 mx-auto w-full max-w-[297mm] min-h-[210mm] flex flex-col justify-between gap-1.5 overflow-visible print:shadow-none print:w-[297mm] print:min-h-[210mm]"
         >
           {renderSurfacePageHeader(
             isTrench
@@ -3407,18 +3418,20 @@ export const FieldSurfaceMappingThreePageReport: React.FC<{
                     </tr>
                   </tbody>
                 </table>
-
-                {activeRound.femDemAnalysis?.includeInEswaReport && (
-                  <FieldFemDemReportEmbedSection
-                    activeProject={activeProject}
-                    activeLocation={activeLocation}
-                    activeRound={activeRound}
-                    mappingDomain={mappingDomain}
-                    surfaceParams={surfaceParams}
-                  />
-                )}
               </div>
             </div>
+
+            {activeRound.femDemAnalysis?.includeInEswaReport && (
+              <div id="field-report-fem-dem-section" className="shrink-0">
+                <FieldFemDemReportEmbedSection
+                  activeProject={activeProject}
+                  activeLocation={activeLocation}
+                  activeRound={activeRound}
+                  mappingDomain={mappingDomain}
+                  surfaceParams={surfaceParams}
+                />
+              </div>
+            )}
           </div>
 
           {renderCompactSignBlock(`Page 3/${totalPagesStr} - Final Sign-off`)}
@@ -3787,27 +3800,60 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
             )}
 
             {/* Option B: Include FEM & DEM Analysis Summary Toggle */}
-            <label
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-cyan-500/50 text-[11px] font-bold text-cyan-300 cursor-pointer hover:bg-slate-900"
-              title="Option B: Append FEM & DEM Continuum/Discontinuum Analysis Summary to this ESWA Geological Report"
-            >
-              <input
-                type="checkbox"
-                checked={Boolean(activeRound.femDemAnalysis?.includeInEswaReport)}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  onUpdateRound((r) => ({
-                    ...r,
-                    femDemAnalysis: {
-                      ...(r.femDemAnalysis || createDefaultFemDemConfig()),
-                      includeInEswaReport: checked,
-                    },
-                  }));
-                }}
-                className="w-3.5 h-3.5 accent-cyan-500 cursor-pointer"
-              />
-              <span>+ FEM &amp; DEM Summary</span>
-            </label>
+            <div className="flex items-center gap-1">
+              <label
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-all ${
+                  activeRound.femDemAnalysis?.includeInEswaReport
+                    ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-sm'
+                    : 'bg-slate-950 border-cyan-500/50 text-cyan-300 hover:bg-slate-900'
+                }`}
+                title="Option B: Append FEM & DEM Continuum/Discontinuum Analysis Summary to this ESWA Geological Report & Word/PDF exports"
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(activeRound.femDemAnalysis?.includeInEswaReport)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    onUpdateRound((r) => ({
+                      ...r,
+                      femDemAnalysis: {
+                        ...(r.femDemAnalysis || createDefaultFemDemConfig()),
+                        includeInEswaReport: checked,
+                      },
+                    }));
+                    setExportBanner(
+                      checked
+                        ? 'Section 7 FEM & DEM Numerical Stability Summary added to Report and Word/PDF exports!'
+                        : 'Section 7 FEM & DEM Summary removed from Report.'
+                    );
+                    setTimeout(() => setExportBanner(null), 3500);
+                    if (checked) {
+                      setTimeout(() => {
+                        document
+                          .getElementById('field-report-fem-dem-section')
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }, 120);
+                    }
+                  }}
+                  className="w-3.5 h-3.5 accent-cyan-500 cursor-pointer"
+                />
+                <span>+ FEM &amp; DEM Summary</span>
+              </label>
+              {activeRound.femDemAnalysis?.includeInEswaReport && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    document
+                      .getElementById('field-report-fem-dem-section')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                  }
+                  className="px-2 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-200 text-[10px] font-black cursor-pointer"
+                  title="Jump directly to Section 7 FEM & DEM Numerical Stability Summary"
+                >
+                  View §7 ↓
+                </button>
+              )}
+            </div>
 
             <button
               type="button"
@@ -4150,7 +4196,7 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
           {/* ==================== PAGE 2 OF 2 (A4 VERTICAL: 210mm × 297mm) ==================== */}
           <div
             id="field-mapping-report-page-2"
-            className="bg-white text-slate-950 shadow-xl border-2 border-slate-900 p-2 sm:p-3 mx-auto w-full max-w-[210mm] min-h-[297mm] flex flex-col justify-between gap-1.5 overflow-hidden print:shadow-none print:w-[210mm] print:min-h-[297mm]"
+            className="bg-white text-slate-950 shadow-xl border-2 border-slate-900 p-2 sm:p-3 mx-auto w-full max-w-[210mm] min-h-[297mm] flex flex-col justify-between gap-1.5 overflow-visible print:shadow-none print:w-[210mm] print:min-h-[297mm]"
           >
             {/* TOP: Compact Basic Details Header (Small in size, zero wasted space) */}
             <table className="w-full border-collapse border border-slate-900 text-[9.5px] bg-white shrink-0">
@@ -4666,8 +4712,8 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
                 </tbody>
               </table>
 
-              {/* Section 6: Full Geological Description & Support Recommendation (Full Expanded Display Utilizing Remaining Page Space, No Scrollbar) */}
-              <table className="w-full border-collapse border border-slate-900 text-[11px] bg-white flex-1">
+              {/* Section 6: Full Geological Description & Support Recommendation */}
+              <table className="w-full border-collapse border border-slate-900 text-[11px] bg-white shrink-0">
                 <thead>
                   <tr className="bg-white">
                     <th colSpan={2} className="border border-slate-900 bg-white py-1 px-2 text-left font-black">
@@ -4690,7 +4736,7 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
                             onUpdateRound((r) => ({ ...r, geologicalDescription: nextText }));
                           }
                         }}
-                        className="w-full bg-white text-slate-950 text-[11px] leading-relaxed whitespace-pre-wrap break-words min-h-[130px] focus:outline-none"
+                        className="w-full bg-white text-slate-950 text-[11px] leading-relaxed whitespace-pre-wrap break-words min-h-[110px] focus:outline-none"
                       >
                         {activeRound.geologicalDescription ||
                           generateProfessionalGeologicalDescription(activeRound, activeLocation)}
@@ -4710,13 +4756,15 @@ export const FieldTwoPageReportAndTemplateStage: React.FC<{
 
               {/* Optional Section 7: Integrated FEM & DEM Analysis Summary (Option B) */}
               {activeRound.femDemAnalysis?.includeInEswaReport && (
-                <FieldFemDemReportEmbedSection
-                  activeProject={activeProject}
-                  activeLocation={activeLocation}
-                  activeRound={activeRound}
-                  mappingDomain={mappingDomain}
-                  surfaceParams={surfaceParams}
-                />
+                <div id="field-report-fem-dem-section" className="shrink-0">
+                  <FieldFemDemReportEmbedSection
+                    activeProject={activeProject}
+                    activeLocation={activeLocation}
+                    activeRound={activeRound}
+                    mappingDomain={mappingDomain}
+                    surfaceParams={surfaceParams}
+                  />
+                </div>
               )}
             </div>
 

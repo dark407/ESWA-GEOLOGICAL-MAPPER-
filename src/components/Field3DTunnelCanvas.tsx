@@ -636,6 +636,13 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
   const [viewZoom, setViewZoom] = useState<number>(1.0); // 0.65x .. 3.2x (Two-finger pinch zoom & wheel zoom)
   const [viewPan, setViewPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [insideNavMode, setInsideNavMode] = useState<'draw' | 'rotate'>('draw');
+  const prevActiveToolRef = useRef<FieldCanvasTool>(activeTool);
+  React.useEffect(() => {
+    if (prevActiveToolRef.current !== activeTool) {
+      prevActiveToolRef.current = activeTool;
+      setInsideNavMode('draw');
+    }
+  }, [activeTool]);
   const rotateDragRef = useRef<{
     active: boolean;
     startX: number;

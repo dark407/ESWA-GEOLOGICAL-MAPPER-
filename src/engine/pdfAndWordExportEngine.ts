@@ -20,6 +20,7 @@ import {
 } from './rockMassClassificationEngine';
 import { computeRockStrataSupportSpotBoltingAndFailureFos } from './supportSpotBoltFailureEngine';
 import { calculateISystem, ISystemInput } from './iSystemClassificationEngine';
+import { triggerSafeBlobDownload } from './safeDownload';
 
 export interface PdfWordExportPayload {
   geometry: TunnelGeometry;
@@ -42,14 +43,7 @@ export interface PdfWordExportPayload {
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 15000);
+  triggerSafeBlobDownload(blob, filename);
 }
 
 function base64ToUint8Array(base64: string): Uint8Array {
@@ -189,16 +183,30 @@ async function renderSvgStringToCanvas(
   heightPx: number
 ): Promise<HTMLCanvasElement | null> {
   return new Promise((resolve) => {
+    let settled = false;
+    let url = '';
+    const finish = (canvas: HTMLCanvasElement | null) => {
+      if (settled) return;
+      settled = true;
+      if (url) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }
+      resolve(canvas);
+    };
+
+    const timer = window.setTimeout(() => finish(null), 6000);
+
     try {
       const highPrecisionSvg = svgString.replace(
         /<svg\b([^>]*)>/i,
         '<svg$1 shape-rendering="geometricPrecision" text-rendering="geometricPrecision" image-rendering="optimizeQuality">'
       );
-      const svgBlob = new Blob([highPrecisionSvg], { type: 'image/svg+xml;charset=utf-8' });
-      const url = URL.createObjectURL(svgBlob);
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
+      const drawLoadedImg = (img: HTMLImageElement) => {
+        window.clearTimeout(timer);
         const scale = 3.25; // 300+ DPI Ultra-Sharp Engineering Print Resolution
         const canvas = document.createElement('canvas');
         canvas.width = Math.round(widthPx * scale);
@@ -211,16 +219,26 @@ async function renderSvgStringToCanvas(
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         }
-        URL.revokeObjectURL(url);
-        resolve(canvas);
+        finish(canvas);
       };
+
+      const svgBlob = new Blob([highPrecisionSvg], { type: 'image/svg+xml;charset=utf-8' });
+      url = URL.createObjectURL(svgBlob);
+      const img = new Image();
+      img.onload = () => drawLoadedImg(img);
       img.onerror = () => {
-        URL.revokeObjectURL(url);
-        resolve(null);
+        const fallbackImg = new Image();
+        fallbackImg.onload = () => drawLoadedImg(fallbackImg);
+        fallbackImg.onerror = () => {
+          window.clearTimeout(timer);
+          finish(null);
+        };
+        fallbackImg.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(highPrecisionSvg)}`;
       };
       img.src = url;
     } catch {
-      resolve(null);
+      window.clearTimeout(timer);
+      finish(null);
     }
   });
 }

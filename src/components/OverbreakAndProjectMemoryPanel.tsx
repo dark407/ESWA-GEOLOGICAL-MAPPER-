@@ -24,6 +24,7 @@ import {
   parseSurveyControlPointsFromText,
   sortControlPointsAroundPerimeter,
 } from '../engine/overbreakEngine';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 import { computeAdvancedOverbreakPrediction } from '../engine/supportSpotBoltFailureEngine';
 import { projectJointToAllSurfacesAndLookAhead, JointLookAheadProjectionResult } from '../engine/orientationEngine';
 import { analyzeMultiRoundTrendAndLookAhead, MultiRoundTrendAndLookAheadReport } from '../engine/kinematicsSupportAndDxfEngine';
@@ -2225,14 +2226,10 @@ const ProjectMemoryModalContent: React.FC<ProjectMemoryModalProps> = ({
       .map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
       .join('\n');
     const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ESWA_Mapping_Files_Summary_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `ESWA_Mapping_Files_Summary_${new Date().toISOString().slice(0, 10)}.csv`
+    );
   };
 
   const startEditFieldRound = (round: FieldExcavationRound) => {

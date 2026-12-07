@@ -40,6 +40,7 @@ import {
   subscribeToDeviceTransfersAndNotifications,
   submitReviewerDecisionOnTransfer,
 } from '../engine/userCloudAndPackageEngine';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 import {
   CURRENT_SOFTWARE_VERSION,
   SoftwareReleaseRecord,
@@ -1348,14 +1349,10 @@ export const ReviewerInspectionAndDecisionModal: React.FC<ReviewerInspectionAndD
     const blob = new Blob([transfer.packageJson], {
       type: 'application/json;charset=utf-8',
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ESWA_Review_Package_${transfer.chainageLabel.replace(/[^a-zA-Z0-9_-]/g, '_')}.eswa.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    triggerSafeBlobDownload(
+      blob,
+      `ESWA_Review_Package_${transfer.chainageLabel.replace(/[^a-zA-Z0-9_-]/g, '_')}.eswa.json`
+    );
   };
 
   return (

@@ -19,8 +19,10 @@ import {
   getLocationSurfaceConfig,
   MappingDomainType,
   parseChainageStringToMeters,
+  registerFemDemExportSummaryResolver,
   resolveRockDisplayInfo,
 } from './fieldMappingEngine';
+import { triggerSafeBlobDownload } from './safeDownload';
 import { calculateISystem } from './iSystemClassificationEngine';
 import { SurfaceGeometryParameters } from './surfaceMappingEngine';
 import {
@@ -4668,13 +4670,48 @@ export function exportStandaloneFemDemWordReport(
   const blob = new Blob(['\ufeff', html], {
     type: 'application/msword;charset=utf-8',
   });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
   const cleanChain = result.chainageLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
-  a.download = `ESWA_FEM_DEM_Analysis_${cleanChain}.doc`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  triggerSafeBlobDownload(blob, `ESWA_FEM_DEM_Analysis_${cleanChain}.doc`);
 }
+
+registerFemDemExportSummaryResolver((project, location, round, mappingDomain, surfaceParams) => {
+  const res = runCompleteFemDemAnalysis(project, location, round, mappingDomain, surfaceParams);
+  return {
+    mode: res.mappingDomain,
+    excavationShapeLabel: res.excavationShapeLabel,
+    equivalentRadiusM: res.equivalentRadiusM,
+    dominantLithology: res.dominantLithology,
+    weatheringGrade: res.weatheringGrade,
+    estimatedParametersCount: res.estimatedParametersCount,
+    isBeforeReady: res.prerequisites.isBeforeAnalysisReady,
+    isSupportInstalled: res.supportBreakdown.isSupportConfirmedInstalled,
+    activeSystemsSummary: res.supportBreakdown.activeSystemsSummary,
+    combinedStabilityStatusAfter: res.combinedInteraction.combinedStabilityStatusAfter,
+    before: {
+      maxDisplacementMm: res.femBefore.maxDisplacementMm,
+      plasticZoneDepthMeters: res.femBefore.plasticZoneDepthMeters,
+      continuumFos: res.femBefore.continuumFactorOfSafety,
+      demMinFos: res.demKeyBlocks.length > 0 ? res.minBlockFosBefore : null,
+      keyBlockCount: res.demKeyBlocks.length,
+    },
+    after: {
+      internalSupportPressureMpa: res.femAfter.internalSupportPressureMpa,
+      maxDisplacementMm: res.femAfter.maxDisplacementMm,
+      plasticZoneDepthMeters: res.femAfter.plasticZoneDepthMeters,
+      continuumFos: res.femAfter.continuumFactorOfSafety,
+      demMinFos: res.demKeyBlocks.length > 0 ? res.minBlockFosAfter : null,
+      stableBlocksCount: res.demKeyBlocks.filter((b) => b.fosAfter >= 1.5).length,
+    },
+    keyBlocks: res.demKeyBlocks.map((b) => ({
+      id: b.id,
+      label: b.label,
+      controllingSets: b.controllingSets,
+      failureMode: b.failureMode,
+      apexDepthMeters: b.apexDepthMeters,
+      weightKnPerM: b.weightKnPerM,
+      fosBefore: b.fosBefore,
+      fosAfter: b.fosAfter,
+      statusAfter: b.statusAfter,
+    })),
+  };
+});

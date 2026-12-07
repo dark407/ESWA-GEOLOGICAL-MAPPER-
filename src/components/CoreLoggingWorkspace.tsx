@@ -2500,6 +2500,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                         className="hidden"
                         onChange={(e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (!file) return;
                           const reader = new FileReader();
                           reader.onload = () => {
@@ -2638,6 +2639,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                         className="hidden"
                         onChange={(e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (!file) return;
                           const reader = new FileReader();
                           reader.onload = () => {
@@ -2776,6 +2778,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                         className="hidden"
                         onChange={(e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (!file) return;
                           const reader = new FileReader();
                           reader.onload = () => {
@@ -3189,6 +3192,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                   accept="image/*"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
+                    e.target.value = '';
                     if (file) {
                       const reader = new FileReader();
                       reader.onload = (evt) => {
@@ -3305,6 +3309,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = '';
                       if (file) {
                         const reader = new FileReader();
                         reader.onload = (evt) => {

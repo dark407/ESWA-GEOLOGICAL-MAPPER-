@@ -72,6 +72,7 @@ import {
   buildRmr89SupportConfig,
   buildBartonQSystemSupportConfig,
 } from '../engine/fieldMappingEngine';
+import { triggerSafeTextDownload } from '../engine/safeDownload';
 import {
   MappingDomainType,
   SurfaceGeometryParameters,
@@ -215,7 +216,10 @@ export const FieldReportTemplateEditorPanel: React.FC<{
               type="file"
               accept="image/*"
               className="hidden"
-              onChange={(e) => handleLogoUpload('left', e.target.files?.[0])}
+              onChange={(e) => {
+                handleLogoUpload('left', e.target.files?.[0]);
+                e.target.value = '';
+              }}
             />
           </label>
           <label className="cursor-pointer py-2 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-center text-xs font-semibold text-slate-200 flex flex-col items-center gap-1">
@@ -225,7 +229,10 @@ export const FieldReportTemplateEditorPanel: React.FC<{
               type="file"
               accept="image/*"
               className="hidden"
-              onChange={(e) => handleLogoUpload('right', e.target.files?.[0])}
+              onChange={(e) => {
+                handleLogoUpload('right', e.target.files?.[0]);
+                e.target.value = '';
+              }}
             />
           </label>
         </div>
@@ -284,7 +291,10 @@ export const FieldReportTemplateEditorPanel: React.FC<{
             type="file"
             accept=".doc,.docx,.xml,.html,.txt"
             className="hidden"
-            onChange={(e) => handleWordTemplateUpload(e.target.files?.[0])}
+            onChange={(e) => {
+              void handleWordTemplateUpload(e.target.files?.[0]);
+              e.target.value = '';
+            }}
           />
         </label>
         {templateStatus && (
@@ -10670,15 +10680,11 @@ export const FieldSurveyOverbreakStage: React.FC<{
         return `P${idx + 1},${zone},${desXM},${desYM},${survXM},${survYM},${devMm}`;
       }),
     ];
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `TotalStation_Overbreak_${activeLocation.name.replace(/\s+/g, '_')}_${activeRound.chainageMeters}m.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerSafeTextDownload(
+      rows.join('\n'),
+      `TotalStation_Overbreak_${activeLocation.name.replace(/\s+/g, '_')}_${activeRound.chainageMeters}m.csv`,
+      'text/csv;charset=utf-8;'
+    );
   };
 
   const handleTotalStationCsvUpload = (e: React.ChangeEvent<HTMLInputElement>) => {

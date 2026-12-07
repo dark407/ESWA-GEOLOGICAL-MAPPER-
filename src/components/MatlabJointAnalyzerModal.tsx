@@ -47,6 +47,7 @@ import {
   TraicSegmentationResult,
   WallCrownSvdJoinCandidate,
 } from '../engine/matlabJointMatrixEngine';
+import { triggerSafeTextDownload } from '../engine/safeDownload';
 
 export type MatlabAnalyzerTab =
   | 'TRAIC_AI_SEGMENTATION'
@@ -492,13 +493,11 @@ export const MatlabJointAnalyzerModal: React.FC<MatlabJointAnalyzerModalProps> =
 
   // Download MATLAB .m script
   const handleDownloadMatlabScript = () => {
-    const blob = new Blob([report.matlabScriptCode], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `eswa_traic_matlab_joint_matrix_${(settings.chainage || 'tunnel').replace(/[^a-zA-Z0-9_-]/g, '_')}.m`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerSafeTextDownload(
+      report.matlabScriptCode,
+      `eswa_traic_matlab_joint_matrix_${(settings.chainage || 'tunnel').replace(/[^a-zA-Z0-9_-]/g, '_')}.m`,
+      'text/plain;charset=utf-8'
+    );
     setBannerNotice('Downloaded runnable TRaiC + MATLAB script (.m) for desktop MATLAB.');
   };
 
@@ -512,13 +511,11 @@ export const MatlabJointAnalyzerModal: React.FC<MatlabJointAnalyzerModalProps> =
         `${p.traceId},${p.sourceType},${p.setId},${p.pointCount},${p.singularValues[0]},${p.singularValues[1]},${p.singularValues[2]},${p.rmsPlanarityResidualM},${p.unitNormal3D.x},${p.unitNormal3D.y},${p.unitNormal3D.z},${p.preservedDipDirectionDeg},${p.preservedDipDeg}`
       );
     }
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `eswa_3d_svd_joint_matrix.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerSafeTextDownload(
+      rows.join('\n'),
+      'eswa_3d_svd_joint_matrix.csv',
+      'text/csv;charset=utf-8'
+    );
     setBannerNotice('Exported 3D SVD Joint Matrix (.csv) for MATLAB / Excel.');
   };
 
@@ -565,13 +562,11 @@ export const MatlabJointAnalyzerModal: React.FC<MatlabJointAnalyzerModalProps> =
         `${n.jointId},${n.surface},${n.setId},${n.vertexCount},${n.centroid3D.x},${n.centroid3D.y},${n.centroid3D.z},${n.singularValues[0]},${n.singularValues[1]},${n.singularValues[2]},${n.planarityIndex},${n.rmsResidualMeters},${n.unitNormalV3.x},${n.unitNormalV3.y},${n.unitNormalV3.z},${n.pcaDipDirectionDeg},${n.pcaDipDeg},${n.pcaStrikeDeg},${n.tracePersistence3DMeters},${n.chordLength3DMeters},${n.normalProjectionMeters},${n.normalSpacingToPrevMeters ?? ''}`
       );
     }
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `eswa_3d_pca_svd_plane_persistence_spacing.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerSafeTextDownload(
+      rows.join('\n'),
+      'eswa_3d_pca_svd_plane_persistence_spacing.csv',
+      'text/csv;charset=utf-8'
+    );
     setBannerNotice('Exported 3D PCA/SVD Plane Fitting, Persistence & Normal Spacing (.csv).');
   };
 

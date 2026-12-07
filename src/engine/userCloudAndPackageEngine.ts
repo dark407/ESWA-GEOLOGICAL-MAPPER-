@@ -23,6 +23,7 @@ import {
   parseNumericChainageMeters,
   saveProjectRecordToMemory,
 } from './projectMemoryEngine';
+import { triggerSafeBlobDownload } from './safeDownload';
 import { loadChainageProfileSchedule, saveChainageProfileSchedule } from './customProfileEngine';
 import { loadSavedSheetConfig, saveSheetConfigToStorage } from './sheetLayoutEngine';
 import {
@@ -725,14 +726,7 @@ export function triggerJsonDownload(payload: unknown, filename: string): void {
   const blob = new Blob([JSON.stringify(payload, null, 2)], {
     type: 'application/json;charset=utf-8',
   });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 15000);
+  triggerSafeBlobDownload(blob, filename);
 }
 
 export function exportCompleteEswaAppPackageToFile(
@@ -3479,14 +3473,7 @@ Task: Predict all geological joint traces in normalized [u, v] coordinates acros
   }
 
   const blob = new Blob([lines.join('\n')], { type: 'application/x-jsonlines;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `eswa_gemini_finetune_tunnel_telemetry_${Date.now()}.jsonl`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  triggerSafeBlobDownload(blob, `eswa_gemini_finetune_tunnel_telemetry_${Date.now()}.jsonl`);
 }
 
 /**
@@ -3502,14 +3489,7 @@ export function exportGeotechDatasetBundle(records: AiTrainingTelemetryRecord[])
   const jsonBlob = new Blob([JSON.stringify(records, null, 2)], {
     type: 'application/json;charset=utf-8',
   });
-  const jsonUrl = URL.createObjectURL(jsonBlob);
-  const jsonA = document.createElement('a');
-  jsonA.href = jsonUrl;
-  jsonA.download = `eswa_geotech_ai_ground_truth_${Date.now()}.json`;
-  document.body.appendChild(jsonA);
-  jsonA.click();
-  document.body.removeChild(jsonA);
-  URL.revokeObjectURL(jsonUrl);
+  triggerSafeBlobDownload(jsonBlob, `eswa_geotech_ai_ground_truth_${Date.now()}.json`);
 
   // 2. Download CSV
   const csvHeaders = [
@@ -3564,12 +3544,5 @@ export function exportGeotechDatasetBundle(records: AiTrainingTelemetryRecord[])
 
   const csvContent = [csvHeaders.join(','), ...csvRows.map((row) => row.join(','))].join('\n');
   const csvBlob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
-  const csvUrl = URL.createObjectURL(csvBlob);
-  const csvA = document.createElement('a');
-  csvA.href = csvUrl;
-  csvA.download = `eswa_geotech_ai_ground_truth_${Date.now()}.csv`;
-  document.body.appendChild(csvA);
-  csvA.click();
-  document.body.removeChild(csvA);
-  URL.revokeObjectURL(csvUrl);
+  triggerSafeBlobDownload(csvBlob, `eswa_geotech_ai_ground_truth_${Date.now()}.csv`);
 }

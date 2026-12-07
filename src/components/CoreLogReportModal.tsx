@@ -19,6 +19,7 @@ import {
   syncCoreLogForAiTraining,
 } from '../engine/userCloudAndPackageEngine';
 import { exportCanvasesAsPdfDocument } from '../engine/fieldMappingEngine';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 
 interface CoreLogReportModalProps {
   borehole: BoreholeRecord;
@@ -72,12 +73,37 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
     window.print();
   };
 
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
     syncCoreLogForAiTraining(borehole, 'EXPORT_GENERATED');
     const DPI_SCALE = 2.0; // 1240x1754 -> 2480x3508 (True 300 DPI ISO A4 Portrait)
     const W = 1240;
     const H = 1754;
     const canvases: HTMLCanvasElement[] = [];
+
+    const loadImageSafe = (src?: string): Promise<HTMLImageElement | null> =>
+      new Promise((resolve) => {
+        if (!src) {
+          resolve(null);
+          return;
+        }
+        let done = false;
+        const finish = (img: HTMLImageElement | null) => {
+          if (done) return;
+          done = true;
+          resolve(img);
+        };
+        const timer = window.setTimeout(() => finish(null), 4000);
+        const img = new Image();
+        img.onload = () => {
+          window.clearTimeout(timer);
+          finish(img);
+        };
+        img.onerror = () => {
+          window.clearTimeout(timer);
+          finish(null);
+        };
+        img.src = src;
+      });
 
     const drawHeaderOnCanvas = (ctx: CanvasRenderingContext2D, sheetNo: number, subtitle: string) => {
       ctx.imageSmoothingEnabled = true;
@@ -120,7 +146,9 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
       );
 
       // Footer
+      ctx.strokeStyle = '#0f172a';
       ctx.strokeRect(36, H - 68, W - 72, 32);
+      ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 12px monospace';
       ctx.fillText(
         `Contractor: ${borehole.signOff.contractorName || borehole.drillingContractor || '________'}   |   PMC: ${borehole.signOff.pmcName || borehole.pmcConsultant || '________'}   |   Client: ${borehole.signOff.clientName || borehole.clientEmployer || '________'}`,
@@ -129,6 +157,7 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
       );
     };
 
+    // 1. Drilling Runs Sheets
     runSheets.forEach((runsChunk, cIdx) => {
       const c = document.createElement('canvas');
       c.width = Math.round(W * DPI_SCALE);
@@ -193,6 +222,266 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
 
       canvases.push(c);
     });
+
+    // 2. Photographic Plates Appendix Sheets (2 plates per page)
+    for (let pIdx = 0; pIdx < photoSheets.length; pIdx++) {
+      const photoChunk = photoSheets[pIdx];
+      const sheetNo = runSheets.length + pIdx + 1;
+      const c = document.createElement('canvas');
+      c.width = Math.round(W * DPI_SCALE);
+      c.height = Math.round(H * DPI_SCALE);
+      const ctx = c.getContext('2d')!;
+      ctx.scale(DPI_SCALE, DPI_SCALE);
+      drawHeaderOnCanvas(ctx, sheetNo, 'Photographic Plates');
+
+      let y = 186;
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 14px Arial, sans-serif';
+      ctx.fillText(
+        `APPENDIX A: CORE BOX PHOTOGRAPHIC RECORD (Plates ${pIdx * 2 + 1} – ${pIdx * 2 + photoChunk.length})`,
+        40,
+        y + 18
+      );
+      y += 32;
+
+      for (const photo of photoChunk) {
+        const cardH = 680;
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(36, y, W - 72, cardH);
+
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(36, y, W - 72, 38);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 13px Arial, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(
+          `PLATE #${photo.boxNumber}: CORE BOX #${photo.boxNumber} • DEPTH ${photo.depthFrom.toFixed(2)}m TO ${photo.depthTo.toFixed(2)}m`,
+          48,
+          y + 24
+        );
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillText(`${photo.condition || 'Wet'} Condition`, W - 48, y + 24);
+        ctx.textAlign = 'left';
+
+        const imgBoxY = y + 38;
+        const imgBoxH = cardH - 114;
+        ctx.fillStyle = '#f1f5f9';
+        ctx.fillRect(36, imgBoxY, W - 72, imgBoxH);
+        const loadedImg = await loadImageSafe(photo.photoUrl);
+        if (loadedImg) {
+          const sc = Math.min((W - 88) / Math.max(1, loadedImg.width), (imgBoxH - 16) / Math.max(1, loadedImg.height));
+          const dw = loadedImg.width * sc;
+          const dh = loadedImg.height * sc;
+          ctx.drawImage(
+            loadedImg,
+            36 + (W - 72 - dw) / 2,
+            imgBoxY + (imgBoxH - dh) / 2,
+            dw,
+            dh
+          );
+        } else {
+          ctx.fillStyle = '#64748b';
+          ctx.textAlign = 'center';
+          ctx.font = 'bold 15px Arial, sans-serif';
+          ctx.fillText(
+            `Photographic Plate: Core Box #${photo.boxNumber} (${photo.depthFrom.toFixed(2)}m – ${photo.depthTo.toFixed(2)}m)`,
+            W / 2,
+            imgBoxY + imgBoxH / 2
+          );
+          ctx.textAlign = 'left';
+        }
+
+        const metaY = imgBoxY + imgBoxH;
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(36, metaY, W - 72, 76);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 13px Arial, sans-serif';
+        ctx.fillText(photo.photoTitle || `Core Box #${photo.boxNumber} Layout`, 48, metaY + 24);
+        ctx.fillStyle = '#475569';
+        ctx.font = '12px Arial, sans-serif';
+        ctx.fillText(
+          (photo.notes || 'Standard channelized core tray inspection record.').slice(0, 110),
+          48,
+          metaY + 48
+        );
+        ctx.textAlign = 'right';
+        ctx.fillText(
+          `Cataloged: ${photo.takenAt || borehole.startDate || '-'}  |  Tray: ${(photo.depthTo - photo.depthFrom).toFixed(2)}m`,
+          W - 48,
+          metaY + 48
+        );
+        ctx.textAlign = 'left';
+        y += cardH + 22;
+      }
+
+      canvases.push(c);
+    }
+
+    // 3. Final Summary & Tri-Party Sign-Off Sheet
+    const summaryCanvas = document.createElement('canvas');
+    summaryCanvas.width = Math.round(W * DPI_SCALE);
+    summaryCanvas.height = Math.round(H * DPI_SCALE);
+    const sCtx = summaryCanvas.getContext('2d')!;
+    sCtx.scale(DPI_SCALE, DPI_SCALE);
+    drawHeaderOnCanvas(sCtx, totalSheets, 'Summary & Sign-Off');
+
+    let sy = 190;
+    sCtx.fillStyle = '#0f172a';
+    sCtx.font = 'bold 14px Arial, sans-serif';
+    sCtx.fillText('OVERALL GEOTECHNICAL BOREHOLE SUMMARY & ROCK MASS INDICES', 36, sy);
+    sy += 14;
+
+    const kpiW = (W - 72 - 36) / 4;
+    const kpis = [
+      { title: 'TOTAL DEPTH', val: `${summary.totalDrilledDepth.toFixed(2)} m`, sub: `${summary.runCount} Runs` },
+      { title: 'TOTAL CORE RECOVERY', val: `${summary.averageTcr.toFixed(1)}%`, sub: `${summary.totalCoreRecovered.toFixed(2)}m rec.` },
+      { title: 'AVERAGE RQD %', val: `${summary.averageRqd.toFixed(1)}%`, sub: `${summary.totalSoundPieces.toFixed(2)}m sound` },
+      { title: 'ISRM ROCK QUALITY', val: summary.overallRqdRating, sub: `Boxes: ${summary.boxCount}` },
+    ];
+    kpis.forEach((k, idx) => {
+      const kx = 36 + idx * (kpiW + 12);
+      sCtx.fillStyle = '#f8fafc';
+      sCtx.fillRect(kx, sy, kpiW, 82);
+      sCtx.strokeStyle = '#94a3b8';
+      sCtx.lineWidth = 1.2;
+      sCtx.strokeRect(kx, sy, kpiW, 82);
+      sCtx.textAlign = 'center';
+      sCtx.fillStyle = '#475569';
+      sCtx.font = 'bold 11px Arial, sans-serif';
+      sCtx.fillText(k.title, kx + kpiW / 2, sy + 20);
+      sCtx.fillStyle = '#0f172a';
+      sCtx.font = 'bold 18px monospace';
+      sCtx.fillText(k.val, kx + kpiW / 2, sy + 48);
+      sCtx.fillStyle = '#64748b';
+      sCtx.font = '11px Arial, sans-serif';
+      sCtx.fillText(k.sub, kx + kpiW / 2, sy + 68);
+    });
+    sCtx.textAlign = 'left';
+    sy += 98;
+
+    sCtx.strokeStyle = '#94a3b8';
+    sCtx.strokeRect(36, sy, W - 72, 54);
+    sCtx.fillStyle = '#0f172a';
+    sCtx.font = 'bold 12px Arial, sans-serif';
+    sCtx.fillText(
+      `Dominant Rock Mass: ${summary.dominantLithology}   |   Weathering Profile: ${summary.dominantWeathering}   |   Water Table: ${borehole.waterTableDepth !== undefined ? `${borehole.waterTableDepth.toFixed(2)} m` : 'Dry / Nil'}`,
+      48,
+      sy + 32
+    );
+    sy += 74;
+
+    sCtx.fillStyle = '#0f172a';
+    sCtx.font = 'bold 13px Arial, sans-serif';
+    sCtx.fillText(
+      `COMPLETE VERTICAL RQD STRIP LOG (Collar 0.00m to E.O.H. ${summary.totalDrilledDepth.toFixed(2)}m)`,
+      36,
+      sy
+    );
+    sy += 12;
+
+    const maxStripRows = Math.min(borehole.runs.length, 24);
+    borehole.runs.slice(0, maxStripRows).forEach((run) => {
+      const rh = 24;
+      sCtx.fillStyle = '#f8fafc';
+      sCtx.fillRect(36, sy, W - 72, rh);
+      sCtx.strokeStyle = '#cbd5e1';
+      sCtx.strokeRect(36, sy, W - 72, rh);
+      sCtx.fillStyle = '#0f172a';
+      sCtx.font = 'bold 11px monospace';
+      sCtx.fillText(`${run.depthFrom.toFixed(1)}-${run.depthTo.toFixed(1)}m`, 44, sy + 16);
+      sCtx.fillText((run.lithology || '-').slice(0, 18), 165, sy + 16);
+
+      const barX = 335;
+      const barW = 540;
+      sCtx.fillStyle = '#e2e8f0';
+      sCtx.fillRect(barX, sy + 5, barW, 14);
+      const fillPct = Math.min(1, Math.max(0, run.rqdPercent / 100));
+      sCtx.fillStyle =
+        run.rqdPercent >= 90
+          ? '#10B981'
+          : run.rqdPercent >= 75
+          ? '#14B8A6'
+          : run.rqdPercent >= 50
+          ? '#F59E0B'
+          : run.rqdPercent >= 25
+          ? '#F97316'
+          : '#EF4444';
+      sCtx.fillRect(barX, sy + 5, barW * fillPct, 14);
+      sCtx.fillStyle = '#0f172a';
+      sCtx.fillText(
+        `RQD ${run.rqdPercent.toFixed(1)}% (${run.rqdRating})  [${run.weathering}|${run.strengthGrade}]`,
+        890,
+        sy + 16
+      );
+      sy += rh;
+    });
+
+    // Tri-Party Sign-Off Cards near bottom
+    const signY = Math.max(sy + 24, H - 310);
+    const signW = (W - 72 - 24) / 3;
+    const parties = [
+      {
+        role: 'CONTRACTOR',
+        name: borehole.signOff.contractorName || '-',
+        desig: borehole.signOff.contractorDesignation || 'Drilling Geologist',
+        date: borehole.signOff.contractorDate || borehole.completionDate || '—',
+        sig: borehole.signOff.contractorSignature,
+      },
+      {
+        role: 'PMC CONSULTANT',
+        name: borehole.signOff.pmcName || '-',
+        desig: borehole.signOff.pmcDesignation || 'PMC Engineer',
+        date: borehole.signOff.pmcDate || borehole.completionDate || '—',
+        sig: borehole.signOff.pmcSignature,
+      },
+      {
+        role: 'CLIENT / EMPLOYER',
+        name: borehole.signOff.clientName || '-',
+        desig: borehole.signOff.clientDesignation || 'Project Representative',
+        date: borehole.signOff.clientDate || borehole.completionDate || '—',
+        sig: borehole.signOff.clientSignature,
+      },
+    ];
+    for (let i = 0; i < parties.length; i++) {
+      const p = parties[i];
+      const px = 36 + i * (signW + 12);
+      sCtx.fillStyle = '#f8fafc';
+      sCtx.fillRect(px, signY, signW, 210);
+      sCtx.strokeStyle = '#0f172a';
+      sCtx.lineWidth = 1.5;
+      sCtx.strokeRect(px, signY, signW, 210);
+      sCtx.fillStyle = '#0f172a';
+      sCtx.font = 'bold 12px Arial, sans-serif';
+      sCtx.fillText(p.role, px + 14, signY + 24);
+      sCtx.font = 'bold 13px Arial, sans-serif';
+      sCtx.fillText(p.name.slice(0, 28), px + 14, signY + 48);
+      sCtx.fillStyle = '#475569';
+      sCtx.font = '11px Arial, sans-serif';
+      sCtx.fillText(p.desig.slice(0, 32), px + 14, signY + 68);
+      sCtx.fillStyle = '#ffffff';
+      sCtx.fillRect(px + 14, signY + 84, signW - 28, 86);
+      sCtx.strokeStyle = '#94a3b8';
+      sCtx.strokeRect(px + 14, signY + 84, signW - 28, 86);
+      const sigImg = await loadImageSafe(p.sig);
+      if (sigImg) {
+        const sc = Math.min((signW - 40) / Math.max(1, sigImg.width), 74 / Math.max(1, sigImg.height));
+        const dw = sigImg.width * sc;
+        const dh = sigImg.height * sc;
+        sCtx.drawImage(sigImg, px + 14 + (signW - 28 - dw) / 2, signY + 84 + (86 - dh) / 2, dw, dh);
+      } else {
+        sCtx.fillStyle = '#94a3b8';
+        sCtx.font = 'italic 11px monospace';
+        sCtx.fillText('[Signature on File]', px + 24, signY + 132);
+      }
+      sCtx.fillStyle = '#0f172a';
+      sCtx.font = '11px monospace';
+      sCtx.fillText(`Date: ${p.date}`, px + 14, signY + 194);
+    }
+
+    canvases.push(summaryCanvas);
 
     const safeId = borehole.boreholeId.replace(/[^a-zA-Z0-9_-]/g, '_');
     exportCanvasesAsPdfDocument(canvases, `Geotechnical_Core_Log_${safeId}_300DPI_A4.pdf`, 'portrait', 'A4');
@@ -276,14 +565,10 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
 </body>
 </html>`;
     const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `Geotechnical_Core_Log_${borehole.boreholeId.replace(/\s+/g, '_')}_A4_Report.html`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `Geotechnical_Core_Log_${borehole.boreholeId.replace(/\s+/g, '_')}_A4_Report.html`
+    );
   };
 
   /**

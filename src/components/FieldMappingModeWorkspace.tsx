@@ -49,11 +49,12 @@ import { AdvancedGeologicalAnalysisModal } from './AdvancedGeologicalAnalysisMod
 import { MiningStopeFaceInspectorModal } from './MiningStopeFaceInspectorModal';
 import { TbmShieldInspectorModal } from './TbmShieldInspectorModal';
 import { ReportHeaderLogoBox } from './UniversalLogoAndSignatureAdjuster';
-import { NatmJoint3DInspectorModal, NatmReflectProjectedCutsPayload } from './NatmJoint3DInspectorModal';
+import { FreePlaneDraftState, NatmJoint3DInspectorModal, NatmReflectProjectedCutsPayload } from './NatmJoint3DInspectorModal';
 import { TunnelMonitoringModal } from './TunnelMonitoringModal';
 import {
   buildCanonicalProjectedCutTracesForRound,
   computeLinkedCrossPanelContinuationCandidates,
+  constructJointPlane,
   isDipDirectionInwardForPanel,
   isStrikeMeasuredOnPanel,
   LinkedPanelContinuationCandidate,
@@ -1592,6 +1593,19 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     sourcePanelLabel: string;
     tool: string;
   } | null>(null);
+
+  const [freePlaneDraft, setFreePlaneDraft] = useState<FreePlaneDraftState>({
+    active: false,
+    anchorMetric: { x: 1.5, y: 4.25, z: 3.75 },
+    dipDirection: 135,
+    dipAmount: 60,
+    crownDipSign: '+90',
+    setId: 'J1',
+    isLocked: false,
+    planeDisplayMode: 'CLIPPED',
+    enabledCutPanels: { face: true, left_wall: true, crown: true, right_wall: true },
+  });
+  const [freePlaneNotice, setFreePlaneNotice] = useState<string | null>(null);
 
   // Double-tap & double-click tracker to jump into 3D Joint Inspector for a joint set
   const lastJointTapTimeRef = useRef<{ id: string; time: number } | null>(null);
@@ -5898,6 +5912,20 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         : null
     );
 
+    if (freePlaneDraft.active) {
+      if (freePlaneDraft.isLocked) {
+        setFreePlaneNotice('Plane orientation is locked — click Locked in the Free Plane dock to unlock.');
+        return;
+      }
+      setFreePlaneNotice(null);
+      setFreePlaneDraft((prev) => ({
+        ...prev,
+        dipDirection: normDir,
+        crownDipSign: syncedSign,
+      }));
+      return;
+    }
+
     if (!activeRound) return;
     if (selectedTraceId) {
       updateActiveRound((r) => ({
@@ -5982,6 +6010,19 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         : null
     );
 
+    if (freePlaneDraft.active) {
+      if (freePlaneDraft.isLocked) {
+        setFreePlaneNotice('Plane orientation is locked — click Locked in the Free Plane dock to unlock.');
+        return;
+      }
+      setFreePlaneNotice(null);
+      setFreePlaneDraft((prev) => ({
+        ...prev,
+        dipAmount: clampedDip,
+      }));
+      return;
+    }
+
     if (!activeRound) return;
     if (selectedTraceId) {
       updateActiveRound((r) => ({
@@ -6043,6 +6084,19 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           }
         : null
     );
+    if (freePlaneDraft.active) {
+      if (freePlaneDraft.isLocked) {
+        setFreePlaneNotice('Plane orientation is locked — click Locked in the Free Plane dock to unlock.');
+        return;
+      }
+      setFreePlaneNotice(null);
+      setFreePlaneDraft((prev) => ({
+        ...prev,
+        dipDirection: flippedLiveDir,
+        crownDipSign: sign,
+      }));
+      return;
+    }
     if (!activeRound) return;
     if (selectedDipSurfaceId) {
       updateActiveRound((r) => ({
@@ -6126,6 +6180,20 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           }
         : null
     );
+    if (freePlaneDraft.active) {
+      if (freePlaneDraft.isLocked) {
+        setFreePlaneNotice('Plane orientation is locked — click Locked in the Free Plane dock to unlock.');
+        return;
+      }
+      setFreePlaneNotice(null);
+      setFreePlaneDraft((prev) => ({
+        ...prev,
+        dipDirection: dir,
+        dipAmount: amt,
+        crownDipSign: syncedSign,
+      }));
+      return;
+    }
     if (!activeRound) return;
     if (inspectTargetType === 'dip_surface' || (!selectedTraceId && selectedDipSurfaceId)) {
       const targetDipId = selectedDipSurfaceId || inspectedDipSurfaceId;
@@ -6283,6 +6351,235 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       }).`
     );
   };
+
+  useEffect(() => {
+    if (freePlaneDraft.active && (activeTool !== '3_joint_trace' || stage !== 'field_canvas')) {
+      setFreePlaneDraft((prev) => ({ ...prev, active: false, isLocked: false }));
+      setFreePlaneNotice(null);
+    }
+  }, [freePlaneDraft.active, activeTool, stage]);
+
+  useEffect(() => {
+    setFreePlaneDraft((prev) => (prev.active ? { ...prev, active: false, isLocked: false } : prev));
+    setFreePlaneNotice(null);
+  }, [activeRound?.id, activeLocation?.id]);
+
+  const handleOpenFreePlane = useCallback(() => {
+    if (!activeTunnelSpatialGeometry) return;
+    const isShaft = Boolean(activeTunnelSpatialGeometry.isVerticalShaft);
+    const w = activeTunnelSpatialGeometry.widthM || 8.5;
+    const h = activeTunnelSpatialGeometry.heightM || 7.5;
+    const pullL = activeTunnelSpatialGeometry.pullLengthM || 3.0;
+    const defaultDipDir = Math.round(((activeRound?.tunnelDriveDirection ?? 0) + 125) % 360);
+    const enabledCutPanels: Partial<Record<FieldPanelId, boolean>> = isShaft
+      ? { face: true, left_wall: true, crown: true, right_wall: true, shaft_sn: true }
+      : {
+          face: true,
+          left_wall: activeTunnelSpatialGeometry.hasLeftWall !== false,
+          crown: activeTunnelSpatialGeometry.hasCrown !== false,
+          right_wall: activeTunnelSpatialGeometry.hasRightWall !== false,
+        };
+    const initialSign: '+90' | '-90' =
+      isDipDirectionInwardForPanel(defaultDipDir, 'face', activeTunnelSpatialGeometry) === 'outwards'
+        ? '-90'
+        : '+90';
+    const initialDraft: FreePlaneDraftState = {
+      active: true,
+      anchorMetric: isShaft
+        ? {
+            x: Number((w * 0.5).toFixed(2)),
+            y: Number((w * 0.5).toFixed(2)),
+            z: Number((pullL * 0.5).toFixed(2)),
+          }
+        : {
+            x: Number((pullL * 0.65).toFixed(2)),
+            y: Number((w * 0.5).toFixed(2)),
+            z: Number((h * 0.5).toFixed(2)),
+          },
+      dipDirection: defaultDipDir,
+      dipAmount: 60,
+      crownDipSign: initialSign,
+      setId: 'J1',
+      isLocked: false,
+      planeDisplayMode: 'CLIPPED',
+      enabledCutPanels,
+    };
+
+    setActiveTool('3_joint_trace');
+    setStage('field_canvas');
+    setIs3DMappingMode(false);
+    setSelectedTraceId(null);
+    setSelectedDipSurfaceId(null);
+    setSelectedVeinBandId(null);
+    setSelectedFeatureId(null);
+    setPending2DTrace(null);
+    setCurrentPoints([]);
+    setIsDrawing(false);
+    setFreePlaneDraft(initialDraft);
+    setFreePlaneNotice(null);
+    setLiveDipDirection(initialDraft.dipDirection);
+    setLiveDipAmount(initialDraft.dipAmount);
+    setLiveCrownSign(initialDraft.crownDipSign);
+    setStatusMessage(
+      'Free Plane active: drag in 3D or adjust X/Y/Z & Dip, click Lock Plane, pick cut portions, then click OK.'
+    );
+  }, [activeTunnelSpatialGeometry, activeRound?.tunnelDriveDirection]);
+
+  const handleCancelFreePlane = useCallback(() => {
+    setFreePlaneDraft((prev) => ({ ...prev, active: false, isLocked: false }));
+    setFreePlaneNotice(null);
+    setStatusMessage('Free Plane cancelled.');
+  }, []);
+
+  const handleToggleFreePlane = useCallback(() => {
+    if (freePlaneDraft.active) {
+      handleCancelFreePlane();
+    } else {
+      handleOpenFreePlane();
+    }
+  }, [freePlaneDraft.active, handleCancelFreePlane, handleOpenFreePlane]);
+
+  const handleUpdateFreePlane = useCallback((patch: Partial<FreePlaneDraftState>) => {
+    setFreePlaneNotice(null);
+    setFreePlaneDraft((prev) => {
+      const next: FreePlaneDraftState = {
+        ...prev,
+        ...patch,
+        anchorMetric: patch.anchorMetric ? { ...patch.anchorMetric } : prev.anchorMetric,
+        enabledCutPanels: patch.enabledCutPanels
+          ? { ...patch.enabledCutPanels }
+          : prev.enabledCutPanels,
+      };
+      if (patch.dipDirection !== undefined) {
+        setLiveDipDirection(patch.dipDirection);
+      }
+      if (patch.dipAmount !== undefined) {
+        setLiveDipAmount(patch.dipAmount);
+      }
+      if (patch.crownDipSign !== undefined) {
+        setLiveCrownSign(patch.crownDipSign);
+      }
+      return next;
+    });
+  }, []);
+
+  const freePlanePreviewCuts = useMemo<FieldJointTrace[]>(() => {
+    if (!freePlaneDraft.active || !activeTunnelSpatialGeometry) return [];
+    const plane = constructJointPlane(
+      freePlaneDraft.dipDirection,
+      freePlaneDraft.dipAmount,
+      freePlaneDraft.anchorMetric,
+      activeTunnelSpatialGeometry.driveAzimuthDeg ?? 0,
+      Boolean(activeTunnelSpatialGeometry.isVerticalShaft)
+    );
+    const strike = (freePlaneDraft.dipDirection - 90 + 360) % 360;
+    return buildCanonicalProjectedCutTracesForRound({
+      sourceId: 'FREE-PLANE-PREVIEW',
+      sourceType: 'dip_surface',
+      sourcePanel: activePanel,
+      setId: freePlaneDraft.setId,
+      label: freePlaneDraft.setId !== 'unassigned' ? `${freePlaneDraft.setId}·FP` : 'FP',
+      dipDirection: freePlaneDraft.dipDirection,
+      dipAmount: freePlaneDraft.dipAmount,
+      strike,
+      crownDipSign: freePlaneDraft.crownDipSign,
+      plane,
+      anchorPoint: freePlaneDraft.anchorMetric,
+      traceLengthM: Math.max(activeTunnelSpatialGeometry.widthM, activeTunnelSpatialGeometry.heightM),
+      planeDisplayMode: freePlaneDraft.planeDisplayMode,
+      enabledCutPanels: freePlaneDraft.enabledCutPanels,
+      geom: activeTunnelSpatialGeometry,
+    });
+  }, [freePlaneDraft, activeTunnelSpatialGeometry, activePanel]);
+
+  const handleCommitFreePlaneToCanvas = useCallback(() => {
+    if (!activeRound || !activeLocation || !activeTunnelSpatialGeometry || !freePlaneDraft.active) {
+      return;
+    }
+    if (freePlanePreviewCuts.length === 0) {
+      setFreePlaneNotice(
+        'Plane does not cut any enabled portion — unlock & move X/Y/Z or Dip, or enable a cut portion.'
+      );
+      return;
+    }
+    pushUndoSnapshot();
+    const primaryId = `JT-${Date.now().toString(36).toUpperCase()}-FP`;
+    const faceCutIdx = freePlanePreviewCuts.findIndex((c) => c.panel === 'face');
+    const activePanelCutIdx = freePlanePreviewCuts.findIndex((c) => c.panel === activePanel);
+    const primaryIdx =
+      faceCutIdx >= 0 ? faceCutIdx : activePanelCutIdx >= 0 ? activePanelCutIdx : 0;
+    const primaryLabel = freePlaneDraft.setId !== 'unassigned' ? freePlaneDraft.setId : 'J';
+
+    const committedTraces: FieldJointTrace[] = freePlanePreviewCuts.map((cut, idx) => {
+      const isPrimary = idx === primaryIdx;
+      const metricPoints = computePhysicalMetricPoints(
+        cut.points,
+        cut.panel,
+        activeLocation,
+        activeRound
+      );
+      if (isPrimary) {
+        return {
+          ...cut,
+          id: primaryId,
+          label: primaryLabel,
+          setId: freePlaneDraft.setId,
+          isProjectedCut: false,
+          projectedFromId: undefined,
+          projectedSourceType: undefined,
+          projectedPlaneMode: undefined,
+          enabledCutPanels: { ...freePlaneDraft.enabledCutPanels },
+          metricPoints,
+          orientationMeasured: true,
+          editedByCompass: true,
+        };
+      }
+      return {
+        ...cut,
+        id: `${primaryId}-cut-${idx}-${cut.panel}`,
+        label: freePlaneDraft.setId !== 'unassigned' ? `${freePlaneDraft.setId}·P` : 'PROJ',
+        setId: freePlaneDraft.setId,
+        isProjectedCut: true,
+        projectedFromId: primaryId,
+        projectedSourceType: 'joint',
+        projectedPlaneMode: freePlaneDraft.planeDisplayMode,
+        metricPoints,
+        orientationMeasured: true,
+        editedByCompass: true,
+      };
+    });
+
+    const primaryCutPanel = committedTraces[primaryIdx]?.panel || activePanel;
+
+    updateActiveRound((r) => ({
+      ...r,
+      show3DPlanePreview: true,
+      jointTraces: [...r.jointTraces, ...committedTraces],
+    }));
+
+    setFreePlaneDraft((prev) => ({ ...prev, active: false, isLocked: false }));
+    setFreePlaneNotice(null);
+    setActivePanel(primaryCutPanel);
+    setSelectedTraceId(primaryId);
+    setSelectedDipSurfaceId(null);
+    setInspectedJointId(primaryId);
+    setInspectTargetType('joint');
+    setLiveDipDirection(freePlaneDraft.dipDirection);
+    setLiveDipAmount(freePlaneDraft.dipAmount);
+    setLiveCrownSign(freePlaneDraft.crownDipSign);
+    setStatusMessage(
+      `Committed ${committedTraces.length} Free Plane joint trace(s) onto Face Mapping canvas.`
+    );
+  }, [
+    activeRound,
+    activeLocation,
+    activeTunnelSpatialGeometry,
+    freePlaneDraft,
+    freePlanePreviewCuts,
+    activePanel,
+    pushUndoSnapshot,
+    updateActiveRound,
+  ]);
 
   // Filtered rock suggestions based on search query & tunnel location
   const filteredRockSuggestions = useMemo(() => {
@@ -11097,6 +11394,11 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                   }
                 }}
                 onReflectProjectedCuts={handleReflectProjectedCuts}
+                freePlaneState={activeTool === '3_joint_trace' ? freePlaneDraft : null}
+                onUpdateFreePlane={handleUpdateFreePlane}
+                onCommitFreePlane={handleCommitFreePlaneToCanvas}
+                onCancelFreePlane={handleCancelFreePlane}
+                freePlaneStatusNotice={freePlaneNotice}
                 onSaveJoint={(updated) => {
                   updateActiveRound((r) => {
                     const clampedPts = (updated.points || []).map((pt) =>
@@ -11678,8 +11980,23 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               {/* ==================== LEFT INSPECTOR: TOOL 3 JOINT TRACE PENCIL SIZE & MAPPED LIST ==================== */}
               {activeTool === '3_joint_trace' && (
                 <div className="space-y-2">
-                  <div className="text-[11px] font-black uppercase tracking-wider text-amber-400">
-                    3. Joint Trace
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-amber-400">
+                      3. Joint Trace
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleToggleFreePlane}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-black border flex items-center gap-1 cursor-pointer transition-colors ${
+                        freePlaneDraft.active
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow'
+                          : 'bg-slate-950 text-emerald-300 border-emerald-500/50 hover:bg-emerald-500/15'
+                      }`}
+                      title="Create a 3D Free Plane directly without drawing a joint trace first"
+                    >
+                      <Layers className="w-3 h-3 shrink-0" />
+                      <span>{freePlaneDraft.active ? 'Free Plane ON' : 'Free Plane'}</span>
+                    </button>
                   </div>
                   {/* 4 Drawing Tools: Pencil, Brush, Spline, Polyline */}
                   {renderFeatureDrawSubToolSelector()}
@@ -12465,8 +12782,8 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               </div>
             )}
 
-            {/* UNIFIED FACE CANVAS CONTROLS & TOOLBAR BAR — Merged into a single div component for Photogrammetry & Face Mapping */}
-            {(!isMobileFullScreenCanvas || isDualTracerInspectorSplit) && !(stage === 'field_canvas' && is3DMappingMode && mappingDomain === 'TUNNEL') && (
+            {/* UNIFIED FACE CANVAS CONTROLS & TOOLBAR BAR — Merged into a single div component for Photogrammetry & Face Mapping (visible in both 2D and 3D Tunnel Mapping) */}
+            {(!isMobileFullScreenCanvas || isDualTracerInspectorSplit) && (
               <div
                 className="bg-slate-950 border border-amber-500/40 rounded-xl p-1.5 mb-1 flex flex-col gap-1.5 shrink-0 shadow-lg select-none"
                 data-window="face-canvas-main-toolbar"
@@ -12578,7 +12895,8 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                       : 'flex-wrap'
                   }`}
                 >
-                  {stage === 'joint_grouping' || activePanel !== 'face' ? (
+                  {!(stage === 'field_canvas' && is3DMappingMode && mappingDomain === 'TUNNEL') &&
+                  (stage === 'joint_grouping' || activePanel !== 'face') ? (
                     (() => {
                       const targetP: Exclude<FieldPanelId, 'face'> =
                         activePanel !== 'face' ? activePanel : transformTargetPanel;
@@ -12868,34 +13186,36 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                       </button>
                     )}
 
-                    {/* Touch Pinch / PC Scroll Zoom Status & 100% Reset Pill (Zoom with Mouse Wheel or 2-Finger Touch Pinch) */}
-                    <div className="inline-flex items-center rounded-lg bg-slate-950 p-0.5 border border-slate-700 gap-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCanvasZoom(1);
-                          setCanvasPan({ x: 0, y: 0 });
-                          setIsCanvasPanMode(false);
-                        }}
-                        className="px-2 py-0.5 rounded text-[10px] font-mono font-bold text-amber-300 hover:bg-slate-800 cursor-pointer transition-colors"
-                        title="Zoom with Mouse Wheel or 2-Finger Touch Pinch. Click to reset to 100%."
-                      >
-                        {Math.round(canvasZoom * 100)}%
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setIsCanvasPanMode((p) => !p)}
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold flex items-center gap-0.5 cursor-pointer ${
-                          isCanvasPanMode
-                            ? 'bg-sky-500 text-slate-950 font-black'
-                            : 'text-slate-400 hover:text-white'
-                        }`}
-                        title="Toggle 1-Finger Pan / Move Canvas Mode"
-                      >
-                        <Move className="w-3 h-3" />
-                        <span className="hidden sm:inline">Pan</span>
-                      </button>
-                    </div>
+                    {/* Touch Pinch / PC Scroll Zoom Status & 100% Reset Pill (2D Canvas only; 3D uses its own viewZoom/Rotate) */}
+                    {!(stage === 'field_canvas' && is3DMappingMode && mappingDomain === 'TUNNEL') && (
+                      <div className="inline-flex items-center rounded-lg bg-slate-950 p-0.5 border border-slate-700 gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCanvasZoom(1);
+                            setCanvasPan({ x: 0, y: 0 });
+                            setIsCanvasPanMode(false);
+                          }}
+                          className="px-2 py-0.5 rounded text-[10px] font-mono font-bold text-amber-300 hover:bg-slate-800 cursor-pointer transition-colors"
+                          title="Zoom with Mouse Wheel or 2-Finger Touch Pinch. Click to reset to 100%."
+                        >
+                          {Math.round(canvasZoom * 100)}%
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsCanvasPanMode((p) => !p)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold flex items-center gap-0.5 cursor-pointer ${
+                            isCanvasPanMode
+                              ? 'bg-sky-500 text-slate-950 font-black'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                          title="Toggle 1-Finger Pan / Move Canvas Mode"
+                        >
+                          <Move className="w-3 h-3" />
+                          <span className="hidden sm:inline">Pan</span>
+                        </button>
+                      </div>
+                    )}
 
                     {/* Undo / Redo Controls in Top Canvas Bar during Stage 5 Group Joints */}
                     {stage === 'joint_grouping' && (
@@ -12989,31 +13309,46 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                       <div className="inline-flex items-center gap-1">
                         {renderFeatureDrawSubToolSelector(true)}
                         {isDualTracerInspectorSplit && activeTool === '3_joint_trace' && (
-                          <div className="inline-flex items-center gap-0.5 rounded-lg bg-slate-950 p-0.5 border border-slate-700 shrink-0" title="Joint Trace Pencil Size">
-                            {[2, 3.5, 5, 8].map((sz) => (
-                              <button
-                                key={sz}
-                                type="button"
-                                onClick={() => {
-                                  setJointPencilSizePx(sz);
-                                  if (selectedTraceId) {
-                                    updateActiveRound((r) => ({
-                                      ...r,
-                                      jointTraces: r.jointTraces.map((t) =>
-                                        t.id === selectedTraceId ? { ...t, strokeWidthPx: sz } : t
-                                      ),
-                                    }));
-                                  }
-                                }}
-                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold cursor-pointer ${
-                                  Math.abs(jointPencilSizePx - sz) <= 0.4
-                                    ? 'bg-amber-500 text-slate-950'
-                                    : 'text-slate-400 hover:text-white'
-                                }`}
-                              >
-                                {sz}px
-                              </button>
-                            ))}
+                          <div className="inline-flex items-center gap-1 shrink-0">
+                            <div className="inline-flex items-center gap-0.5 rounded-lg bg-slate-950 p-0.5 border border-slate-700 shrink-0" title="Joint Trace Pencil Size">
+                              {[2, 3.5, 5, 8].map((sz) => (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  onClick={() => {
+                                    setJointPencilSizePx(sz);
+                                    if (selectedTraceId) {
+                                      updateActiveRound((r) => ({
+                                        ...r,
+                                        jointTraces: r.jointTraces.map((t) =>
+                                          t.id === selectedTraceId ? { ...t, strokeWidthPx: sz } : t
+                                        ),
+                                      }));
+                                    }
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold cursor-pointer ${
+                                    Math.abs(jointPencilSizePx - sz) <= 0.4
+                                      ? 'bg-amber-500 text-slate-950'
+                                      : 'text-slate-400 hover:text-white'
+                                  }`}
+                                >
+                                  {sz}px
+                                </button>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleToggleFreePlane}
+                              className={`px-2 py-1 rounded-lg text-[10px] font-black border flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                                freePlaneDraft.active
+                                  ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow'
+                                  : 'bg-slate-950 text-emerald-300 border-emerald-500/60 hover:bg-emerald-500/20'
+                              }`}
+                              title="Open 3D Free Plane builder (position X/Y/Z, change dip/direction, lock plane, choose cut portions & OK)"
+                            >
+                              <Layers className="w-3.5 h-3.5 shrink-0" />
+                              <span>{freePlaneDraft.active ? 'Free Plane ON' : 'Free Plane'}</span>
+                            </button>
                           </div>
                         )}
                         {isDualTracerInspectorSplit && activeTool === '4_dip_surface' && (
@@ -13048,8 +13383,11 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                     )}
 
 
-                    {/* Dual Canvas (Photogrammetry Mode: Tunnel Portion Rock Photo + Realtime Sync) */}
-                    {stage === 'field_canvas' && canShowSplitOption && !isDualTracerInspectorSplit && (
+                    {/* Dual Canvas (Photogrammetry Mode: 2D Tunnel Portion Rock Photo + Realtime Sync) */}
+                    {stage === 'field_canvas' &&
+                      canShowSplitOption &&
+                      !isDualTracerInspectorSplit &&
+                      !(is3DMappingMode && mappingDomain === 'TUNNEL') && (
                       <button
                         type="button"
                         data-window="face-canvas-main-toolbar"
@@ -13081,34 +13419,36 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                     {/* 3D Joint & Dip Surface Inspector + Touch Inspection Mode Toggle (Hidden while 50/50 Split Inspector is already docked) */}
                     {stage === 'field_canvas' && !isDualTracerInspectorSplit && (
                       <>
-                        <button
-                          type="button"
-                          data-window="face-canvas-main-toolbar"
-                          data-element-id="face-canvas-btn-toggle-inspection-mode"
-                          data-tool="inspector-toggle"
-                          data-role="button"
-                          data-action="toggle-3d-inspection-mode"
-                          onClick={() => {
-                            setIsInspectionModeActive((prev) => {
-                              const next = !prev;
-                              setStatusMessage(
-                                next
-                                  ? '3D Inspection Mode ON: Touch any Joint Trace or Dip Surface on the canvas to inspect & edit in 3D.'
-                                  : '3D Inspection Mode OFF: Normal mapping tools active.'
-                              );
-                              return next;
-                            });
-                          }}
-                          className={`px-2 py-1 rounded border font-black text-[10px] uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-all shrink-0 shadow-xs ${
-                            isInspectionModeActive
-                              ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-md ring-2 ring-emerald-400/50'
-                              : 'bg-slate-900 hover:bg-slate-800 text-emerald-300 border-emerald-500/40'
-                          }`}
-                          title="Toggle Touch 3D Inspection Mode — when ON, touching any Joint Trace or Dip Surface on the canvas opens the 3D Inspector Module"
-                        >
-                          <Eye className="w-3 h-3" />
-                          <span>{isInspectionModeActive ? 'Inspect 3D: ON' : 'Inspect 3D: OFF'}</span>
-                        </button>
+                        {!(is3DMappingMode && mappingDomain === 'TUNNEL') && (
+                          <button
+                            type="button"
+                            data-window="face-canvas-main-toolbar"
+                            data-element-id="face-canvas-btn-toggle-inspection-mode"
+                            data-tool="inspector-toggle"
+                            data-role="button"
+                            data-action="toggle-3d-inspection-mode"
+                            onClick={() => {
+                              setIsInspectionModeActive((prev) => {
+                                const next = !prev;
+                                setStatusMessage(
+                                  next
+                                    ? '3D Inspection Mode ON: Touch any Joint Trace or Dip Surface on the canvas to inspect & edit in 3D.'
+                                    : '3D Inspection Mode OFF: Normal mapping tools active.'
+                                );
+                                return next;
+                              });
+                            }}
+                            className={`px-2 py-1 rounded border font-black text-[10px] uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-all shrink-0 shadow-xs ${
+                              isInspectionModeActive
+                                ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-md ring-2 ring-emerald-400/50'
+                                : 'bg-slate-900 hover:bg-slate-800 text-emerald-300 border-emerald-500/40'
+                            }`}
+                            title="Toggle Touch 3D Inspection Mode — when ON, touching any Joint Trace or Dip Surface on the canvas opens the 3D Inspector Module"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>{isInspectionModeActive ? 'Inspect 3D: ON' : 'Inspect 3D: OFF'}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           data-window="face-canvas-main-toolbar"
@@ -13180,50 +13520,54 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                       </>
                     )}
 
-                    {/* Small Top Button for Black & White vs Colour on Canvas */}
-                    <div className="inline-flex items-center rounded-lg bg-slate-950 p-0.5 border border-slate-700" data-element-id="face-canvas-color-mode-toggle">
-                      <button
-                        type="button"
-                        data-window="face-canvas-main-toolbar"
-                        data-element-id="face-canvas-btn-color-bw"
-                        data-tool="color-mode"
-                        data-role="button"
-                        data-action="switch-bw-mode"
-                        onClick={() =>
-                          updateActiveRound((r) => ({ ...r, reportColorMode: 'bw' }))
-                        }
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-black transition-all cursor-pointer ${
-                          (activeRound.reportColorMode ?? 'color') === 'bw'
-                            ? 'bg-slate-200 text-slate-950 shadow'
-                            : 'text-slate-400 hover:text-white'
-                        }`}
-                        title="Switch Canvas to Black & White Mode"
-                      >
-                        B&amp;W
-                      </button>
-                      <button
-                        type="button"
-                        data-window="face-canvas-main-toolbar"
-                        data-element-id="face-canvas-btn-color-geological"
-                        data-tool="color-mode"
-                        data-role="button"
-                        data-action="switch-color-mode"
-                        onClick={() =>
-                          updateActiveRound((r) => ({ ...r, reportColorMode: 'color' }))
-                        }
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-black transition-all cursor-pointer ${
-                          (activeRound.reportColorMode ?? 'color') === 'color'
-                            ? 'bg-amber-500 text-slate-950 shadow'
-                            : 'text-slate-400 hover:text-white'
-                        }`}
-                        title="Switch Canvas to Geological Colour Mode"
-                      >
-                        Colour
-                      </button>
-                    </div>
+                    {/* Small Top Button for Black & White vs Colour on Canvas (2D only; 3D canvas has its own B&W/Colour switch) */}
+                    {!(stage === 'field_canvas' && is3DMappingMode && mappingDomain === 'TUNNEL') && (
+                      <div className="inline-flex items-center rounded-lg bg-slate-950 p-0.5 border border-slate-700" data-element-id="face-canvas-color-mode-toggle">
+                        <button
+                          type="button"
+                          data-window="face-canvas-main-toolbar"
+                          data-element-id="face-canvas-btn-color-bw"
+                          data-tool="color-mode"
+                          data-role="button"
+                          data-action="switch-bw-mode"
+                          onClick={() =>
+                            updateActiveRound((r) => ({ ...r, reportColorMode: 'bw' }))
+                          }
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-black transition-all cursor-pointer ${
+                            (activeRound.reportColorMode ?? 'color') === 'bw'
+                              ? 'bg-slate-200 text-slate-950 shadow'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                          title="Switch Canvas to Black & White Mode"
+                        >
+                          B&amp;W
+                        </button>
+                        <button
+                          type="button"
+                          data-window="face-canvas-main-toolbar"
+                          data-element-id="face-canvas-btn-color-geological"
+                          data-tool="color-mode"
+                          data-role="button"
+                          data-action="switch-color-mode"
+                          onClick={() =>
+                            updateActiveRound((r) => ({ ...r, reportColorMode: 'color' }))
+                          }
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-black transition-all cursor-pointer ${
+                            (activeRound.reportColorMode ?? 'color') === 'color'
+                              ? 'bg-amber-500 text-slate-950 shadow'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                          title="Switch Canvas to Geological Colour Mode"
+                        >
+                          Colour
+                        </button>
+                      </div>
+                    )}
 
-                    {/* Face Canvas Layers Shuffle / Reorder Button */}
-                    {stage === 'field_canvas' && !isDualTracerInspectorSplit && (
+                    {/* Face Canvas Layers Shuffle / Reorder Button (2D Canvas only) */}
+                    {stage === 'field_canvas' &&
+                      !isDualTracerInspectorSplit &&
+                      !(is3DMappingMode && mappingDomain === 'TUNNEL') && (
                       <button
                         type="button"
                         data-window="face-canvas-main-toolbar"
@@ -13240,8 +13584,9 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                       </button>
                     )}
 
-                    {/* Face Canvas Element Text Size Control */}
-                    {!isDualTracerInspectorSplit && (
+                    {/* Face Canvas Element Text Size Control (2D Canvas only) */}
+                    {!isDualTracerInspectorSplit &&
+                      !(stage === 'field_canvas' && is3DMappingMode && mappingDomain === 'TUNNEL') && (
                       <div
                         className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-[10px]"
                         title="Adjust font size of joint labels and geological text on canvas"
@@ -13642,6 +13987,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                                   };
                                   reader.readAsDataURL(file);
                                 }
+                                e.target.value = '';
                               }}
                             />
                           </label>
@@ -14853,6 +15199,89 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                               </g>
                             );
                           })}
+
+                          {/* Live Free Plane Intersection Traces Preview on Active Face Mapping Canvas */}
+                          {freePlaneDraft.active &&
+                            freePlanePreviewCuts
+                              .filter((fp) => fp.panel === panelId && fp.points.length >= 2)
+                              .map((fp) => {
+                                const mappedPts = fp.points.map(ptToBox);
+                                const d = buildSmoothSvgPath(mappedPts);
+                                const grpColor =
+                                  FIELD_JOINT_GROUP_COLORS[fp.setId || 'unassigned'] ||
+                                  FIELD_JOINT_GROUP_COLORS.J1;
+                                const {
+                                  mid,
+                                  ux: tickUx,
+                                  uy: tickUy,
+                                  labelAngleDeg,
+                                } = computeTraceScreenDipTickVector(
+                                  mappedPts,
+                                  panelId,
+                                  fp.dipDirection,
+                                  activeRound.tunnelDriveDirection
+                                );
+                                const tickLen = isTCanvas ? 14 : 20;
+                                const tickX = mid.x + tickUx * tickLen;
+                                const tickY = mid.y + tickUy * tickLen;
+                                const lblX = mid.x - tickUx * (isTCanvas ? 10 : 14);
+                                const lblY = mid.y - tickUy * (isTCanvas ? 10 : 14);
+                                const fpPrefix =
+                                  fp.setId && fp.setId !== 'unassigned' ? `${fp.setId}·FP` : 'FP';
+                                const fpText = `${fpPrefix} ${String(fp.dipDirection).padStart(
+                                  3,
+                                  '0'
+                                )}°/${fp.dipAmount}°`;
+
+                                return (
+                                  <g
+                                    key={`${fp.id}-${panelId}`}
+                                    className="pointer-events-none select-none"
+                                  >
+                                    <path
+                                      d={d}
+                                      fill="none"
+                                      stroke={freePlaneDraft.isLocked ? '#f59e0b' : grpColor.stroke}
+                                      strokeWidth={isTCanvas ? 3.2 : 4.2}
+                                      strokeDasharray="8,4"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    />
+                                    <line
+                                      x1={mid.x}
+                                      y1={mid.y}
+                                      x2={tickX}
+                                      y2={tickY}
+                                      stroke={freePlaneDraft.isLocked ? '#f59e0b' : grpColor.stroke}
+                                      strokeWidth={isTCanvas ? 2.4 : 3.0}
+                                    />
+                                    <circle
+                                      cx={tickX}
+                                      cy={tickY}
+                                      r={isTCanvas ? 2.4 : 3.2}
+                                      fill={freePlaneDraft.isLocked ? '#f59e0b' : grpColor.stroke}
+                                    />
+                                    <text
+                                      x={lblX}
+                                      y={lblY}
+                                      dy="0.32em"
+                                      textAnchor="middle"
+                                      transform={`rotate(${labelAngleDeg.toFixed(
+                                        1
+                                      )}, ${lblX.toFixed(1)}, ${lblY.toFixed(1)})`}
+                                      fontSize={effectiveLabelFontSize}
+                                      fontWeight="900"
+                                      fontFamily="Arial, sans-serif"
+                                      fill={freePlaneDraft.isLocked ? '#d97706' : grpColor.stroke}
+                                      stroke="#ffffff"
+                                      strokeWidth="4.2"
+                                      paintOrder="stroke"
+                                    >
+                                      {fpText}
+                                    </text>
+                                  </g>
+                                );
+                              })}
                         </g>
                       );
                     }
@@ -16104,24 +16533,35 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                   compact
                   tunnelDriveAzimuth={activeRound.tunnelDriveDirection}
                   activePanel={activePanel}
-                  dipDirection={liveDipDirection}
-                  dipAmount={liveDipAmount}
-                  strike={(liveDipDirection - 90 + 360) % 360}
+                  dipDirection={freePlaneDraft.active ? freePlaneDraft.dipDirection : liveDipDirection}
+                  dipAmount={freePlaneDraft.active ? freePlaneDraft.dipAmount : liveDipAmount}
+                  strike={
+                    ((freePlaneDraft.active ? freePlaneDraft.dipDirection : liveDipDirection) -
+                      90 +
+                      360) %
+                    360
+                  }
                   crownDipSign={
                     activeTunnelSpatialGeometry
                       ? isDipDirectionInwardForPanel(
-                          liveDipDirection,
+                          freePlaneDraft.active ? freePlaneDraft.dipDirection : liveDipDirection,
                           activePanel,
                           activeTunnelSpatialGeometry
                         ) === 'outwards'
                         ? '-90'
                         : '+90'
+                      : freePlaneDraft.active
+                      ? freePlaneDraft.crownDipSign
                       : liveCrownSign
                   }
-                  selectedSetId="J1"
+                  selectedSetId={freePlaneDraft.active ? freePlaneDraft.setId : 'J1'}
                   showSetSelector={false}
                   selectedItemLabel={
-                    activeTool === '4_dip_surface'
+                    freePlaneDraft.active
+                      ? freePlaneDraft.isLocked
+                        ? 'Free Plane (Locked)'
+                        : 'Free Plane (Live)'
+                      : activeTool === '4_dip_surface'
                       ? activeRound.dipPlaneSurfaces.find((d) => d.id === selectedDipSurfaceId)
                           ?.label || 'Dip Surface'
                       : activeRound.jointTraces.find((t) => t.id === selectedTraceId)?.label ||
@@ -17742,6 +18182,23 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               <div className="space-y-2.5">
                 {activeTool === '3_joint_trace' && (
                   <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-amber-400">
+                        Joint Trace &amp; Free Plane
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleToggleFreePlane}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-black border flex items-center gap-1 cursor-pointer transition-colors ${
+                          freePlaneDraft.active
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow'
+                            : 'bg-slate-900 text-emerald-300 border-emerald-500/50 hover:bg-emerald-500/20'
+                        }`}
+                      >
+                        <Layers className="w-3 h-3 shrink-0" />
+                        <span>{freePlaneDraft.active ? 'Free Plane ON' : 'Free Plane'}</span>
+                      </button>
+                    </div>
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-black uppercase tracking-wider text-amber-400">
                         Joint Trace Pencil Size
@@ -17800,19 +18257,28 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                 )}
 
                 {(activeTool === '3_joint_trace'
-                  ? activeRound.jointTraces.length > 0 || (isDrawing && currentPoints.length >= 2)
+                  ? freePlaneDraft.active || activeRound.jointTraces.length > 0 || (isDrawing && currentPoints.length >= 2)
                   : activeRound.dipPlaneSurfaces.length > 0 || (isDrawing && currentPoints.length >= 2)) ? (
                   <FieldLiveCompassInclinometer
                     tunnelDriveAzimuth={activeRound.tunnelDriveDirection}
                     activePanel={activePanel}
-                    dipDirection={liveDipDirection}
-                    dipAmount={liveDipAmount}
-                    strike={(liveDipDirection - 90 + 360) % 360}
-                    crownDipSign={liveCrownSign}
-                    selectedSetId="J1"
+                    dipDirection={freePlaneDraft.active ? freePlaneDraft.dipDirection : liveDipDirection}
+                    dipAmount={freePlaneDraft.active ? freePlaneDraft.dipAmount : liveDipAmount}
+                    strike={
+                      ((freePlaneDraft.active ? freePlaneDraft.dipDirection : liveDipDirection) -
+                        90 +
+                        360) %
+                      360
+                    }
+                    crownDipSign={freePlaneDraft.active ? freePlaneDraft.crownDipSign : liveCrownSign}
+                    selectedSetId={freePlaneDraft.active ? freePlaneDraft.setId : 'J1'}
                     showSetSelector={false}
                     modeLabel={
-                      activeTool === '3_joint_trace'
+                      freePlaneDraft.active
+                        ? freePlaneDraft.isLocked
+                          ? 'Free Plane Compass (Locked)'
+                          : 'Free Plane Compass & Inclinometer'
+                        : activeTool === '3_joint_trace'
                         ? 'Joint Trace Compass & Inclinometer (Live)'
                         : 'Dip Surface Compass & Inclinometer (Live)'
                     }

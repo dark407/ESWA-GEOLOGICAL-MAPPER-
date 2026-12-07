@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  exportCanvasesAsPdfDocument,
   FieldExcavationRound,
   FieldProjectItem,
   FieldTunnelLocationItem,
@@ -2600,11 +2601,144 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                 </button>
                 <button
                   type="button"
-                  onClick={() => window.print()}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => {
+                    const DPI_SCALE = 2.0;
+                    const W = 1240;
+                    const H = 1754;
+                    const canvas = document.createElement('canvas');
+                    canvas.width = Math.round(W * DPI_SCALE);
+                    canvas.height = Math.round(H * DPI_SCALE);
+                    const ctx = canvas.getContext('2d')!;
+                    ctx.scale(DPI_SCALE, DPI_SCALE);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, W, H);
+                    ctx.strokeStyle = '#0f172a';
+                    ctx.lineWidth = 3;
+                    ctx.strokeRect(28, 28, W - 56, H - 56);
+
+                    ctx.fillStyle = '#0f172a';
+                    ctx.fillRect(36, 36, W - 72, 68);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.font = 'bold 20px Arial, sans-serif';
+                    ctx.fillText(
+                      'ESWA GEOLOGICAL MAPPER — STANDALONE FEM & DEM ANALYSIS REPORT',
+                      54,
+                      66
+                    );
+                    ctx.font = 'bold 13px monospace';
+                    ctx.fillStyle = '#bae6fd';
+                    ctx.fillText(
+                      `Project: ${analysisResult.projectName}  |  Location: ${analysisResult.locationName}  |  Section: ${analysisResult.chainageLabel}  |  Profile: ${analysisResult.excavationShapeLabel}`,
+                      54,
+                      90
+                    );
+
+                    let y = 126;
+                    const drawBoxRow = (label: string, value: string, h = 44) => {
+                      ctx.strokeStyle = '#0f172a';
+                      ctx.lineWidth = 1.5;
+                      ctx.strokeRect(36, y, W - 72, h);
+                      ctx.beginPath();
+                      ctx.moveTo(340, y);
+                      ctx.lineTo(340, y + h);
+                      ctx.stroke();
+                      ctx.fillStyle = '#0f172a';
+                      ctx.font = 'bold 13px Arial, sans-serif';
+                      ctx.fillText(label, 48, y + h * 0.62);
+                      ctx.font = '13px monospace';
+                      ctx.fillText(value.slice(0, 108), 354, y + h * 0.62);
+                      y += h;
+                    };
+
+                    drawBoxRow(
+                      'Rock Mass Classifications',
+                      `Q = ${analysisResult.qValue ?? 'N/A'} (${analysisResult.qClass}) | RMR89 = ${analysisResult.rmrValue ?? 'N/A'} | GSI = ${analysisResult.gsiValue ?? 'N/A'}`
+                    );
+                    drawBoxRow(
+                      'In-Situ Stress & Lithology',
+                      `sv = ${analysisResult.inSituVerticalStressMpa} MPa, sh = ${analysisResult.inSituHorizontalStressMpa} MPa | ${analysisResult.dominantLithology} (${analysisResult.weatheringGrade})`
+                    );
+                    drawBoxRow(
+                      'Before Support (pi = 0 MPa)',
+                      analysisResult.prerequisites.isBeforeAnalysisReady
+                        ? `u_max = ${analysisResult.femBefore.maxDisplacementMm.toFixed(2)} mm | dp = ${analysisResult.femBefore.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${analysisResult.femBefore.continuumFactorOfSafety.toFixed(2)}${analysisResult.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${analysisResult.minBlockFosBefore.toFixed(2)}` : ''}`
+                        : 'Prerequisite Geotechnical Data Incomplete'
+                    );
+                    drawBoxRow(
+                      `After Support (pi = ${analysisResult.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)`,
+                      analysisResult.supportBreakdown.isSupportConfirmedInstalled
+                        ? `u_max = ${analysisResult.femAfter.maxDisplacementMm.toFixed(2)} mm | dp = ${analysisResult.femAfter.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${analysisResult.femAfter.continuumFactorOfSafety.toFixed(2)}${analysisResult.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${analysisResult.minBlockFosAfter.toFixed(2)}` : ''}`
+                        : 'Not Simulated — No Support System Configured in Stage 8'
+                    );
+                    drawBoxRow(
+                      'Installed ESWA Support',
+                      analysisResult.supportBreakdown.activeSystemsSummary.join(' + ') || 'Unreinforced'
+                    );
+                    drawBoxRow(
+                      'Coupled FEM/DEM Status',
+                      analysisResult.combinedInteraction.combinedStabilityStatusAfter
+                    );
+
+                    y += 18;
+                    ctx.fillStyle = '#f1f5f9';
+                    ctx.fillRect(36, y, W - 72, 34);
+                    ctx.strokeRect(36, y, W - 72, 34);
+                    ctx.fillStyle = '#0f172a';
+                    ctx.font = 'bold 14px Arial, sans-serif';
+                    ctx.fillText(
+                      `DEM KEY-BLOCK & WEDGE LIMIT-EQUILIBRIUM BREAKDOWN (${analysisResult.demKeyBlocks.length} Wedges)`,
+                      48,
+                      y + 22
+                    );
+                    y += 34;
+
+                    if (analysisResult.demKeyBlocks.length === 0) {
+                      ctx.strokeRect(36, y, W - 72, 36);
+                      ctx.font = 'italic 13px Arial, sans-serif';
+                      ctx.fillText(
+                        'No multi-set joint wedges formed — stability governed by continuum FEM stress redistribution.',
+                        48,
+                        y + 23
+                      );
+                      y += 36;
+                    } else {
+                      analysisResult.demKeyBlocks.slice(0, 14).forEach((b) => {
+                        drawBoxRow(
+                          `${b.label} (${b.controllingSets.join('×')})`,
+                          `${b.failureMode} | Apex ${b.apexDepthMeters.toFixed(2)}m | Wt ${b.weightKnPerM.toFixed(0)} kN/m | FoS: ${b.fosBefore.toFixed(2)} -> ${b.fosAfter.toFixed(2)} (${b.statusAfter})`,
+                          36
+                        );
+                      });
+                    }
+
+                    y += 18;
+                    ctx.fillStyle = '#f8fafc';
+                    ctx.fillRect(36, y, W - 72, 32);
+                    ctx.strokeRect(36, y, W - 72, 32);
+                    ctx.fillStyle = '#0f172a';
+                    ctx.font = 'bold 13px Arial, sans-serif';
+                    ctx.fillText('ENGINEERING SYNTHESIS & DESIGN NOTES', 48, y + 21);
+                    y += 32;
+                    ctx.font = '12.5px Arial, sans-serif';
+                    analysisResult.combinedInteraction.engineeringSynthesis.slice(0, 8).forEach((line) => {
+                      if (y < H - 80) {
+                        ctx.fillText(`• ${line.slice(0, 128)}`, 48, y + 20);
+                        y += 24;
+                      }
+                    });
+
+                    const cleanChain = analysisResult.chainageLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
+                    exportCanvasesAsPdfDocument(
+                      [canvas],
+                      `ESWA_FEM_DEM_Analysis_${cleanChain}.pdf`,
+                      'portrait',
+                      'A4'
+                    );
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Print / PDF</span>
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download PDF (.pdf)</span>
                 </button>
                 <button
                   type="button"
@@ -2729,12 +2863,12 @@ export const FieldFemDemReportEmbedSection: React.FC<{
   );
 
   return (
-    <table className="w-full border-collapse border border-slate-900 text-[10px] bg-white">
+    <table className="w-full border-collapse border-2 border-cyan-900 text-[10px] bg-white">
       <thead>
-        <tr className="bg-white">
+        <tr className="bg-cyan-50">
           <th
             colSpan={4}
-            className="border border-slate-900 bg-white py-1 px-2 text-left font-black uppercase"
+            className="border border-slate-900 bg-cyan-50 py-1 px-2 text-left font-black uppercase text-slate-950"
           >
             7. INTEGRATED FEM &amp; DEM NUMERICAL STABILITY SUMMARY — {result.excavationShapeLabel} (R_eq = {result.equivalentRadiusM.toFixed(2)}m)
           </th>
@@ -2742,7 +2876,7 @@ export const FieldFemDemReportEmbedSection: React.FC<{
       </thead>
       <tbody>
         <tr>
-          <th className="border border-slate-900 px-2 py-1 text-left w-[24%]">
+          <th className="border border-slate-900 bg-slate-50 px-2 py-1 text-left w-[24%]">
             Before Support (pi = 0 MPa)
           </th>
           <td className="border border-slate-900 px-2 py-1 font-mono w-[26%]">
@@ -2753,7 +2887,7 @@ export const FieldFemDemReportEmbedSection: React.FC<{
               ? ` | FoS(DEM) = ${result.minBlockFosBefore.toFixed(2)}`
               : ''}
           </td>
-          <th className="border border-slate-900 px-2 py-1 text-left w-[24%]">
+          <th className="border border-slate-900 bg-slate-50 px-2 py-1 text-left w-[24%]">
             After Support (pi = {result.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)
           </th>
           <td className="border border-slate-900 px-2 py-1 font-mono font-bold w-[26%]">
@@ -2772,15 +2906,15 @@ export const FieldFemDemReportEmbedSection: React.FC<{
           </td>
         </tr>
         <tr>
-          <th className="border border-slate-900 px-2 py-1 text-left">
+          <th className="border border-slate-900 bg-slate-50 px-2 py-1 text-left">
             Installed ESWA Support &amp; Reference Basis
           </th>
           <td colSpan={3} className="border border-slate-900 px-2 py-1">
             <strong>Profile:</strong> {result.excavationShapeLabel} | <strong>Support:</strong>{' '}
             {result.supportBreakdown.activeSystemsSummary.join(' + ') || 'Unreinforced'} |{' '}
-            <strong>Status:</strong> {result.combinedInteraction.combinedStabilityStatusAfter} (
-            {result.estimatedParametersCount} parameters badged as ESTIMATED / COMMON REFERENCE
-            VALUE for {result.dominantLithology}, {result.weatheringGrade}).
+            <strong>Status:</strong> {result.combinedInteraction.combinedStabilityStatusAfter} |{' '}
+            <strong>DEM Wedges:</strong> {result.demKeyBlocks.length} ({result.demKeyBlocks.filter((b) => b.fosAfter >= 1.5).length} safe) |{' '}
+            {result.estimatedParametersCount} reference parameters for {result.dominantLithology}, {result.weatheringGrade}.
           </td>
         </tr>
       </tbody>

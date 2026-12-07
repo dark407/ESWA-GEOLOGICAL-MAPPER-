@@ -11,6 +11,7 @@ import {
   TunnelSettings,
 } from '../types/tunnel';
 import { ValidatedQSystemResult } from './rockMassClassificationEngine';
+import { triggerSafeBlobDownload } from './safeDownload';
 
 // ============================================================================
 // 1. LOWER-HEMISPHERE EQUAL-AREA (SCHMIDT) STEREONET & KINEMATIC WEDGE ENGINE
@@ -694,15 +695,11 @@ export function exportMappedGeologicalSheetToDXF(
 
   const dxfContent = lines.join('\r\n');
   const blob = new Blob([dxfContent], { type: 'application/dxf;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${settings.tunnelName.replace(/\s+/g, '_')}_${settings.faceChainage.replace(
-    /\s+/g,
-    '_'
-  )}_Geological_Sheet.dxf`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  triggerSafeBlobDownload(
+    blob,
+    `${settings.tunnelName.replace(/\s+/g, '_')}_${settings.faceChainage.replace(
+      /\s+/g,
+      '_'
+    )}_Geological_Sheet.dxf`
+  );
 }

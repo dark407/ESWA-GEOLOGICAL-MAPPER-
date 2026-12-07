@@ -23,6 +23,7 @@ import {
   AlertTriangle,
   Info
 } from 'lucide-react';
+import { triggerSafeTextDownload } from '../engine/safeDownload';
 
 export interface ShaftMappingRecord {
   id: string;
@@ -1279,11 +1280,11 @@ export const ShaftMappingWorkspaceModal: React.FC<ShaftMappingWorkspaceModalProp
                 <button
                   type="button"
                   onClick={() => {
-                    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(record, null, 2));
-                    const dl = document.createElement('a');
-                    dl.setAttribute('href', dataStr);
-                    dl.setAttribute('download', `${record.shaftId.replace(/\s+/g, '_')}_Bench_${record.benchTopDepth}_${record.benchBottomDepth}.json`);
-                    dl.click();
+                    triggerSafeTextDownload(
+                      JSON.stringify(record, null, 2),
+                      `${record.shaftId.replace(/\s+/g, '_')}_Bench_${record.benchTopDepth}_${record.benchBottomDepth}.json`,
+                      'application/json;charset=utf-8'
+                    );
                   }}
                   className="flex-1 py-2.5 px-4 rounded-lg bg-stone-900 hover:bg-black text-white text-xs font-black flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-95"
                 >

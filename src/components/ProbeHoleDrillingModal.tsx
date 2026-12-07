@@ -17,6 +17,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 import {
   DEFAULT_JUMBO_CALIBRATION,
   JumboRigCalibration,
@@ -371,17 +372,10 @@ export const ProbeHoleDrillingModal: React.FC<ProbeHoleDrillingModalProps> = ({
         type: 'application/json',
       }
     );
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `NATM_Probe_Holes_${(activeHole?.faceChainage || 'CH').replace(
-      /\s+/g,
-      '_'
-    )}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `NATM_Probe_Holes_${(activeHole?.faceChainage || 'CH').replace(/\s+/g, '_')}.json`
+    );
   };
 
   // 3D Projection Helper for the Interactive 3D Look-Ahead Probe Fan Viewport

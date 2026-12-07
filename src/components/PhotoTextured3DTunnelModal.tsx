@@ -20,6 +20,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  triggerSafeBlobDownload,
+  triggerSafeCanvasPngDownload,
+} from '../engine/safeDownload';
+import {
   Joint,
   JointSet,
   OverbreakUndercutAnalysis,
@@ -1404,12 +1408,10 @@ export const PhotoTextured3DTunnelModal: React.FC<PhotoTextured3DTunnelModalProp
     }
 
     const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `3D_Tunnel_Mesh_${(settings.faceChainage || 'RD').replace(/[^a-zA-Z0-9_-]/g, '_')}.obj`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `3D_Tunnel_Mesh_${(settings.faceChainage || 'RD').replace(/[^a-zA-Z0-9_-]/g, '_')}.obj`
+    );
     onStatusMessage?.('Exported 3D Photo-Textured Tunnel Mesh (.OBJ) with UV coordinates & 3D rock relief.');
   };
 
@@ -1417,11 +1419,10 @@ export const PhotoTextured3DTunnelModal: React.FC<PhotoTextured3DTunnelModalProp
   const handleDownloadPNG = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const dataUrl = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `3D_Photo_Tunnel_${(settings.faceChainage || 'Sheet').replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
-    a.click();
+    triggerSafeCanvasPngDownload(
+      canvas,
+      `3D_Photo_Tunnel_${(settings.faceChainage || 'Sheet').replace(/[^a-zA-Z0-9_-]/g, '_')}.png`
+    );
     onStatusMessage?.('Downloaded High-Resolution 3D Photo-Textured Tunnel PNG render.');
   };
 

@@ -38,6 +38,7 @@ import {
   projectPoleToEqualArea,
   generateGreatCircleSvgPath,
 } from '../../engine/tbmCalculationsEngine';
+import { triggerSafeTextDownload } from '../../engine/safeDownload';
 import {
   loadTbmForecasts,
   saveTbmForecasts,
@@ -1228,13 +1229,11 @@ export const TbmQ2RmrGeologicalAnalysis: React.FC<TbmQ2RmrGeologicalAnalysisProp
                   if (!svgEl) return;
                   const serializer = new XMLSerializer();
                   const source = '<?xml version="1.0" standalone="no"?>\r\n' + serializer.serializeToString(svgEl);
-                  const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(source);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `TBM_Longitudinal_Profile_RD_${(activeLocation?.startChainageRd ?? 0).toFixed(0)}_to_${activeLocation?.endChainageRd?.toFixed(0) || 1550}.svg`;
-                  document.body.appendChild(a);
-                  a.click();
-                  document.body.removeChild(a);
+                  triggerSafeTextDownload(
+                    source,
+                    `TBM_Longitudinal_Profile_RD_${(activeLocation?.startChainageRd ?? 0).toFixed(0)}_to_${activeLocation?.endChainageRd?.toFixed(0) || 1550}.svg`,
+                    'image/svg+xml;charset=utf-8'
+                  );
                 }}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs cursor-pointer shadow transition-all"
               >
@@ -1446,13 +1445,11 @@ export const TbmQ2RmrGeologicalAnalysis: React.FC<TbmQ2RmrGeologicalAnalysisProp
                   if (!svgEl) return;
                   const serializer = new XMLSerializer();
                   const source = '<?xml version="1.0" standalone="no"?>\r\n' + serializer.serializeToString(svgEl);
-                  const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(source);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `TBM_Predicted_vs_Encountered_Geology_RD_${(activeLocation?.startChainageRd ?? 0).toFixed(0)}_to_${activeLocation?.endChainageRd?.toFixed(0) || 1550}.svg`;
-                  document.body.appendChild(a);
-                  a.click();
-                  document.body.removeChild(a);
+                  triggerSafeTextDownload(
+                    source,
+                    `TBM_Predicted_vs_Encountered_Geology_RD_${(activeLocation?.startChainageRd ?? 0).toFixed(0)}_to_${activeLocation?.endChainageRd?.toFixed(0) || 1550}.svg`,
+                    'image/svg+xml;charset=utf-8'
+                  );
                 }}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs cursor-pointer shadow transition-all"
               >
@@ -1719,14 +1716,11 @@ export const TbmQ2RmrGeologicalAnalysis: React.FC<TbmQ2RmrGeologicalAnalysisProp
                     f.matchStatus || 'UNVERIFIED',
                   ]);
                   const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-                  const blob = new Blob([csv], { type: 'text/csv' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `TBM_Geological_Forecast_Schedule_${activeProject?.id || 'PRJ'}.csv`;
-                  document.body.appendChild(a);
-                  a.click();
-                  document.body.removeChild(a);
+                  triggerSafeTextDownload(
+                    csv,
+                    `TBM_Geological_Forecast_Schedule_${activeProject?.id || 'PRJ'}.csv`,
+                    'text/csv;charset=utf-8;'
+                  );
                 }}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer border border-slate-700 transition-all"
               >

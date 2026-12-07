@@ -30,6 +30,7 @@ import {
   parseDXFStringToGeometry,
 } from '../engine/cadParser';
 import { getEswaApiSecurityHeaders } from '../engine/softwareLicensingEngine';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 import {
   ArrowLeft,
   ArrowRight,
@@ -4072,12 +4073,7 @@ export const FreeformCustomProfileEditor: React.FC<FreeformCustomProfileEditorPr
                 onClick={() => {
                   const sampleDxf = generateSampleTunnelDXF(8.4, 7.2, 4.2);
                   const blob = new Blob([sampleDxf], { type: 'application/dxf' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = 'sample_tunnel_profile.dxf';
-                  a.click();
-                  URL.revokeObjectURL(url);
+                  triggerSafeBlobDownload(blob, 'sample_tunnel_profile.dxf');
                 }}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-mono border border-slate-700 cursor-pointer"
               >

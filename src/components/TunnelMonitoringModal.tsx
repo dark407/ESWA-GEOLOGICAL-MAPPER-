@@ -56,6 +56,7 @@ import {
   SENSOR_POSITION_LABELS,
   TarpAlertLevel,
 } from '../engine/tunnelMonitoringEngine';
+import { triggerSafeBlobDownload, triggerSafeTextDownload } from '../engine/safeDownload';
 
 interface TunnelMonitoringModalProps {
   isOpen: boolean;
@@ -426,25 +427,19 @@ export const TunnelMonitoringModal: React.FC<TunnelMonitoringModalProps> = ({
   // Export CSV
   const handleExportCsv = () => {
     const csvContent = exportMonitoringDataToCsv(dataset);
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `${dataset.location}_Geotechnical_Monitoring_Log.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    triggerSafeTextDownload(
+      csvContent,
+      `${dataset.location}_Geotechnical_Monitoring_Log.csv`,
+      'text/csv;charset=utf-8;'
+    );
   };
 
   // Export JSON
   const handleExportJson = () => {
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(dataset, null, 2));
-    const dl = document.createElement('a');
-    dl.setAttribute('href', dataStr);
-    dl.setAttribute('download', `${dataset.location}_Geotechnical_Monitoring.json`);
-    document.body.appendChild(dl);
-    dl.click();
-    document.body.removeChild(dl);
+    const blob = new Blob([JSON.stringify(dataset, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    triggerSafeBlobDownload(blob, `${dataset.location}_Geotechnical_Monitoring.json`);
   };
 
   if (!isOpen) return null;

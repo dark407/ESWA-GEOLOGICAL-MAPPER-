@@ -125,6 +125,12 @@ import {
   BatchSheetProcessorPanel,
   BatchStandardizedConfig,
 } from './BatchSheetProcessorPanel';
+import {
+  triggerSafeBlobDownload,
+  triggerSafeCanvasPngDownload,
+  triggerSafeDataUrlDownload,
+  triggerSafeTextDownload,
+} from '../engine/safeDownload';
 
 interface EngineeringSheetModalProps {
   isOpen: boolean;
@@ -235,6 +241,10 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
   const [activeBatchIndex, setActiveBatchIndex] = useState<number | null>(null);
   const [previewQueueId, setPreviewQueueId] = useState<string | null>(null);
   const [isPrintingBatchBook, setIsPrintingBatchBook] = useState<boolean>(false);
+  const [batchImportNotice, setBatchImportNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!resizingDrawer) return;
@@ -940,11 +950,11 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
     if (!svgRef.current) return '';
     const clone = svgRef.current.cloneNode(true) as SVGSVGElement;
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-    clone.setAttribute('viewBox', `0 0 ${sheetW} ${sheetH}`);
+    clone.setAttribute('viewBox', `0 0 ${sheetW} ${totalSheetH}`);
     clone.setAttribute('width', String(sheetW));
-    clone.setAttribute('height', String(sheetH));
+    clone.setAttribute('height', String(totalSheetH));
     clone.style.width = `${sheetW}px`;
-    clone.style.height = `${sheetH}px`;
+    clone.style.height = `${totalSheetH}px`;
     const serializer = new XMLSerializer();
     return serializer.serializeToString(clone);
   };
@@ -955,10 +965,23 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
         resolve('');
         return;
       }
-      const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
-      const url = URL.createObjectURL(svgBlob);
-      const img = new Image();
-      img.onload = () => {
+      let settled = false;
+      let url = '';
+      const finish = (dataUrl: string) => {
+        if (settled) return;
+        settled = true;
+        if (url) {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            // ignore
+          }
+        }
+        resolve(dataUrl);
+      };
+      const timer = window.setTimeout(() => finish(''), 6000);
+      const drawImg = (img: HTMLImageElement) => {
+        window.clearTimeout(timer);
         const canvas = document.createElement('canvas');
         canvas.width = w * 2;
         canvas.height = h * 2;
@@ -968,36 +991,30 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         }
-        URL.revokeObjectURL(url);
-        resolve(canvas.toDataURL('image/png'));
+        finish(canvas.toDataURL('image/png'));
       };
+      const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+      url = URL.createObjectURL(svgBlob);
+      const img = new Image();
+      img.onload = () => drawImg(img);
       img.onerror = () => {
-        URL.revokeObjectURL(url);
-        resolve('');
+        const fallbackImg = new Image();
+        fallbackImg.onload = () => drawImg(fallbackImg);
+        fallbackImg.onerror = () => {
+          window.clearTimeout(timer);
+          finish('');
+        };
+        fallbackImg.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgStr)}`;
       };
       img.src = url;
     });
 
   const triggerTextFileDownload = (content: string, fileName: string, mimeType: string) => {
-    const blob = new Blob([content], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    triggerSafeTextDownload(content, fileName, mimeType);
   };
 
   const triggerDataUrlDownload = (dataUrl: string, fileName: string) => {
-    if (!dataUrl) return;
-    const link = document.createElement('a');
-    link.href = dataUrl;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    triggerSafeDataUrlDownload(dataUrl, fileName);
   };
 
   // Sequential Batch Processing Engine Step Effect
@@ -1035,7 +1052,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
           if (cancelled) return;
           try {
             const svgString = getExportReadySvgString();
-            const pngDataUrl = await renderSvgToPngDataUrl(svgString, sheetW, sheetH);
+            const pngDataUrl = await renderSvgToPngDataUrl(svgString, sheetW, totalSheetH);
             const dxfString = exportMappedGeologicalSheetToDXF({
               geometry,
               settings,
@@ -1324,6 +1341,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
 
   const handleImportJsonFilesToQueue = async (files: FileList) => {
     const added: BatchQueueItem[] = [];
+    const failedFiles: string[] = [];
     for (let i = 0; i < files.length; i++) {
       try {
         const text = await files[i].text();
@@ -1335,6 +1353,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
           : parsed && parsed.geometry && parsed.settings
           ? [parsed as SavedProjectRecord]
           : [];
+        let addedFromFile = 0;
         for (const rec of records) {
           if (rec && rec.geometry && rec.settings) {
             saveProjectRecordToMemory(rec);
@@ -1343,14 +1362,33 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
               record: rec,
               status: 'QUEUED',
             });
+            addedFromFile++;
           }
         }
+        if (addedFromFile === 0) {
+          failedFiles.push(files[i].name);
+        }
       } catch {
-        // Ignore invalid files
+        failedFiles.push(files[i].name);
       }
     }
     if (added.length > 0) {
       setBatchQueue((prev) => [...prev, ...added]);
+    }
+    if (failedFiles.length > 0) {
+      setBatchImportNotice({
+        type: 'error',
+        text:
+          added.length > 0
+            ? `Imported ${added.length} record(s), but invalid/unrecognized JSON in: ${failedFiles.join(', ')}`
+            : `No valid tunnel sheet records found in: ${failedFiles.join(', ')}`,
+      });
+    } else if (added.length > 0) {
+      setBatchImportNotice({
+        type: 'success',
+        text: `Added ${added.length} project record(s) to the batch queue.`,
+      });
+      window.setTimeout(() => setBatchImportNotice(null), 5000);
     }
   };
 
@@ -1835,14 +1873,10 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
     const svgString = getExportReadySvgString();
     if (!svgString) return;
     const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${settings.tunnelName.replace(/\s+/g, '_')}_${settings.faceChainage.replace(/\s+/g, '_')}_mapping.svg`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `${settings.tunnelName.replace(/\s+/g, '_')}_${settings.faceChainage.replace(/\s+/g, '_')}_mapping.svg`
+    );
   };
 
   // Export high-resolution 300+ DPI PNG
@@ -1855,10 +1889,16 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
     );
     const svgBlob = new Blob([highPrecisionSvg], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(svgBlob);
-
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
+    const pngFilename = `${settings.tunnelName.replace(/\s+/g, '_')}_${settings.faceChainage.replace(/\s+/g, '_')}_sheet.png`;
+    let settled = false;
+    const drawAndSave = (img: HTMLImageElement) => {
+      if (settled) return;
+      settled = true;
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
       const dpiScale = 3.5; // 300+ DPI Ultra-Sharp Engineering Print Resolution
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(sheetW * dpiScale);
@@ -1869,15 +1909,22 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(url);
+      triggerSafeCanvasPngDownload(canvas, pngFilename);
+    };
 
-      const pngUrl = canvas.toDataURL('image/png');
-      const link = document.createElement('a');
-      link.href = pngUrl;
-      link.download = `${settings.tunnelName.replace(/\s+/g, '_')}_${settings.faceChainage.replace(/\s+/g, '_')}_sheet.png`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+    const img = new Image();
+    img.onload = () => drawAndSave(img);
+    img.onerror = () => {
+      const fallbackImg = new Image();
+      fallbackImg.onload = () => drawAndSave(fallbackImg);
+      fallbackImg.onerror = () => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      };
+      fallbackImg.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(highPrecisionSvg)}`;
     };
     img.src = url;
   };
@@ -2020,14 +2067,10 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
       : '';
     const csvString = iSysCsvLines ? `${baseCsv}\n${iSysCsvLines}` : baseCsv;
     const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${settings.tunnelName.replace(/\s+/g, '_')}_${settings.faceChainage.replace(/\s+/g, '_')}_geology_qindex.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `${settings.tunnelName.replace(/\s+/g, '_')}_${settings.faceChainage.replace(/\s+/g, '_')}_geology_qindex.csv`
+    );
   };
 
   return (
@@ -2180,7 +2223,10 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
                         type="file"
                         accept="image/*"
                         className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                        onChange={(e) => handleUploadPerimeterPhoto(item.key, e.target.files?.[0])}
+                        onChange={(e) => {
+                          handleUploadPerimeterPhoto(item.key, e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
                       />
                     </label>
                   ))}
@@ -2637,7 +2683,10 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
               type="file"
               accept="image/*"
               className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-              onChange={(e) => handleUploadHeaderLogo('clientLogoDataUrl', e.target.files?.[0])}
+              onChange={(e) => {
+                handleUploadHeaderLogo('clientLogoDataUrl', e.target.files?.[0]);
+                e.target.value = '';
+              }}
             />
           </label>
           {effectiveSheetConfig.clientLogoDataUrl && (
@@ -2669,7 +2718,10 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
               type="file"
               accept="image/*"
               className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-              onChange={(e) => handleUploadHeaderLogo('contractorLogoDataUrl', e.target.files?.[0])}
+              onChange={(e) => {
+                handleUploadHeaderLogo('contractorLogoDataUrl', e.target.files?.[0]);
+                e.target.value = '';
+              }}
             />
           </label>
           {effectiveSheetConfig.contractorLogoDataUrl && (
@@ -2812,9 +2864,28 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
                 </button>
               </div>
             </div>
-            <div className="flex-1 min-h-0 overflow-hidden">
-              {drawerActiveMode === 'batch' ? (
-                <BatchSheetProcessorPanel
+            <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+              {drawerActiveMode === 'batch' && batchImportNotice && (
+                <div
+                  className={`mx-3 mt-2 px-2.5 py-1.5 rounded border text-[11px] font-semibold flex items-center justify-between gap-2 ${
+                    batchImportNotice.type === 'error'
+                      ? 'bg-rose-950/70 border-rose-500/60 text-rose-200'
+                      : 'bg-emerald-950/70 border-emerald-500/60 text-emerald-200'
+                  }`}
+                >
+                  <span>{batchImportNotice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setBatchImportNotice(null)}
+                    className="px-1 text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+              <div className="flex-1 min-h-0 overflow-hidden">
+                {drawerActiveMode === 'batch' ? (
+                  <BatchSheetProcessorPanel
                   savedProjects={savedProjects}
                   queue={batchQueue}
                   config={batchConfig}
@@ -2853,6 +2924,7 @@ export const EngineeringSheetModal: React.FC<EngineeringSheetModalProps> = React
                   compactDrawerMode={true}
                 />
               )}
+              </div>
             </div>
           </aside>
         )}

@@ -9,6 +9,7 @@ import {
 } from './customProfileEngine';
 import { getCrownStrikePair, type Joint3DInspectionData } from './joint3DInspectorEngine';
 import type { ContinuousTunnelStripDataset } from './continuous3DStripEngine';
+import { triggerSafeBlobDownload } from './safeDownload';
 import type { SurfaceGeometryParameters } from './surfaceMappingEngine';
 import { calculateISystem, type ISystemInput } from './iSystemClassificationEngine';
 import {
@@ -7442,8 +7443,82 @@ export function resolveTCanvasPanelAtPoint(
   return null;
 }
 
+async function extractDocxXmlText(bytes: Uint8Array): Promise<string> {
+  // Verify PK ZIP signature (0x50, 0x4B, 0x03, 0x04)
+  if (bytes.length < 30 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+    return '';
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  const parts: string[] = [];
+  let offset = 0;
+
+  while (offset + 30 <= bytes.length) {
+    const sig = view.getUint32(offset, true);
+    if (sig !== 0x04034b50) break;
+    const flags = view.getUint16(offset + 6, true);
+    const method = view.getUint16(offset + 8, true);
+    let compSize = view.getUint32(offset + 18, true);
+    const nameLen = view.getUint16(offset + 26, true);
+    const extraLen = view.getUint16(offset + 28, true);
+    const nameStart = offset + 30;
+    const dataStart = nameStart + nameLen + extraLen;
+    if (dataStart > bytes.length) break;
+
+    const entryName = decoder.decode(bytes.subarray(nameStart, nameStart + nameLen));
+    // Handle data descriptor bit (bit 3) if compressed size is 0
+    if ((flags & 0x0008) !== 0 && compSize === 0) {
+      let scan = dataStart;
+      while (scan + 4 <= bytes.length) {
+        if (view.getUint32(scan, true) === 0x04034b50 || view.getUint32(scan, true) === 0x02014b50) {
+          break;
+        }
+        scan++;
+      }
+      compSize = Math.max(0, scan - dataStart);
+    }
+
+    const dataEnd = Math.min(bytes.length, dataStart + compSize);
+    const slice = bytes.subarray(dataStart, dataEnd);
+    const isTargetXml =
+      /^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/i.test(entryName);
+
+    if (isTargetXml && slice.length > 0) {
+      try {
+        let xmlStr = '';
+        if (method === 0) {
+          xmlStr = decoder.decode(slice);
+        } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
+          const ds = new DecompressionStream('deflate-raw');
+          const writer = ds.writable.getWriter();
+          void writer.write(new Uint8Array(slice));
+          void writer.close();
+          const outBuf = await new Response(ds.readable).arrayBuffer();
+          xmlStr = decoder.decode(new Uint8Array(outBuf));
+        }
+        if (xmlStr) {
+          // Strip Word XML tags so split runs like <w:t>{{PROJ</w:t><w:t>ECT}}</w:t> recombine cleanly
+          const stripped = xmlStr
+            .replace(/<w:br\b[^>]*\/?>/gi, '\n')
+            .replace(/<\/w:p>/gi, '\n')
+            .replace(/<[^>]+>/g, '');
+          parts.push(stripped);
+        }
+      } catch {
+        // Skip malformed or encrypted XML entries gracefully
+      }
+    }
+
+    offset = dataEnd;
+    if ((flags & 0x0008) !== 0 && offset + 16 <= bytes.length && view.getUint32(offset, true) === 0x08074b50) {
+      offset += 16;
+    }
+  }
+  return parts.join('\n');
+}
+
 /**
- * Extracts placeholders ({{KEY}} or [KEY]) from an uploaded Word (.docx / .doc / .html) template
+ * Extracts placeholders ({{KEY}} or [[KEY]]) from an uploaded Word (.docx / .doc / .html) template
  * so the app can auto-populate all mapped geological data and let the user fill any custom fields.
  */
 export async function parseUploadedWordTemplateFile(
@@ -7460,7 +7535,8 @@ export async function parseUploadedWordTemplateFile(
   const base64Content = btoa(binary);
 
   const decoder = new TextDecoder('utf-8', { fatal: false });
-  const rawDecoded = decoder.decode(bytes);
+  const docxExtracted = await extractDocxXmlText(bytes);
+  const rawDecoded = docxExtracted.trim().length > 0 ? docxExtracted : decoder.decode(bytes);
 
   const placeholderSet = new Set<string>();
   const curlyRegex = /\{\{\s*([a-zA-Z0-9_ -]+)\s*\}\}/g;
@@ -7566,6 +7642,76 @@ export function buildAutoPopulatedTemplateDictionary(
   return base;
 }
 
+export interface FemDemSummaryExportData {
+  mode: string;
+  excavationShapeLabel: string;
+  equivalentRadiusM: number;
+  dominantLithology: string;
+  weatheringGrade: string;
+  estimatedParametersCount: number;
+  isBeforeReady: boolean;
+  isSupportInstalled: boolean;
+  activeSystemsSummary: string[];
+  combinedStabilityStatusAfter: string;
+  before: {
+    maxDisplacementMm: number;
+    plasticZoneDepthMeters: number;
+    continuumFos: number;
+    demMinFos: number | null;
+    keyBlockCount: number;
+  };
+  after: {
+    internalSupportPressureMpa: number;
+    maxDisplacementMm: number;
+    plasticZoneDepthMeters: number;
+    continuumFos: number;
+    demMinFos: number | null;
+    stableBlocksCount: number;
+  };
+  keyBlocks: Array<{
+    id: string;
+    label: string;
+    controllingSets: string[];
+    failureMode: string;
+    apexDepthMeters: number;
+    weightKnPerM: number;
+    fosBefore: number;
+    fosAfter: number;
+    statusAfter: string;
+  }>;
+}
+
+type FemDemSummaryResolverFn = (
+  project: FieldProjectItem,
+  location: FieldTunnelLocationItem,
+  round: FieldExcavationRound,
+  mappingDomain?: MappingDomainType,
+  surfaceParams?: SurfaceGeometryParameters
+) => FemDemSummaryExportData;
+
+let femDemExportSummaryResolver: FemDemSummaryResolverFn | null = null;
+
+export function registerFemDemExportSummaryResolver(resolver: FemDemSummaryResolverFn): void {
+  femDemExportSummaryResolver = resolver;
+}
+
+export function resolveFemDemSummaryForExport(
+  project: FieldProjectItem,
+  location: FieldTunnelLocationItem,
+  round: FieldExcavationRound,
+  mappingDomain?: MappingDomainType,
+  surfaceParams?: SurfaceGeometryParameters
+): FemDemSummaryExportData | null {
+  if (!round?.femDemAnalysis?.includeInEswaReport || !femDemExportSummaryResolver) {
+    return null;
+  }
+  try {
+    return femDemExportSummaryResolver(project, location, round, mappingDomain, surfaceParams);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Exports the complete 2-Page Engineering Geological Face Log (matching the user's 2-page reference template + tick-boxes + logos)
  * as a Microsoft Word (.doc) document that opens natively in MS Word / WPS Office on Android & PC.
@@ -7588,7 +7734,8 @@ export function buildFieldMappingTwoPageWordHtml(
   const isSurface = domain !== 'TUNNEL';
   const skipRockClass = isSurface && Boolean(round.surfaceSkipRockClassification);
   const skipStabilization = isSurface && Boolean(round.surfaceSkipStabilization);
-  const hasSurfaceWordPage3 = isSurface && !(skipRockClass && skipStabilization);
+  const femDemSummary = resolveFemDemSummaryForExport(project, location, round, domain, surfParams);
+  const hasSurfaceWordPage3 = isSurface && (!(skipRockClass && skipStabilization) || Boolean(femDemSummary));
 
   const { qValue, rockClass } = computeFieldQValue(round.qSystem);
   const { totalRmr, rmrClass } = computeFieldRmrValue(round.rmrSystem);
@@ -8188,6 +8335,31 @@ export function buildFieldMappingTwoPageWordHtml(
       ? `<table><thead><tr><th colspan="2" class="center" style="background:#ffffff;">ATTACHED WORD TEMPLATE ADDITIONAL FIELDS</th></tr></thead><tbody>${extraFieldsRows}</tbody></table>`
       : ''
   }
+    ${
+      femDemSummary
+        ? `<table>
+    <thead>
+      <tr>
+        <th colspan="4" style="background:#ecfeff;color:#0f172a;">
+          7. INTEGRATED FEM &amp; DEM NUMERICAL STABILITY SUMMARY — ${femDemSummary.excavationShapeLabel} (R_eq = ${femDemSummary.equivalentRadiusM.toFixed(2)}m)
+        </th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <th style="width:24%;background:#f8fafc;">Before Support (p_i = 0 MPa)</th>
+        <td style="width:26%;font-family:monospace;">u_max = ${femDemSummary.before.maxDisplacementMm.toFixed(2)} mm | dp = ${femDemSummary.before.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.before.continuumFos.toFixed(2)}${femDemSummary.before.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.before.demMinFos.toFixed(2)}` : ''}</td>
+        <th style="width:24%;background:#f8fafc;">After Support (p_i = ${femDemSummary.after.internalSupportPressureMpa.toFixed(3)} MPa)</th>
+        <td style="width:26%;font-family:monospace;font-weight:bold;">${femDemSummary.isSupportInstalled ? `u_max = ${femDemSummary.after.maxDisplacementMm.toFixed(2)} mm | dp = ${femDemSummary.after.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.after.continuumFos.toFixed(2)}${femDemSummary.after.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.after.demMinFos.toFixed(2)}` : ''}` : 'Not Applicable — No Support Installed'}</td>
+      </tr>
+      <tr>
+        <th style="background:#f8fafc;">Support &amp; Reference Basis</th>
+        <td colspan="3"><strong>Support:</strong> ${femDemSummary.activeSystemsSummary.join(' + ') || 'Unreinforced'} | <strong>Status:</strong> ${femDemSummary.combinedStabilityStatusAfter} | <strong>DEM Key Blocks:</strong> ${femDemSummary.before.keyBlockCount} (${femDemSummary.after.stableBlocksCount} stabilized) | ${femDemSummary.estimatedParametersCount} ref. parameters for ${femDemSummary.dominantLithology} (${femDemSummary.weatheringGrade})</td>
+      </tr>
+    </tbody>
+  </table>`
+        : ''
+    }
   ${renderSignTable()}`
         : ''
       : `<!-- ======================= PAGE 2 CONTINUATION (TUNNEL) ======================= -->
@@ -8257,6 +8429,31 @@ export function buildFieldMappingTwoPageWordHtml(
       ? `<table><thead><tr><th colspan="2" class="center" style="background:#ffffff;">ATTACHED WORD TEMPLATE ADDITIONAL FIELDS</th></tr></thead><tbody>${extraFieldsRows}</tbody></table>`
       : ''
   }
+  ${
+    femDemSummary
+      ? `<table>
+    <thead>
+      <tr>
+        <th colspan="4" style="background:#ecfeff;color:#0f172a;">
+          7. INTEGRATED FEM &amp; DEM NUMERICAL STABILITY SUMMARY — ${femDemSummary.excavationShapeLabel} (R_eq = ${femDemSummary.equivalentRadiusM.toFixed(2)}m)
+        </th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <th style="width:24%;background:#f8fafc;">Before Support (p_i = 0 MPa)</th>
+        <td style="width:26%;font-family:monospace;">u_max = ${femDemSummary.before.maxDisplacementMm.toFixed(2)} mm | dp = ${femDemSummary.before.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.before.continuumFos.toFixed(2)}${femDemSummary.before.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.before.demMinFos.toFixed(2)}` : ''}</td>
+        <th style="width:24%;background:#f8fafc;">After Support (p_i = ${femDemSummary.after.internalSupportPressureMpa.toFixed(3)} MPa)</th>
+        <td style="width:26%;font-family:monospace;font-weight:bold;">${femDemSummary.isSupportInstalled ? `u_max = ${femDemSummary.after.maxDisplacementMm.toFixed(2)} mm | dp = ${femDemSummary.after.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.after.continuumFos.toFixed(2)}${femDemSummary.after.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.after.demMinFos.toFixed(2)}` : ''}` : 'Not Applicable — No Support Installed'}</td>
+      </tr>
+      <tr>
+        <th style="background:#f8fafc;">Support &amp; Reference Basis</th>
+        <td colspan="3"><strong>Support:</strong> ${femDemSummary.activeSystemsSummary.join(' + ') || 'Unreinforced'} | <strong>Status:</strong> ${femDemSummary.combinedStabilityStatusAfter} | <strong>DEM Key Blocks:</strong> ${femDemSummary.before.keyBlockCount} (${femDemSummary.after.stableBlocksCount} stabilized) | ${femDemSummary.estimatedParametersCount} ref. parameters for ${femDemSummary.dominantLithology} (${femDemSummary.weatheringGrade})</td>
+      </tr>
+    </tbody>
+  </table>`
+      : ''
+  }
   ${renderSignTable()}`
   }
 </div>
@@ -8306,15 +8503,7 @@ export function exportFieldMappingTwoPageWordSheet(
       '_'
     );
     const filename = `Field_${domainPrefix}_Log_${safeLoc}_CH_${safeCh}.doc`;
-
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 15000);
+    triggerSafeBlobDownload(blob, filename);
   } catch (err) {
     console.error('exportFieldMappingTwoPageWordSheet error:', err);
   }
@@ -8322,7 +8511,7 @@ export function exportFieldMappingTwoPageWordSheet(
 
 /**
  * Reliably rasterizes an SVG DOM element into a high-resolution PNG DataURL
- * with timeout safeguards, inlined text styles, and zero unhandled rejections.
+ * with timeout safeguards, inlined text styles, and UTF-8 DataURL fallback.
  */
 export function renderSvgElementToHighResPngDataUrl(
   svgEl: SVGSVGElement | null,
@@ -8338,7 +8527,6 @@ export function renderSvgElementToHighResPngDataUrl(
       const vb = svgEl.viewBox?.baseVal;
       const vbW = vb && vb.width > 0 ? vb.width : svgEl.clientWidth || 920;
       const vbH = vb && vb.height > 0 ? vb.height : svgEl.clientHeight || 610;
-      // Enforce minimum 2800px width (300+ DPI print quality) even if caller passes smaller legacy value
       const outW = Math.max(2800, targetW);
       const outH = targetH
         ? Math.max(1800, Math.round((outW * targetH) / Math.max(1, targetW)))
@@ -8356,7 +8544,6 @@ export function renderSvgElementToHighResPngDataUrl(
         clone.setAttribute('viewBox', `0 0 ${vbW} ${vbH}`);
       }
 
-      // Add baseline SVG styles for crisp 300-DPI typography and geometric precision
       const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style');
       styleEl.textContent = `
         * { shape-rendering: geometricPrecision; text-rendering: geometricPrecision; }
@@ -8370,16 +8557,16 @@ export function renderSvgElementToHighResPngDataUrl(
       const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
       const url = URL.createObjectURL(svgBlob);
       const img = new Image();
-      img.crossOrigin = 'anonymous';
 
       let settled = false;
+      let triedDataFallback = false;
       const timeout = setTimeout(() => {
         if (!settled) {
           settled = true;
           URL.revokeObjectURL(url);
           resolve(null);
         }
-      }, 4500);
+      }, 6000);
 
       img.onload = () => {
         if (settled) return;
@@ -8407,6 +8594,12 @@ export function renderSvgElementToHighResPngDataUrl(
 
       img.onerror = () => {
         if (settled) return;
+        if (!triedDataFallback) {
+          triedDataFallback = true;
+          URL.revokeObjectURL(url);
+          img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgStr)}`;
+          return;
+        }
         settled = true;
         clearTimeout(timeout);
         URL.revokeObjectURL(url);
@@ -8615,14 +8808,8 @@ export function exportCanvasesAsPdfDocument(
   );
 
   const pdfBlob = new Blob(chunks as BlobPart[], { type: 'application/pdf' });
-  const url = URL.createObjectURL(pdfBlob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename.endsWith('.pdf') ? filename : `${filename}.pdf`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 15000);
+  const safeName = filename.endsWith('.pdf') ? filename : `${filename}.pdf`;
+  triggerSafeBlobDownload(pdfBlob, safeName);
 }
 
 /**
@@ -8752,7 +8939,9 @@ export async function exportFieldMappingTwoPagePdfSheet(
   const yTop = margin + innerPad + headerH + Math.round(10 * scale);
   const yBottom = H - margin - innerPad - signH - Math.round(10 * scale);
 
-  const totalPagesCount = isSurface && !skipStabilization ? 3 : 2;
+  const femDemSummary = resolveFemDemSummaryForExport(project, location, round, domain, surfParams);
+  const basePagesCount = isSurface && !skipStabilization ? 3 : 2;
+  const totalPagesCount = basePagesCount + (femDemSummary ? 1 : 0);
   const pullAdvanceM = Math.max(
     0,
     Math.abs((Number(round.chainageTo) || 0) - (Number(round.chainageFrom) || 0))
@@ -8772,7 +8961,7 @@ export async function exportFieldMappingTwoPagePdfSheet(
     ? Number((Math.PI * Math.pow(spanW / 2, 2)).toFixed(2))
     : Number((spanW * wallH + (Math.PI * spanW * crownH) / 4).toFixed(2));
 
-  const drawHeaderAndSign = (ctx: CanvasRenderingContext2D, pageNum: 1 | 2 | 3) => {
+  const drawHeaderAndSign = (ctx: CanvasRenderingContext2D, pageNum: number) => {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#ffffff';
@@ -9491,6 +9680,135 @@ export async function exportFieldMappingTwoPagePdfSheet(
 
       pdfPages.push(page3);
     }
+  }
+
+  // Dedicated 300-DPI Integrated FEM & DEM Numerical Stability Summary Page when enabled
+  if (femDemSummary) {
+    const femPage = document.createElement('canvas');
+    femPage.width = W;
+    femPage.height = H;
+    const fCtx = femPage.getContext('2d')!;
+    const femPageNumber = pdfPages.length + 1;
+    drawHeaderAndSign(fCtx, femPageNumber);
+
+    let fy = yTop;
+    const fBannerH = Math.round(30 * scale);
+    fCtx.fillStyle = '#ecfeff';
+    fCtx.fillRect(margin + innerPad, fy, p2ContentW, fBannerH);
+    fCtx.strokeRect(margin + innerPad, fy, p2ContentW, fBannerH);
+    fCtx.fillStyle = '#0f172a';
+    fCtx.font = `bold ${Math.round(13.5 * scale)}px Arial, sans-serif`;
+    fCtx.textAlign = 'center';
+    fCtx.fillText(
+      `7. INTEGRATED FEM & DEM NUMERICAL STABILITY SUMMARY — ${femDemSummary.excavationShapeLabel} (R_eq = ${femDemSummary.equivalentRadiusM.toFixed(2)}m)`,
+      W / 2,
+      fy + Math.round(fBannerH * 0.66)
+    );
+    fy += fBannerH;
+
+    fy = drawRowOnCtx(
+      fCtx,
+      fy,
+      'Before Support (pi = 0 MPa)',
+      `Max Disp u_max = ${femDemSummary.before.maxDisplacementMm.toFixed(2)} mm | Plastic Yield dp = ${femDemSummary.before.plasticZoneDepthMeters.toFixed(2)} m | FoS (FEM) = ${femDemSummary.before.continuumFos.toFixed(2)}${femDemSummary.before.demMinFos !== null ? ` | FoS (DEM) = ${femDemSummary.before.demMinFos.toFixed(2)}` : ''}`,
+      Math.round(36 * scale)
+    );
+    fy = drawRowOnCtx(
+      fCtx,
+      fy,
+      `After Support (pi = ${femDemSummary.after.internalSupportPressureMpa.toFixed(3)} MPa)`,
+      femDemSummary.isSupportInstalled
+        ? `Max Disp u_max = ${femDemSummary.after.maxDisplacementMm.toFixed(2)} mm | Plastic Yield dp = ${femDemSummary.after.plasticZoneDepthMeters.toFixed(2)} m | FoS (FEM) = ${femDemSummary.after.continuumFos.toFixed(2)}${femDemSummary.after.demMinFos !== null ? ` | FoS (DEM) = ${femDemSummary.after.demMinFos.toFixed(2)}` : ''}`
+        : 'Not Applicable — No Support System Installed in Stage 8',
+      Math.round(36 * scale)
+    );
+    fy = drawRowOnCtx(
+      fCtx,
+      fy,
+      'Installed ESWA Support Elements',
+      femDemSummary.activeSystemsSummary.join(' + ') || 'Unreinforced',
+      Math.round(34 * scale)
+    );
+    fy = drawRowOnCtx(
+      fCtx,
+      fy,
+      'Combined FEM/DEM Status & Basis',
+      `${femDemSummary.combinedStabilityStatusAfter} | Lithology: ${femDemSummary.dominantLithology} (${femDemSummary.weatheringGrade}) | ${femDemSummary.estimatedParametersCount} Reference Params`,
+      Math.round(34 * scale)
+    );
+
+    // DEM Key-Block Table if present
+    fy += Math.round(14 * scale);
+    const kbBannerH = Math.round(28 * scale);
+    fCtx.fillStyle = '#f1f5f9';
+    fCtx.fillRect(margin + innerPad, fy, p2ContentW, kbBannerH);
+    fCtx.strokeRect(margin + innerPad, fy, p2ContentW, kbBannerH);
+    fCtx.fillStyle = '#0f172a';
+    fCtx.font = `bold ${Math.round(12.5 * scale)}px Arial, sans-serif`;
+    fCtx.textAlign = 'center';
+    fCtx.fillText(
+      `DEM DISCRETE KEY-BLOCK & WEDGE LIMIT-EQUILIBRIUM SUMMARY (${femDemSummary.keyBlocks.length} Wedges Evaluated)`,
+      W / 2,
+      fy + Math.round(kbBannerH * 0.65)
+    );
+    fy += kbBannerH;
+
+    const kbCols = [
+      { label: 'Wedge / Block ID', pct: 0.22 },
+      { label: 'Controlling Sets & Mode', pct: 0.30 },
+      { label: 'Apex / Weight', pct: 0.18 },
+      { label: 'FoS Before', pct: 0.14 },
+      { label: 'FoS After Support', pct: 0.16 },
+    ];
+    const kbHeaderH = Math.round(26 * scale);
+    fCtx.fillStyle = '#f8fafc';
+    fCtx.fillRect(margin + innerPad, fy, p2ContentW, kbHeaderH);
+    fCtx.strokeRect(margin + innerPad, fy, p2ContentW, kbHeaderH);
+    fCtx.fillStyle = '#0f172a';
+    fCtx.font = `bold ${Math.round(11 * scale)}px Arial, sans-serif`;
+    let kx = margin + innerPad;
+    kbCols.forEach((c) => {
+      const cw = p2ContentW * c.pct;
+      fCtx.fillText(c.label, kx + cw / 2, fy + Math.round(kbHeaderH * 0.65));
+      kx += cw;
+    });
+    fy += kbHeaderH;
+
+    const kbRowH = Math.round(28 * scale);
+    if (femDemSummary.keyBlocks.length === 0) {
+      fCtx.strokeRect(margin + innerPad, fy, p2ContentW, kbRowH);
+      fCtx.font = `italic ${Math.round(11 * scale)}px Arial, sans-serif`;
+      fCtx.fillText(
+        'No multi-set wedge intersections formed — rock mass governed by continuum FEM response.',
+        W / 2,
+        fy + Math.round(kbRowH * 0.65)
+      );
+    } else {
+      femDemSummary.keyBlocks.slice(0, 12).forEach((b, idx) => {
+        if (fy + kbRowH > yBottom) return;
+        fCtx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#fcfcfd';
+        fCtx.fillRect(margin + innerPad, fy, p2ContentW, kbRowH);
+        fCtx.strokeRect(margin + innerPad, fy, p2ContentW, kbRowH);
+        fCtx.fillStyle = '#0f172a';
+        fCtx.font = `${Math.round(10.5 * scale)}px Arial, sans-serif`;
+        const vals = [
+          b.label,
+          `${b.controllingSets.join(' x ')} (${b.failureMode})`,
+          `${b.apexDepthMeters.toFixed(2)} m / ${b.weightKnPerM.toFixed(0)} kN/m`,
+          b.fosBefore.toFixed(2),
+          `${b.fosAfter.toFixed(2)} (${b.statusAfter})`,
+        ];
+        let rx = margin + innerPad;
+        vals.forEach((v, cIdx) => {
+          const cw = p2ContentW * kbCols[cIdx].pct;
+          fCtx.fillText(v.slice(0, 36), rx + cw / 2, fy + Math.round(kbRowH * 0.65));
+          rx += cw;
+        });
+        fy += kbRowH;
+      });
+    }
+
+    pdfPages.push(femPage);
   }
 
   const safeLoc = (location.name || 'Location').replace(/[^a-zA-Z0-9_-]/g, '_');

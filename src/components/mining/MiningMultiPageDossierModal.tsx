@@ -37,6 +37,7 @@ import {
   ReportBorderlessGeologistSignRow,
   DEFAULT_LOGO_CROP_CONFIG,
 } from '../UniversalLogoAndSignatureAdjuster';
+import { triggerSafeBlobDownload } from '../../engine/safeDownload';
 
 export interface MiningMultiPageDossierModalProps {
   isOpen: boolean;
@@ -1167,14 +1168,10 @@ export const MiningMultiPageDossierModal: React.FC<MiningMultiPageDossierModalPr
         type: 'application/msword;charset=utf-8',
       });
       const safeCh = chainage.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${driftId}_${safeCh}_Mining_Analytical_Dossier.doc`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      triggerSafeBlobDownload(
+        blob,
+        `${driftId}_${safeCh}_Mining_Analytical_Dossier.doc`
+      );
     } finally {
       setIsExporting(false);
     }

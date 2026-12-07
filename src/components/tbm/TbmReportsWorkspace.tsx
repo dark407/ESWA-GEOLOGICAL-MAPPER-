@@ -32,6 +32,7 @@ import {
 } from '../../engine/tbmCalculationsEngine';
 import { exportCanvasesAsPdfDocument } from '../../engine/fieldMappingEngine';
 import { TbmMultiPageDossierModal } from './TbmMultiPageDossierModal';
+import { triggerSafeTextDownload } from '../../engine/safeDownload';
 
 export interface TbmReportsWorkspaceProps {
   records: TbmExcavationRecord[];
@@ -848,16 +849,8 @@ export const TbmReportsWorkspace: React.FC<TbmReportsWorkspaceProps> = ({
 </body>
 </html>`;
 
-    const blob = new Blob([reportHtml], { type: 'text/html;charset=utf-8' });
     const fileName = `${selectedReportType}_Ring_${startRingFilter}_to_${endRingFilter}_${new Date().toISOString().slice(0, 10)}.html`;
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    triggerSafeTextDownload(reportHtml, fileName, 'text/html;charset=utf-8');
   };
 
   // Helper to export CSV
@@ -894,14 +887,12 @@ export const TbmReportsWorkspace: React.FC<TbmReportsWorkspaceProps> = ({
       rows.push(['No records entered yet for this interval']);
     }
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + rows.map((e) => e.join(',')).join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `${selectedReportType}_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const csvBody = rows.map((e) => e.join(',')).join('\n');
+    triggerSafeTextDownload(
+      csvBody,
+      `${selectedReportType}_${new Date().toISOString().slice(0, 10)}.csv`,
+      'text/csv;charset=utf-8;'
+    );
   };
 
   // Render individual report body content based on selectedReportType

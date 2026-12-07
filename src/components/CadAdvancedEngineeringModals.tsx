@@ -19,6 +19,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 
 // ============================================================================
 // 1. ROCK SUPPORT DESIGN CONFIGURATION & OVERLAY COMPUTATION ENGINE
@@ -867,14 +868,10 @@ export const CadSheetSetManagerModal: React.FC<CadSheetSetManagerModalProps> = (
     push(0, 'EOF');
 
     const blob = new Blob([lines.join('\n')], { type: 'application/dxf' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${settings.tunnelName.replace(/\s+/g, '_')}_SheetSet_${list.length}_Sections.dxf`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `${settings.tunnelName.replace(/\s+/g, '_')}_SheetSet_${list.length}_Sections.dxf`
+    );
   };
 
   // Export Multi-Chainage Engineering CSV Log
@@ -913,14 +910,10 @@ export const CadSheetSetManagerModal: React.FC<CadSheetSetManagerModalProps> = (
 
     const csv = [header, ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${settings.tunnelName.replace(/\s+/g, '_')}_MultiChainage_SheetSet_Log.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `${settings.tunnelName.replace(/\s+/g, '_')}_MultiChainage_SheetSet_Log.csv`
+    );
   };
 
   return (

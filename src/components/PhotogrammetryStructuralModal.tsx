@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useTheme, ThemeToggleButton } from '../context/ThemeContext';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 import {
   Joint,
   JointSet,
@@ -138,29 +139,15 @@ export const PhotogrammetryStructuralModal: React.FC<PhotogrammetryStructuralMod
   const handleDownloadPLY = () => {
     const plyContent = exportPhotogrammetricPointCloudToPLY(joints, geometry, settings);
     const blob = new Blob([plyContent], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
     const safeChainage = (settings.faceChainage || 'CH0').replace(/[^a-zA-Z0-9_-]/g, '_');
-    a.href = url;
-    a.download = `Tunnel_3D_Photogrammetry_${safeChainage}.ply`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(blob, `Tunnel_3D_Photogrammetry_${safeChainage}.ply`);
   };
 
   const handleDownloadCSV = () => {
     const csvContent = exportPhotogrammetricStructuralCSV(joints, jointSets, geometry, settings);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
     const safeChainage = (settings.faceChainage || 'CH0').replace(/[^a-zA-Z0-9_-]/g, '_');
-    a.href = url;
-    a.download = `Structural_Joints_And_Wedges_${safeChainage}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(blob, `Structural_Joints_And_Wedges_${safeChainage}.csv`);
   };
 
   const criticalWedgeCount = summary.kinematicWedges.filter(

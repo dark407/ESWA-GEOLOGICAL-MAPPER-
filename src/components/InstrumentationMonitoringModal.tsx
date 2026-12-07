@@ -24,6 +24,7 @@ import {
   Sliders,
   Bell
 } from 'lucide-react';
+import { triggerSafeTextDownload } from '../engine/safeDownload';
 
 export interface MonitoringEpochRecord {
   epochId: string;
@@ -1072,11 +1073,11 @@ export const InstrumentationMonitoringModal: React.FC<InstrumentationMonitoringM
                 <button
                   type="button"
                   onClick={() => {
-                    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(record, null, 2));
-                    const dl = document.createElement('a');
-                    dl.setAttribute('href', dataStr);
-                    dl.setAttribute('download', `${record.sectionId}_Monitoring_Section_Log.json`);
-                    dl.click();
+                    triggerSafeTextDownload(
+                      JSON.stringify(record, null, 2),
+                      `${record.sectionId}_Monitoring_Section_Log.json`,
+                      'application/json;charset=utf-8'
+                    );
                   }}
                   className="flex-1 py-2.5 px-4 rounded-lg bg-stone-900 hover:bg-black text-white text-xs font-black flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-95"
                 >

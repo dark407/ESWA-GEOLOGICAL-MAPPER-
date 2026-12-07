@@ -35,6 +35,7 @@ import {
   ReportBorderlessGeologistSignRow,
   DEFAULT_LOGO_CROP_CONFIG,
 } from '../UniversalLogoAndSignatureAdjuster';
+import { triggerSafeBlobDownload } from '../../engine/safeDownload';
 
 export interface TbmMultiPageDossierModalProps {
   isOpen: boolean;
@@ -959,14 +960,10 @@ export const TbmMultiPageDossierModal: React.FC<TbmMultiPageDossierModalProps> =
       const blob = new Blob(['\ufeff', htmlContent], {
         type: 'application/msword;charset=utf-8',
       });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `TBM_Ring_${chRec?.ringNumber ?? 1}_Analytical_Dossier.doc`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      triggerSafeBlobDownload(
+        blob,
+        `TBM_Ring_${chRec?.ringNumber ?? 1}_Analytical_Dossier.doc`
+      );
     } finally {
       setIsExporting(false);
     }

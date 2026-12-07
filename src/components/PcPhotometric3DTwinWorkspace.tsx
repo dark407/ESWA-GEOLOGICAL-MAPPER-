@@ -14,6 +14,7 @@ import {
   Upload,
   Wand2,
 } from 'lucide-react';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 import {
   analyzeMobilePhotoTelemetry,
   autoExtract3DPlanesFromReconstruction,
@@ -808,12 +809,10 @@ export const PcPhotometric3DTwinWorkspace: React.FC<PcPhotometric3DTwinWorkspace
     };
 
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ESWA_3D_Photometric_Twin_CH_${chainageFromM.toFixed(1)}m.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `ESWA_3D_Photometric_Twin_CH_${chainageFromM.toFixed(1)}m.json`
+    );
   };
 
   return (

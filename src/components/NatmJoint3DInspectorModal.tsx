@@ -13,6 +13,7 @@ import {
   detectSoftwareGl,
   disposeThreeScene,
 } from '../engine/threeTunnelPbrKit';
+import { triggerSafeTextDownload } from '../engine/safeDownload';
 import {
   Compass,
   Maximize2,
@@ -42,6 +43,7 @@ import {
   Navigation,
   Box,
   Lock,
+  Unlock,
   ZoomIn,
   ZoomOut,
   Move,
@@ -100,6 +102,28 @@ import { DigitalTwinPhotogrammetryModal } from './DigitalTwinPhotogrammetryModal
 import { createTunnelGeometry } from '../engine/geometryEngine';
 import { Joint, JointSet, SurfaceType } from '../types/tunnel';
 
+export interface FreePlaneDraftState {
+  active: boolean;
+  anchorMetric: Vec3D; // Tunnel/Excavation metric { x: advance/N-S, y: width/W-E, z: elevation }
+  dipDirection: number; // 0..360°
+  dipAmount: number; // 0..90°
+  crownDipSign: '+90' | '-90';
+  setId: FieldJointGroupingId;
+  isLocked: boolean;
+  planeDisplayMode: 'CLIPPED' | 'EXTENDED';
+  enabledCutPanels: Partial<Record<FieldPanelId, boolean>>;
+}
+
+// Pre-allocated Three.js raycast helpers (zero GC allocations during 3D drag/hover)
+const _fpRaycaster = new THREE.Raycaster();
+const _fpMouseNdc = new THREE.Vector2();
+const _fpDragPlane = new THREE.Plane();
+const _fpCamDir = new THREE.Vector3();
+const _fpHitPoint = new THREE.Vector3();
+const _fpAnchorVec = new THREE.Vector3();
+const _fpDragOffset = new THREE.Vector3();
+const _fpTargetVec = new THREE.Vector3();
+
 export interface NatmReflectProjectedCutsPayload {
   sourceId: string;
   sourceType: 'joint' | 'dip_surface';
@@ -140,6 +164,11 @@ export interface NatmJoint3DInspectorModalProps {
   onOrientationEditAxisChange?: (axis: 'dip_amount' | 'dip_direction' | null) => void;
   onSelectInspectTarget?: (targetType: 'joint' | 'dip_surface', id: string) => void;
   onReflectProjectedCuts?: (payload: NatmReflectProjectedCutsPayload) => void;
+  freePlaneState?: FreePlaneDraftState | null;
+  onUpdateFreePlane?: (patch: Partial<FreePlaneDraftState>) => void;
+  onCommitFreePlane?: () => void;
+  onCancelFreePlane?: () => void;
+  freePlaneStatusNotice?: string | null;
 }
 
 function convertDipSurfaceToVirtualJoint(dp: FieldDipPlaneSurface): FieldJointTrace {
@@ -466,8 +495,15 @@ const NatmJoint3DInspectorModalContent: React.FC<
   onLiveOrientationChange,
   onSelectInspectTarget,
   onReflectProjectedCuts,
+  freePlaneState = null,
+  onUpdateFreePlane,
+  onCommitFreePlane,
+  onCancelFreePlane,
+  freePlaneStatusNotice = null,
   isEmptyPlaceholder = false,
 }) => {
+  const isFreePlaneActive = Boolean(freePlaneState?.active);
+  const isEffectiveEmpty = isEmptyPlaceholder && !isFreePlaneActive;
   const allRoundJoints = useMemo(
     () => (rawAllRoundJoints || []).filter((j) => !j.isProjectedCut),
     [rawAllRoundJoints]
@@ -974,6 +1010,20 @@ const NatmJoint3DInspectorModalContent: React.FC<
     };
   }, []);
 
+  // Effective orientation, set, anchor, display mode & enabled portions (Free Plane overrides joint trace when active)
+  const effectiveDipDirection = isFreePlaneActive ? (freePlaneState?.dipDirection ?? 135) : (dipDirection ?? 135);
+  const effectiveDipAmount = isFreePlaneActive ? (freePlaneState?.dipAmount ?? 60) : (dipAmount ?? 60);
+  const effectiveJointSetId: FieldJointGroupingId = isFreePlaneActive
+    ? (freePlaneState?.setId || 'J1')
+    : jointSetId;
+  const effectivePlaneDisplayMode: 'TRACED_LENGTH' | 'EXTENDED' | 'CLIPPED' = isFreePlaneActive
+    ? (freePlaneState?.planeDisplayMode || 'CLIPPED')
+    : planeDisplayMode;
+  const effectiveEnabledCutPanels = useMemo<Partial<Record<FieldPanelId, boolean>>>(
+    () => (isFreePlaneActive && freePlaneState ? freePlaneState.enabledCutPanels : enabledCutPanels),
+    [isFreePlaneActive, freePlaneState, enabledCutPanels]
+  );
+
   // -------------------------------------------------------------------------
   // MATHEMATICAL CALCULATIONS (REAL & VALIDATED)
   // -------------------------------------------------------------------------
@@ -981,6 +1031,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
   // 3a. Curved Crown Arch Plane & Trace Calculation (for arched tunnel crown mapping)
   const crownCurvedData = useMemo(() => {
     if (
+      isFreePlaneActive ||
       currentJoint.panel !== 'crown' ||
       tunnelGeometry.isVerticalShaft ||
       !activeTracePoints ||
@@ -990,32 +1041,35 @@ const NatmJoint3DInspectorModalContent: React.FC<
     }
     return constructCurvedCrownPlaneAndTrace(
       activeTracePoints,
-      dipDirection ?? 135,
-      dipAmount ?? 60,
+      effectiveDipDirection,
+      effectiveDipAmount,
       tunnelGeometry
     );
-  }, [currentJoint.panel, activeTracePoints, dipDirection, dipAmount, tunnelGeometry]);
+  }, [isFreePlaneActive, currentJoint.panel, activeTracePoints, effectiveDipDirection, effectiveDipAmount, tunnelGeometry]);
 
   // 1. Strike Convention & Angles (Dip Amount tilts strictly through Dip Direction)
   const strikeInfo = useMemo(() => {
-    const base = calculateStrikeFromDipDirection(dipDirection ?? 135, dipAmount ?? 60);
+    const base = calculateStrikeFromDipDirection(effectiveDipDirection, effectiveDipAmount);
     return {
       ...base,
       isOrientationComplete: true,
     };
-  }, [dipDirection, dipAmount]);
+  }, [effectiveDipDirection, effectiveDipAmount]);
 
   // 1b. True Dip vs. Surface Apparent Dips Matrix (Analytical Geological Calculation)
   const apparentMatrix = useMemo<TunnelSurfacesApparentDipMatrix>(() => {
     return calculateSurfaceApparentTraceAngles(
-      dipDirection ?? 135,
-      dipAmount ?? 60,
+      effectiveDipDirection,
+      effectiveDipAmount,
       tunnelGeometry?.driveAzimuthDeg ?? 0
     );
-  }, [dipDirection, dipAmount, tunnelGeometry?.driveAzimuthDeg]);
+  }, [effectiveDipDirection, effectiveDipAmount, tunnelGeometry?.driveAzimuthDeg]);
 
-  // 2. Anchor Point Derived from mapped 2D polyline / dip surface polygon centroid
+  // 2. Anchor Point Derived from mapped 2D polyline / dip surface polygon centroid OR Free Plane anchorMetric
   const anchorPoint = useMemo(() => {
+    if (isFreePlaneActive && freePlaneState) {
+      return freePlaneState.anchorMetric;
+    }
     const pull = plotPlaneAdvanceM;
     if (plotPlaneAnchorType === 'FACE_CENTER') {
       return { x: pull, y: (tunnelGeometry.widthM || 8.5) / 2, z: (tunnelGeometry.heightM || 7.5) / 2 };
@@ -1042,6 +1096,8 @@ const NatmJoint3DInspectorModalContent: React.FC<
     }
     return derived;
   }, [
+    isFreePlaneActive,
+    freePlaneState,
     plotPlaneAnchorType,
     plotPlaneAdvanceM,
     inspectTargetType,
@@ -1053,10 +1109,11 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
   // Exact 2D Traced Joint / Dip Surface Length in Meters
   const currentTraceLengthM = useMemo(() => {
+    if (isFreePlaneActive) return 0;
     const rawLen =
       calculatePolylineLengthM(activeTracePoints, activePortionPanel, tunnelGeometry) || 1.2;
     return Number(Math.max(0.2, rawLen).toFixed(2));
-  }, [activeTracePoints, activePortionPanel, tunnelGeometry]);
+  }, [isFreePlaneActive, activeTracePoints, activePortionPanel, tunnelGeometry]);
 
   // 3b. ISRM & Rock Mechanics Fracture Intensity & Occupied Area Calculation
   const fractureIntensityResult = useMemo<JointFractureIntensityAndAreaResult>(() => {
@@ -1068,18 +1125,18 @@ const NatmJoint3DInspectorModalContent: React.FC<
     );
   }, [currentJoint.points, currentJoint.panel, allRoundJoints, tunnelGeometry]);
 
-  // 3. Mathematical Plane Equation (Unified for Joint Traces & Dip Surfaces: Dip Amount tilts purely through Dip Direction)
+  // 3. Mathematical Plane Equation (Unified for Joint Traces, Dip Surfaces & Free Plane)
   const plane = useMemo(() => {
     return constructJointPlane(
-      dipDirection ?? 135,
-      dipAmount ?? 60,
+      effectiveDipDirection,
+      effectiveDipAmount,
       anchorPoint,
       tunnelGeometry?.driveAzimuthDeg ?? 0,
       Boolean(tunnelGeometry?.isVerticalShaft)
     );
   }, [
-    dipDirection,
-    dipAmount,
+    effectiveDipDirection,
+    effectiveDipAmount,
     anchorPoint,
     tunnelGeometry?.driveAzimuthDeg,
     tunnelGeometry?.isVerticalShaft,
@@ -1092,8 +1149,12 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
   // 5. Multi-Surface Intersections
   const surfaceIntersections = useMemo(() => {
-    return calculatePlaneSurfaceIntersections(plane, tunnelGeometry, currentJoint.panel);
-  }, [plane, tunnelGeometry, currentJoint.panel]);
+    return calculatePlaneSurfaceIntersections(
+      plane,
+      tunnelGeometry,
+      isFreePlaneActive ? 'face' : currentJoint.panel
+    );
+  }, [plane, tunnelGeometry, isFreePlaneActive, currentJoint.panel]);
 
   // 6. Observed Trace Lengths
   const observedLengths = useMemo(() => {
@@ -1307,6 +1368,29 @@ const NatmJoint3DInspectorModalContent: React.FC<
     requestRenderRef.current();
   };
 
+  // Free Plane 3D raycast drag state kept strictly in refs so React renders never rebuild WebGLRenderer
+  const freePlaneDragMeshesRef = useRef<THREE.Object3D[]>([]);
+  const freePlaneRuntimeRef = useRef({
+    active: false,
+    isLocked: false,
+    anchorMetric: { x: 1.5, y: 4.25, z: 3.75 } as Vec3D,
+    widthM: 8.5,
+    heightM: 7.5,
+    pullL: 3.0,
+    isVertShaft: false,
+    onUpdateFreePlane: undefined as ((patch: Partial<FreePlaneDraftState>) => void) | undefined,
+  });
+  freePlaneRuntimeRef.current = {
+    active: isFreePlaneActive,
+    isLocked: Boolean(freePlaneState?.isLocked),
+    anchorMetric: freePlaneState?.anchorMetric || anchorPoint,
+    widthM: tunnelGeometry.widthM || 8.5,
+    heightM: tunnelGeometry.heightM || 7.5,
+    pullL: tunnelGeometry.pullLengthM || 3.0,
+    isVertShaft: Boolean(tunnelGeometry.isVerticalShaft),
+    onUpdateFreePlane,
+  };
+
   // Keep latest control state in refs for zero-lag event handlers
   useEffect(() => {
     // reserved for future viewport interaction refs
@@ -1443,26 +1527,109 @@ const NatmJoint3DInspectorModalContent: React.FC<
     requestRenderRef.current = requestRender;
     requestRender();
 
-    // Mouse & Touch Controls (Coalesced On-Demand Render)
+    // Mouse & Touch Controls (Coalesced On-Demand Render + Free Plane 3D Raycast Drag)
     let isMouseDown = false;
+    let isDraggingFreePlane = false;
     let mouseButton = 0;
     let prevMouse = { x: 0, y: 0 };
+    let lastHoverCheckMs = 0;
 
-    let touchMode: 'NONE' | 'ORBIT' | 'PINCH_ROTATE_ZOOM' = 'NONE';
+    let touchMode: 'NONE' | 'ORBIT' | 'FREE_PLANE_DRAG' | 'PINCH_ROTATE_ZOOM' = 'NONE';
     let prevTouch = { x: 0, y: 0 };
     let initialPinchDist = 0;
     let initialRadius = 17;
     let prevMidpoint = { x: 0, y: 0 };
     let prevPinchAngle = 0;
 
+    const tryStartFreePlaneDrag = (clientX: number, clientY: number): boolean => {
+      const fp = freePlaneRuntimeRef.current;
+      if (!fp.active || fp.isLocked || freePlaneDragMeshesRef.current.length === 0) return false;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      _fpMouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      _fpMouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      _fpRaycaster.setFromCamera(_fpMouseNdc, camera);
+      const hits = _fpRaycaster.intersectObjects(freePlaneDragMeshesRef.current, false);
+      if (hits.length === 0) return false;
+
+      const anchorThreeZ = fp.isVertShaft ? fp.anchorMetric.x : fp.pullL - fp.anchorMetric.x;
+      _fpAnchorVec.set(fp.anchorMetric.y, fp.anchorMetric.z, anchorThreeZ);
+      camera.getWorldDirection(_fpCamDir);
+      _fpDragPlane.setFromNormalAndCoplanarPoint(_fpCamDir, _fpAnchorVec);
+      if (_fpRaycaster.ray.intersectPlane(_fpDragPlane, _fpHitPoint)) {
+        _fpDragOffset.copy(_fpAnchorVec).sub(_fpHitPoint);
+      } else {
+        _fpDragOffset.set(0, 0, 0);
+      }
+      return true;
+    };
+
+    const applyFreePlaneDragMove = (clientX: number, clientY: number) => {
+      const fp = freePlaneRuntimeRef.current;
+      if (!fp.active || fp.isLocked || !fp.onUpdateFreePlane) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      _fpMouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      _fpMouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      _fpRaycaster.setFromCamera(_fpMouseNdc, camera);
+      if (!_fpRaycaster.ray.intersectPlane(_fpDragPlane, _fpHitPoint)) return;
+
+      _fpTargetVec.copy(_fpHitPoint).add(_fpDragOffset);
+      const maxXMetric = fp.isVertShaft ? fp.widthM : fp.pullL;
+      const maxYMetric = fp.widthM;
+      const maxZMetric = fp.isVertShaft ? fp.pullL : fp.heightM;
+
+      const rawMetricY = _fpTargetVec.x;
+      const rawMetricZ = _fpTargetVec.y;
+      const rawMetricX = fp.isVertShaft ? _fpTargetVec.z : fp.pullL - _fpTargetVec.z;
+
+      const clampedMetric: Vec3D = {
+        x: Number(Math.max(0, Math.min(maxXMetric, rawMetricX)).toFixed(2)),
+        y: Number(Math.max(0, Math.min(maxYMetric, rawMetricY)).toFixed(2)),
+        z: Number(Math.max(0, Math.min(maxZMetric, rawMetricZ)).toFixed(2)),
+      };
+      fp.onUpdateFreePlane({ anchorMetric: clampedMetric });
+    };
+
     const onMouseDown = (e: MouseEvent) => {
       isMouseDown = true;
       mouseButton = e.button;
       prevMouse = { x: e.clientX, y: e.clientY };
+      if (e.button === 0 && !e.shiftKey && !e.altKey && tryStartFreePlaneDrag(e.clientX, e.clientY)) {
+        isDraggingFreePlane = true;
+        container.style.cursor = 'grabbing';
+      } else {
+        isDraggingFreePlane = false;
+      }
     };
 
     const onMouseMove = (e: MouseEvent) => {
-      if (!isMouseDown) return;
+      if (!isMouseDown) {
+        const fp = freePlaneRuntimeRef.current;
+        if (fp.active && !fp.isLocked && freePlaneDragMeshesRef.current.length > 0) {
+          const now = Date.now();
+          if (now - lastHoverCheckMs >= 50) {
+            lastHoverCheckMs = now;
+            const rect = renderer.domElement.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              _fpMouseNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+              _fpMouseNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+              _fpRaycaster.setFromCamera(_fpMouseNdc, camera);
+              const hits = _fpRaycaster.intersectObjects(freePlaneDragMeshesRef.current, false);
+              container.style.cursor = hits.length > 0 ? 'move' : 'grab';
+            }
+          }
+        } else if (container.style.cursor !== '') {
+          container.style.cursor = '';
+        }
+        return;
+      }
+
+      if (isDraggingFreePlane) {
+        applyFreePlaneDragMove(e.clientX, e.clientY);
+        return;
+      }
+
       const dx = e.clientX - prevMouse.x;
       const dy = e.clientY - prevMouse.y;
       prevMouse = { x: e.clientX, y: e.clientY };
@@ -1478,7 +1645,11 @@ const NatmJoint3DInspectorModalContent: React.FC<
         target.z -= rightZ * dx * panSpeed;
         target.y += dy * panSpeed;
         requestRender();
-      } else if (mouseButton === 0 && (is3DGizmoDragModeRef.current || e.altKey)) {
+      } else if (
+        mouseButton === 0 &&
+        !freePlaneRuntimeRef.current.active &&
+        (is3DGizmoDragModeRef.current || e.altKey)
+      ) {
         setIsStrikeDirEdited(true);
         setIsDipAmountEdited(true);
         setDipDirection((prev) => Math.round(((prev + dx * 0.65) % 360 + 360) % 360));
@@ -1496,6 +1667,10 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
     const onMouseUp = () => {
       isMouseDown = false;
+      if (isDraggingFreePlane) {
+        isDraggingFreePlane = false;
+        container.style.cursor = freePlaneRuntimeRef.current.active && !freePlaneRuntimeRef.current.isLocked ? 'move' : '';
+      }
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -1511,8 +1686,13 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length === 1) {
-        touchMode = 'ORBIT';
-        prevTouch = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        const t = e.touches[0];
+        prevTouch = { x: t.clientX, y: t.clientY };
+        if (tryStartFreePlaneDrag(t.clientX, t.clientY)) {
+          touchMode = 'FREE_PLANE_DRAG';
+        } else {
+          touchMode = 'ORBIT';
+        }
       } else if (e.touches.length >= 2) {
         touchMode = 'PINCH_ROTATE_ZOOM';
         const t1 = e.touches[0];
@@ -1532,13 +1712,19 @@ const NatmJoint3DInspectorModalContent: React.FC<
       if (e.cancelable) e.preventDefault();
       const cam = camSphericalRef.current;
 
+      if (e.touches.length === 1 && touchMode === 'FREE_PLANE_DRAG') {
+        const t = e.touches[0];
+        applyFreePlaneDragMove(t.clientX, t.clientY);
+        return;
+      }
+
       if (e.touches.length === 1 && touchMode === 'ORBIT') {
         const t = e.touches[0];
         const dx = t.clientX - prevTouch.x;
         const dy = t.clientY - prevTouch.y;
         prevTouch = { x: t.clientX, y: t.clientY };
 
-        if (is3DGizmoDragModeRef.current) {
+        if (is3DGizmoDragModeRef.current && !freePlaneRuntimeRef.current.active) {
           setIsStrikeDirEdited(true);
           setIsDipAmountEdited(true);
           setDipDirection((prev) => Math.round(((prev + dx * 0.65) % 360 + 360) % 360));
@@ -2283,6 +2469,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
     if (activeTab !== 'VIEW_3D' || !jointGroupRef.current) return;
 
     const group = jointGroupRef.current;
+    freePlaneDragMeshesRef.current = [];
     // Clear previous children
     while (group.children.length > 0) {
       const child = group.children[0] as any;
@@ -2294,7 +2481,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
       group.remove(child);
     }
 
-    if (isEmptyPlaceholder) {
+    if (isEffectiveEmpty) {
       requestRenderRef.current();
       return;
     }
@@ -2327,7 +2514,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
     const tracedHalfLen = Math.max(0.15, currentTraceLengthM / 2);
     const isCrownNonPenetratingHinge =
-      !tunnelGeometry.isVerticalShaft && currentJoint.panel === 'crown';
+      !isFreePlaneActive && !tunnelGeometry.isVerticalShaft && currentJoint.panel === 'crown';
     const roofProfile = buildTunnelCrossSectionProfileMetric(tunnelGeometry);
     const getCrownArchRoofY = (xPos: number): number => {
       return roofProfile.getRoofZAtY(xPos);
@@ -2335,9 +2522,9 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
     // 1. 3D Joint Cutting Plane Mesh
     if (showInteriorPlane) {
-      const grpColor = FIELD_JOINT_GROUP_COLORS[jointSetId]?.stroke || '#d97706';
+      const grpColor = FIELD_JOINT_GROUP_COLORS[effectiveJointSetId]?.stroke || '#d97706';
 
-      if (planeDisplayMode === 'TRACED_LENGTH') {
+      if (effectivePlaneDisplayMode === 'TRACED_LENGTH') {
         if (inspectTargetType === 'dip_surface' && currentDipSurface) {
           // Exact Drawn Shape & Size in 3D for Dip Surface
           const rawPoly2D =
@@ -2742,7 +2929,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
             group.add(new THREE.Line(polyGeo, polyMat));
           }
         }
-      } else if (planeDisplayMode === 'EXTENDED') {
+      } else if (effectivePlaneDisplayMode === 'EXTENDED') {
         const wTunnel = tunnelGeometry.widthM || 8.5;
         const hTunnel = tunnelGeometry.heightM || 7.5;
         const autoExtR = Math.max(4.8, Math.round(Math.max(wTunnel, hTunnel) * 0.65 * 10) / 10);
@@ -2751,7 +2938,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
         // For crown / strike-hinge joints: Top edge is anchored at the Crown Strike Line Hinge (R_up = 0)
         // and projects strictly downward toward the invert floor without penetrating above the crown arch:
-        const dipSin = Math.max(0.35, Math.sin((dipAmount * Math.PI) / 180));
+        const dipSin = Math.max(0.35, Math.sin((effectiveDipAmount * Math.PI) / 180));
         const R_down = isCrownNonPenetratingHinge ? Math.min(9.5, Math.max(0.5, ay / dipSin)) : extR;
         const R_up = isCrownNonPenetratingHinge ? 0 : extR;
 
@@ -2820,6 +3007,9 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
         const extPlaneMesh = new THREE.Mesh(extGeo, extPlaneMat);
         group.add(extPlaneMesh);
+        if (isFreePlaneActive) {
+          freePlaneDragMeshesRef.current.push(extPlaneMesh);
+        }
 
         // Extended Plane Perimeter Outline
         const borderPos: number[] = [];
@@ -2918,6 +3108,9 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
         const planeMesh = new THREE.Mesh(planeGeo, planeMat);
         group.add(planeMesh);
+        if (isFreePlaneActive) {
+          freePlaneDragMeshesRef.current.push(planeMesh);
+        }
 
         const perimeterPositions: number[] = [];
         for (let i = 0; i < clippedVertices.length; i++) {
@@ -2941,7 +3134,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
     // 2. Strike Vector Hinge Line at Anchor / Crown Cut Point (Contoured to Crown Arch when on Crown so it never pokes through roof)
     const currentPlaneExt = planeExtensionM && planeExtensionM <= 9.0 ? planeExtensionM : 5.5;
     const sLen =
-      planeDisplayMode === 'TRACED_LENGTH'
+      effectivePlaneDisplayMode === 'TRACED_LENGTH'
         ? tracedHalfLen
         : Math.max(3.8, currentPlaneExt * 0.95);
     const sPos: number[] = [];
@@ -2964,12 +3157,12 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
     // 3. Downward Dip Direction Arrow (Vibrant Amber / Gold — projected onto plane along exact dipDirection)
     const dipArrowLen =
-      planeDisplayMode === 'TRACED_LENGTH'
+      effectivePlaneDisplayMode === 'TRACED_LENGTH'
         ? Math.max(0.65, Math.min(2.2, tracedHalfLen * 1.15))
         : 2.4;
     const relDipRad =
-      (((dipDirection - (tunnelGeometry.driveAzimuthDeg || 0)) % 360) * Math.PI) / 180;
-    const dipRad = (Math.max(1, dipAmount) * Math.PI) / 180;
+      (((effectiveDipDirection - (tunnelGeometry.driveAzimuthDeg || 0)) % 360) * Math.PI) / 180;
+    const dipRad = (Math.max(1, effectiveDipAmount) * Math.PI) / 180;
     // Target 3D downward dip vector in Three.js coordinates (X = Y_tunnel = sin, Y = Z_tunnel = -sin(dip), Z = toThreeVecZ(X_tunnel))
     const targetDip3D = new THREE.Vector3(
       Math.sin(relDipRad) * Math.cos(dipRad),
@@ -3021,13 +3214,44 @@ const NatmJoint3DInspectorModalContent: React.FC<
       group.add(normalArrow);
     }
 
-    // 5. Anchor Point Sphere directly on user trace location / crown strike cut point
-    const isCrownJoint = currentJoint.panel === 'crown';
-    const anchorGeo = new THREE.SphereGeometry(isCrownJoint ? 0.2 : 0.14, 20, 20);
-    const anchorMat = new THREE.MeshBasicMaterial({ color: isCrownJoint ? 0xef4444 : 0xdc2626 });
+    // 5. Anchor Point Sphere directly on user trace location / Free Plane Drag Handle
+    const isCrownJoint = !isFreePlaneActive && currentJoint.panel === 'crown';
+    const isFpLocked = Boolean(freePlaneState?.isLocked);
+    const anchorGeo = new THREE.SphereGeometry(
+      isFreePlaneActive ? 0.24 : isCrownJoint ? 0.2 : 0.14,
+      20,
+      20
+    );
+    const anchorMat = new THREE.MeshBasicMaterial({
+      color: isFreePlaneActive
+        ? isFpLocked
+          ? 0xf59e0b
+          : 0x10b981
+        : isCrownJoint
+        ? 0xef4444
+        : 0xdc2626,
+    });
     const anchorMesh = new THREE.Mesh(anchorGeo, anchorMat);
     anchorMesh.position.copy(dipArrowOrigin);
     group.add(anchorMesh);
+    if (isFreePlaneActive) {
+      freePlaneDragMeshesRef.current.unshift(anchorMesh);
+      // 3D Orthogonal Drag Axis Crosshair around Free Plane Handle
+      const axisSpan = 0.65;
+      const axisPos = [
+        ax - axisSpan, ay, az, ax + axisSpan, ay, az,
+        ax, ay - axisSpan, az, ax, ay + axisSpan, az,
+        ax, ay, az - axisSpan, ax, ay, az + axisSpan,
+      ];
+      const axisGeo = new THREE.BufferGeometry();
+      axisGeo.setAttribute('position', new THREE.Float32BufferAttribute(axisPos, 3));
+      const axisMat = new THREE.LineBasicMaterial({
+        color: isFpLocked ? 0xf59e0b : 0x059669,
+        transparent: true,
+        opacity: isFpLocked ? 0.55 : 0.9,
+      });
+      group.add(new THREE.LineSegments(axisGeo, axisMat));
+    }
 
     if (isCrownJoint) {
       // Golden Halo ring around crown strike cut point
@@ -3040,7 +3264,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
     }
 
     // 5a. 3D Geological Disk Gizmo & Normal/Dip Vectors around Anchor
-    if (inspectTargetType === 'dip_surface' || is3DGizmoDragMode) {
+    if (!isFreePlaneActive && (inspectTargetType === 'dip_surface' || is3DGizmoDragMode)) {
       const gizmoRadius = Math.max(0.75, Math.min(2.2, currentTraceLengthM * 0.55));
       // Only render the circular ring gizmo for joints in 3D Gizmo Drag mode; Dip Surfaces show their exact drawn polygon shape instead
       if (inspectTargetType !== 'dip_surface') {
@@ -3090,7 +3314,9 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
     // 5b. Compact 3D Joint / Dip Surface Tag (shown only when 'Show 3D Labels' is enabled so the joint plane stays unobstructed)
     if (showLegendOverlay) {
-      const billboardLabelText = `${inspectTargetType === 'dip_surface' ? 'DP ' : ''}${dipAmount}°/${dipDirection}° (${currentTraceLengthM}m)`;
+      const billboardLabelText = isFreePlaneActive
+        ? `FP ${effectiveJointSetId !== 'unassigned' ? effectiveJointSetId : ''} ${effectiveDipAmount}°/${effectiveDipDirection}°`
+        : `${inspectTargetType === 'dip_surface' ? 'DP ' : ''}${effectiveDipAmount}°/${effectiveDipDirection}° (${currentTraceLengthM}m)`;
       const planeDipSprite = createBillboardLabel(
         billboardLabelText,
         '#0F172A',
@@ -3102,8 +3328,8 @@ const NatmJoint3DInspectorModalContent: React.FC<
       group.add(planeDipSprite);
     }
 
-    // 6. Clean Multi-Surface Intersection Traces in 3D (Masked by enabledCutPanels)
-    if (planeDisplayMode !== 'TRACED_LENGTH') {
+    // 6. Clean Multi-Surface Intersection Traces in 3D (Masked by effectiveEnabledCutPanels)
+    if (effectivePlaneDisplayMode !== 'TRACED_LENGTH') {
       if (!tunnelGeometry.isVerticalShaft) {
         const w = tunnelGeometry.widthM || 8.5;
         const hw = tunnelGeometry.wallHeightM || 4.2;
@@ -3112,7 +3338,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
         const archRise = h - hw;
 
         // Face Intersection Trace (at z = 0, Back) in Electric Blue
-        if (enabledCutPanels.face !== false && surfaceIntersections.face) {
+        if (effectiveEnabledCutPanels.face !== false && surfaceIntersections.face) {
           const face3D = surfaceIntersections.face.curvedPoints3D;
           const pts3D =
             face3D && face3D.length >= 2
@@ -3127,7 +3353,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
         }
 
         // Left Wall Intersection Trace (at x = 0) in Amber
-        if (enabledCutPanels.left_wall !== false && surfaceIntersections.leftWall) {
+        if (effectiveEnabledCutPanels.left_wall !== false && surfaceIntersections.leftWall) {
           const l1 = surfaceIntersections.leftWall.p1;
           const l2 = surfaceIntersections.leftWall.p2;
           const leftTraceGeo = new THREE.BufferGeometry().setFromPoints([
@@ -3139,7 +3365,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
         }
 
         // Right Wall Intersection Trace (at x = w) in Amber
-        if (enabledCutPanels.right_wall !== false && surfaceIntersections.rightWall) {
+        if (effectiveEnabledCutPanels.right_wall !== false && surfaceIntersections.rightWall) {
           const r1 = surfaceIntersections.rightWall.p1;
           const r2 = surfaceIntersections.rightWall.p2;
           const rightTraceGeo = new THREE.BufferGeometry().setFromPoints([
@@ -3151,7 +3377,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
         }
 
         // Crown Arch Intersection Trace in Emerald Green (Curved along arched crown roof)
-        if (enabledCutPanels.crown !== false && surfaceIntersections.crown) {
+        if (effectiveEnabledCutPanels.crown !== false && surfaceIntersections.crown) {
           const curved3D = surfaceIntersections.crown.curvedPoints3D;
           if (curved3D && curved3D.length >= 2) {
             const crownTraceGeo = new THREE.BufferGeometry().setFromPoints(
@@ -3188,7 +3414,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
         }
       } else {
         // Vertical Shaft Cylindrical + Bottom Bowl 3D Intersections
-        if (enabledCutPanels.face !== false && surfaceIntersections.face) {
+        if (effectiveEnabledCutPanels.face !== false && surfaceIntersections.face) {
           const fPts3D =
             surfaceIntersections.face.curvedPoints3D &&
             surfaceIntersections.face.curvedPoints3D.length >= 2
@@ -3219,7 +3445,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
           ['shaft_sn', surfaceIntersections.shaftSn, 0x06b6d4],
         ];
         shaftWalls.forEach(([panelKey, seg, colHex]) => {
-          if (enabledCutPanels[panelKey] === false || !seg) return;
+          if (effectiveEnabledCutPanels[panelKey] === false || !seg) return;
           if (seg.curvedPoints3D && seg.curvedPoints3D.length >= 2) {
             const wallGeo = new THREE.BufferGeometry().setFromPoints(
               seg.curvedPoints3D.map((pt) => new THREE.Vector3(pt.y, pt.z, pt.x))
@@ -3244,16 +3470,20 @@ const NatmJoint3DInspectorModalContent: React.FC<
     requestRenderRef.current();
   }, [
     activeTab,
-    isEmptyPlaceholder,
+    isEffectiveEmpty,
+    isFreePlaneActive,
+    freePlaneState?.isLocked,
+    effectiveDipDirection,
+    effectiveDipAmount,
+    effectiveJointSetId,
+    effectivePlaneDisplayMode,
+    effectiveEnabledCutPanels,
     clippedVertices,
     plane,
     anchorPoint,
-    jointSetId,
     surfaceIntersections,
-    enabledCutPanels,
     tunnelGeometry,
     showInteriorPlane,
-    planeDisplayMode,
     tracedPlaneDepthMode,
     planeExtensionM,
     currentJoint,
@@ -3264,8 +3494,6 @@ const NatmJoint3DInspectorModalContent: React.FC<
     dipHalfCircleSense,
     crownCurvedData,
     hingeDipDeg,
-    dipDirection,
-    dipAmount,
     currentTraceLengthM,
     showLegendOverlay,
     inspectTargetType,
@@ -3459,14 +3687,11 @@ const NatmJoint3DInspectorModalContent: React.FC<
       ['Export_Timestamp', new Date().toISOString(), '', 'ESWA Geological Mapper Audit'],
     ];
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + rows.map((e) => e.join(',')).join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `NATM_3D_Joint_Inspection_${activeJoint.id}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    triggerSafeTextDownload(
+      rows.map((e) => e.join(',')).join('\n'),
+      `NATM_3D_Joint_Inspection_${activeJoint.id}.csv`,
+      'text/csv;charset=utf-8;'
+    );
   };
 
   if (embeddedSplitMode) {
@@ -3502,61 +3727,97 @@ const NatmJoint3DInspectorModalContent: React.FC<
     const thetaDeg = (cameraTheta * 180) / Math.PI;
     const driveAngleDeg = ((-thetaDeg) % 360 + 360) % 360;
 
+    const freePlaneSelectedCutCount = activePortions.filter(
+      (p) => effectiveEnabledCutPanels[p.id] !== false
+    ).length;
+    const freePlaneMaxXMetric = isShaft ? (tunnelGeometry.widthM || 8.5) : (tunnelGeometry.pullLengthM || 3.0);
+    const freePlaneMaxYMetric = tunnelGeometry.widthM || 8.5;
+    const freePlaneMaxZMetric = isShaft ? (tunnelGeometry.pullLengthM || 3.0) : (tunnelGeometry.heightM || 7.5);
+    const fpLocked = Boolean(freePlaneState?.isLocked);
+
     return (
       <div className="w-full h-full min-h-0 flex flex-col bg-slate-950 text-slate-100 border border-slate-800 rounded-xl overflow-hidden select-none">
-        {/* COMPACT TOP HEADER: Target Switcher + Unboxed Metadata + Camera Presets */}
+        {/* COMPACT TOP HEADER: Target Switcher / Free Plane Badge + Metadata + Camera Presets */}
         <header className="shrink-0 flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-900 border-b border-slate-800 overflow-x-auto no-scrollbar">
           <div className="flex items-center gap-2 min-w-0">
-            <select
-              value={selectedTargetValue}
-              onChange={(e) => {
-                const raw = e.target.value;
-                if (!raw) return;
-                const [tType, tId] = raw.split(':') as ['joint' | 'dip_surface', string];
-                setInspectTargetType(tType);
-                if (tType === 'dip_surface') {
-                  setCurrentDipSurfaceId(tId);
-                } else {
-                  setCurrentJointId(tId);
-                }
-                onSelectInspectTarget?.(tType, tId);
-              }}
-              className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono font-bold text-slate-100 focus:outline-none focus:border-amber-400 max-w-[190px] truncate cursor-pointer"
-              title="Select Joint Trace or Dip Surface to inspect and project"
-            >
-              {isEmptyPlaceholder && <option value="">Waiting for Trace / Dip</option>}
-              {allRoundJoints.length > 0 && (
-                <optgroup label={`Joint Traces (${allRoundJoints.length})`}>
-                  {allRoundJoints.map((j, idx) => (
-                    <option key={j.id} value={`joint:${j.id}`}>
-                      {`J${idx + 1} · ${getPortionShort(j.panel)} · ${String(j.dipDirection ?? 135).padStart(3, '0')}°/${j.dipAmount ?? 60}°`}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {allRoundDipSurfaces.length > 0 && (
-                <optgroup label={`Dip Surfaces (${allRoundDipSurfaces.length})`}>
-                  {allRoundDipSurfaces.map((d, idx) => (
-                    <option key={d.id} value={`dip_surface:${d.id}`}>
-                      {`DP${idx + 1} · ${getPortionShort(d.panel)} · ${String(d.dipDirection ?? 135).padStart(3, '0')}°/${d.dipAmount ?? 60}°`}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
+            {isFreePlaneActive ? (
+              <>
+                <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-[10px] font-mono font-black uppercase tracking-wider whitespace-nowrap shrink-0">
+                  Free Plane
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border whitespace-nowrap shrink-0 ${
+                    fpLocked
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                      : 'bg-sky-500/15 text-sky-300 border-sky-500/40'
+                  }`}
+                >
+                  {fpLocked ? 'LOCKED' : '3D DRAG READY'}
+                </span>
+                <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-mono text-slate-300 tabular-nums whitespace-nowrap shrink-0">
+                  <span className="text-amber-300 font-bold">
+                    {effectiveJointSetId !== 'unassigned' ? effectiveJointSetId : 'Unassigned'}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="text-slate-100 font-semibold">
+                    {String(effectiveDipDirection).padStart(3, '0')}° / {effectiveDipAmount}°
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <select
+                  value={selectedTargetValue}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (!raw) return;
+                    const [tType, tId] = raw.split(':') as ['joint' | 'dip_surface', string];
+                    setInspectTargetType(tType);
+                    if (tType === 'dip_surface') {
+                      setCurrentDipSurfaceId(tId);
+                    } else {
+                      setCurrentJointId(tId);
+                    }
+                    onSelectInspectTarget?.(tType, tId);
+                  }}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono font-bold text-slate-100 focus:outline-none focus:border-amber-400 max-w-[190px] truncate cursor-pointer"
+                  title="Select Joint Trace or Dip Surface to inspect and project"
+                >
+                  {isEmptyPlaceholder && <option value="">Waiting for Trace / Dip</option>}
+                  {allRoundJoints.length > 0 && (
+                    <optgroup label={`Joint Traces (${allRoundJoints.length})`}>
+                      {allRoundJoints.map((j, idx) => (
+                        <option key={j.id} value={`joint:${j.id}`}>
+                          {`J${idx + 1} · ${getPortionShort(j.panel)} · ${String(j.dipDirection ?? 135).padStart(3, '0')}°/${j.dipAmount ?? 60}°`}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {allRoundDipSurfaces.length > 0 && (
+                    <optgroup label={`Dip Surfaces (${allRoundDipSurfaces.length})`}>
+                      {allRoundDipSurfaces.map((d, idx) => (
+                        <option key={d.id} value={`dip_surface:${d.id}`}>
+                          {`DP${idx + 1} · ${getPortionShort(d.panel)} · ${String(d.dipDirection ?? 135).padStart(3, '0')}°/${d.dipAmount ?? 60}°`}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
 
-            {!isEmptyPlaceholder && (
-              <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-mono text-slate-300 tabular-nums whitespace-nowrap shrink-0">
-                <span className="text-amber-300 font-bold">
-                  {jointSetId !== 'unassigned' ? jointSetId : 'Unassigned'}
-                </span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span className="text-slate-100 font-semibold">
-                  {String(dipDirection ?? 135).padStart(3, '0')}° / {dipAmount ?? 60}°
-                </span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span className="text-slate-400">L={currentTraceLengthM}m</span>
-              </div>
+                {!isEmptyPlaceholder && (
+                  <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-mono text-slate-300 tabular-nums whitespace-nowrap shrink-0">
+                    <span className="text-amber-300 font-bold">
+                      {jointSetId !== 'unassigned' ? jointSetId : 'Unassigned'}
+                    </span>
+                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <span className="text-slate-100 font-semibold">
+                      {String(dipDirection ?? 135).padStart(3, '0')}° / {dipAmount ?? 60}°
+                    </span>
+                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <span className="text-slate-400">L={currentTraceLengthM}m</span>
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -3585,7 +3846,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
         {/* EQUAL 50/50 VERTICAL SPLIT INSIDE LEFT INSPECTOR: TOP 50% UNROLLED 2D VIEW, BOTTOM 50% 3D VIEW */}
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {/* TOP HALF (50%): EXACT STRIP-LOG UNROLLED 2D PROJECTION VIEW */}
-          <div className="flex-1 basis-1/2 min-h-[165px] bg-slate-950 border-b border-slate-800 px-2 py-1.5 flex flex-col overflow-hidden">
+          <div className="flex-1 basis-1/2 min-h-[155px] bg-slate-950 border-b border-slate-800 px-2 py-1.5 flex flex-col overflow-hidden">
             <div className="flex items-center justify-between text-[10.5px] font-mono text-slate-400 px-0.5 pb-1 shrink-0 gap-2">
               <span className="font-bold text-cyan-300 truncate">
                 {isShaft
@@ -3595,7 +3856,9 @@ const NatmJoint3DInspectorModalContent: React.FC<
                   : 'Unrolled View · Left Wall · Crown · Right Wall + Face'}
               </span>
               <span className="tabular-nums whitespace-nowrap shrink-0 text-slate-300">
-                {isEmptyPlaceholder
+                {isFreePlaneActive
+                  ? `Free Plane Cuts: ${surfaceIntersections.totalCalculatedM}m (${freePlaneSelectedCutCount} portion${freePlaneSelectedCutCount === 1 ? '' : 's'})`
+                  : isEmptyPlaceholder
                   ? 'Observed: 0 · Cuts: 0'
                   : `Observed ${observedLengths.totalObservedM}m · Projected ${surfaceIntersections.totalCalculatedM}m`}
               </span>
@@ -3711,7 +3974,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
                   };
 
                   const renderCalculatedCut = (panelId: FieldPanelId, bx: number, by: number, bw: number, bh: number) => {
-                    if (isEmptyPlaceholder || enabledCutPanels[panelId] === false) return null;
+                    if (isEffectiveEmpty || effectiveEnabledCutPanels[panelId] === false) return null;
                     const seg =
                       panelId === 'face'
                         ? surfaceIntersections.face
@@ -3761,13 +4024,17 @@ const NatmJoint3DInspectorModalContent: React.FC<
                       return `${(bx + u * bw).toFixed(1)},${(by + bh - v * bh).toFixed(1)}`;
                     };
 
+                    const cutColor = isFreePlaneActive
+                      ? FIELD_JOINT_GROUP_COLORS[effectiveJointSetId]?.stroke || '#10b981'
+                      : '#F59E0B';
+
                     return (
                       <g>
                         {seg.curvedPoints && seg.curvedPoints.length >= 2 ? (
                           <polyline
                             points={seg.curvedPoints.map(mapMetricPt).join(' ')}
                             fill="none"
-                            stroke="#F59E0B"
+                            stroke={cutColor}
                             strokeWidth="2.8"
                             strokeDasharray="6,3"
                             strokeLinecap="round"
@@ -3776,7 +4043,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
                           <polyline
                             points={[seg.p1, seg.p2].map(mapMetricPt).join(' ')}
                             fill="none"
-                            stroke="#F59E0B"
+                            stroke={cutColor}
                             strokeWidth="2.8"
                             strokeDasharray="6,3"
                             strokeLinecap="round"
@@ -3788,7 +4055,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
                               key={`strip-sec-${panelId}-${secIdx}`}
                               points={sec.points2D.map(mapMetricPt).join(' ')}
                               fill="none"
-                              stroke="#F59E0B"
+                              stroke={cutColor}
                               strokeWidth="2.8"
                               strokeDasharray="6,3"
                               strokeLinecap="round"
@@ -3815,7 +4082,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
                               ? d.outlinePolygon
                               : buildDipSurfaceOutlineAndCentroid(d.points, d.brushRadius || 28).outlinePolygon;
                           if (poly.length < 3) return null;
-                          const isSel = inspectTargetType === 'dip_surface' && d.id === currentDipSurface?.id;
+                          const isSel = !isFreePlaneActive && inspectTargetType === 'dip_surface' && d.id === currentDipSurface?.id;
                           return (
                             <polygon
                               key={`strip-dp-${d.id}`}
@@ -3831,11 +4098,11 @@ const NatmJoint3DInspectorModalContent: React.FC<
                         .filter((j) => j.panel === panelId)
                         .map((j) => {
                           const pts =
-                            inspectTargetType === 'joint' && j.id === currentJoint.id && activeTracePoints.length >= 2
+                            !isFreePlaneActive && inspectTargetType === 'joint' && j.id === currentJoint.id && activeTracePoints.length >= 2
                               ? activeTracePoints
                               : j.points;
                           if (!pts || pts.length < 2) return null;
-                          const isSel = inspectTargetType === 'joint' && j.id === currentJoint.id;
+                          const isSel = !isFreePlaneActive && inspectTargetType === 'joint' && j.id === currentJoint.id;
                           return (
                             <polyline
                               key={`strip-obs-${j.id}`}
@@ -3884,7 +4151,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
                       {/* Left Unrolled Strip Panels (Walls & Crown) */}
                       {stripPanels.map((p) => {
                         const b = stripBoxMap[p.id]!;
-                        const isCutEnabled = enabledCutPanels[p.id] !== false;
+                        const isCutEnabled = effectiveEnabledCutPanels[p.id] !== false;
                         return (
                           <g key={`emb-panel-${p.id}`}>
                             <rect
@@ -3919,7 +4186,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
                         <text
                           x={faceBoxX + faceBoxW / 2}
                           y={faceBoxY - 8}
-                          fill={enabledCutPanels.face !== false ? '#38bdf8' : '#64748b'}
+                          fill={effectiveEnabledCutPanels.face !== false ? '#38bdf8' : '#64748b'}
                           fontSize="11.5"
                           fontWeight="bold"
                           textAnchor="middle"
@@ -3957,7 +4224,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
           </div>
 
           {/* BOTTOM HALF (50%): 3D TUNNEL / SHAFT ENVELOPE + CUTTING PLANE VIEWPORT */}
-          <div className="flex-1 basis-1/2 min-h-[165px] relative bg-white overflow-hidden cursor-grab active:cursor-grabbing">
+          <div className="flex-1 basis-1/2 min-h-[155px] relative bg-white overflow-hidden cursor-grab active:cursor-grabbing">
             <div ref={threeMountRef} className="w-full h-full touch-none" />
             <div
               onClick={snapToTunnelDrive}
@@ -3976,88 +4243,354 @@ const NatmJoint3DInspectorModalContent: React.FC<
               </span>
             </div>
 
-            {isEmptyPlaceholder && (
+            {isFreePlaneActive ? (
+              <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded bg-slate-950/90 border border-slate-700 text-[10px] font-mono text-slate-200 pointer-events-none whitespace-nowrap">
+                {fpLocked
+                  ? 'Plane Locked — orbit 3D view, pick cut portions, then click OK'
+                  : 'Drag sphere/plane to move in 3D · Drag empty area to orbit'}
+              </div>
+            ) : isEmptyPlaceholder ? (
               <div className="absolute bottom-2 left-1/2 -translate-x-1/2 px-3 py-1 rounded-lg bg-slate-950/90 border border-slate-700 text-[11px] font-mono text-slate-200 pointer-events-none whitespace-nowrap">
                 {activeToolMode === '4_dip_surface'
                   ? 'Paint a Dip Surface on the right canvas to view 3D tilt and project cuts'
                   : 'Sketch a Joint Trace on the right canvas to inspect 3D plane and project cuts'}
               </div>
-            )}
+            ) : null}
           </div>
         </div>
 
-        {/* BOTTOM SINGLE-LINE CONTROL DOCK: Plane Mode | Portion Toggles | OK */}
-        <div className="shrink-0 flex items-center justify-between gap-2 px-2 py-1.5 bg-slate-900 border-t border-slate-800 overflow-x-auto no-scrollbar">
-          {/* Segmented Plane Mode */}
-          <div className="flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-800 gap-0.5 shrink-0">
-            {(
-              [
-                ['TRACED_LENGTH', 'Traced'],
-                ['CLIPPED', 'Clipped'],
-                ['EXTENDED', 'Full Plane'],
-              ] as const
-            ).map(([mKey, mLabel]) => (
-              <button
-                key={mKey}
-                type="button"
-                onClick={() => setPlaneDisplayMode(mKey)}
-                className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  planeDisplayMode === mKey
-                    ? 'bg-amber-500 text-slate-950 font-black'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                {mLabel}
-              </button>
-            ))}
+        {/* Inline Free Plane notice if OK clicked without any valid cut */}
+        {isFreePlaneActive && freePlaneStatusNotice && (
+          <div className="shrink-0 px-2.5 py-1 bg-amber-950/95 border-t border-amber-500/50 text-amber-200 text-[10.5px] font-mono font-bold flex items-center justify-between gap-2">
+            <span>{freePlaneStatusNotice}</span>
           </div>
+        )}
 
-          {/* Per-Portion Cut Toggle Switches */}
-          <div className="flex items-center gap-1 shrink-0">
-            {activePortions.map((p) => {
-              const isOn = enabledCutPanels[p.id] !== false;
-              const isSource = activePortionPanel === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() =>
-                    setEnabledCutPanels((prev) => ({
-                      ...prev,
-                      [p.id]: !(prev[p.id] !== false),
-                    }))
+        {/* BOTTOM CONTROL DOCK */}
+        {isFreePlaneActive && freePlaneState ? (
+          <div className="shrink-0 bg-slate-900 border-t border-slate-800 px-2 py-1.5 space-y-1.5">
+            {/* Row 1: X / Y / Z Position Sliders + Dip Dir / Dip Amt / Joint Set (disabled while locked) */}
+            <div className="grid grid-cols-2 lg:grid-cols-6 gap-1.5 items-center">
+              {/* X = Transverse Width (m) */}
+              <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg px-1.5 py-1">
+                <span className="text-[10px] font-mono font-black text-cyan-300 shrink-0" title="Transverse position across width (m)">
+                  X
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={freePlaneMaxYMetric}
+                  step={0.05}
+                  disabled={fpLocked}
+                  value={freePlaneState.anchorMetric.y}
+                  onChange={(e) =>
+                    onUpdateFreePlane?.({
+                      anchorMetric: {
+                        ...freePlaneState.anchorMetric,
+                        y: Number(Number(e.target.value).toFixed(2)),
+                      },
+                    })
                   }
-                  className={`px-2 py-1 rounded text-[10px] font-mono font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    isOn
-                      ? isSource
-                        ? 'bg-sky-500/20 text-sky-300 border-sky-500/60'
-                        : 'bg-amber-500/20 text-amber-300 border-amber-500/60'
-                      : 'bg-slate-950 text-slate-500 border-slate-800 hover:text-slate-300'
-                  }`}
-                  title={
-                    isOn
-                      ? `${p.short} cut projection enabled (click to turn OFF)`
-                      : `${p.short} cut projection OFF (click to turn ON)`
+                  className="w-full min-w-[44px] accent-cyan-400 disabled:opacity-45 cursor-pointer"
+                />
+                <span className="text-[10px] font-mono tabular-nums text-slate-200 w-9 text-right shrink-0">
+                  {freePlaneState.anchorMetric.y.toFixed(1)}m
+                </span>
+              </div>
+
+              {/* Y = Longitudinal Advance / N-S (m) */}
+              <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg px-1.5 py-1">
+                <span className="text-[10px] font-mono font-black text-amber-300 shrink-0" title={isShaft ? 'North-South position (m)' : 'Tunnel advance depth from portal to face (m)'}>
+                  Y
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={freePlaneMaxXMetric}
+                  step={0.05}
+                  disabled={fpLocked}
+                  value={freePlaneState.anchorMetric.x}
+                  onChange={(e) =>
+                    onUpdateFreePlane?.({
+                      anchorMetric: {
+                        ...freePlaneState.anchorMetric,
+                        x: Number(Number(e.target.value).toFixed(2)),
+                      },
+                    })
                   }
+                  className="w-full min-w-[44px] accent-amber-400 disabled:opacity-45 cursor-pointer"
+                />
+                <span className="text-[10px] font-mono tabular-nums text-slate-200 w-9 text-right shrink-0">
+                  {freePlaneState.anchorMetric.x.toFixed(1)}m
+                </span>
+              </div>
+
+              {/* Z = Elevation (m) */}
+              <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg px-1.5 py-1">
+                <span className="text-[10px] font-mono font-black text-emerald-300 shrink-0" title="Vertical elevation (m)">
+                  Z
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={freePlaneMaxZMetric}
+                  step={0.05}
+                  disabled={fpLocked}
+                  value={freePlaneState.anchorMetric.z}
+                  onChange={(e) =>
+                    onUpdateFreePlane?.({
+                      anchorMetric: {
+                        ...freePlaneState.anchorMetric,
+                        z: Number(Number(e.target.value).toFixed(2)),
+                      },
+                    })
+                  }
+                  className="w-full min-w-[44px] accent-emerald-400 disabled:opacity-45 cursor-pointer"
+                />
+                <span className="text-[10px] font-mono tabular-nums text-slate-200 w-9 text-right shrink-0">
+                  {freePlaneState.anchorMetric.z.toFixed(1)}m
+                </span>
+              </div>
+
+              {/* Dip Direction 0..360 */}
+              <div className="flex items-center justify-between gap-1 bg-slate-950 border border-slate-800 rounded-lg px-1.5 py-0.5">
+                <span className="text-[9.5px] font-mono font-bold text-slate-400 shrink-0">Dir°</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={359}
+                  step={1}
+                  disabled={fpLocked}
+                  value={Math.round(freePlaneState.dipDirection)}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (!Number.isFinite(v)) return;
+                    const norm = ((Math.round(v) % 360) + 360) % 360;
+                    const sense = isDipDirectionInwardForPanel(norm, 'face', tunnelGeometry);
+                    onUpdateFreePlane?.({
+                      dipDirection: norm,
+                      crownDipSign: sense === 'outwards' ? '-90' : '+90',
+                    });
+                  }}
+                  className="w-12 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-center text-[10.5px] font-mono font-bold text-amber-300 disabled:opacity-45 focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              {/* Dip Amount 0..90 */}
+              <div className="flex items-center justify-between gap-1 bg-slate-950 border border-slate-800 rounded-lg px-1.5 py-0.5">
+                <span className="text-[9.5px] font-mono font-bold text-slate-400 shrink-0">Dip°</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={90}
+                  step={1}
+                  disabled={fpLocked}
+                  value={Math.round(freePlaneState.dipAmount)}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (!Number.isFinite(v)) return;
+                    onUpdateFreePlane?.({
+                      dipAmount: Math.max(0, Math.min(90, Math.round(v))),
+                    });
+                  }}
+                  className="w-12 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-center text-[10.5px] font-mono font-bold text-cyan-300 disabled:opacity-45 focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+
+              {/* Joint Set Selector */}
+              <div className="flex items-center justify-between gap-1 bg-slate-950 border border-slate-800 rounded-lg px-1.5 py-0.5">
+                <span className="text-[9.5px] font-mono font-bold text-slate-400 shrink-0">Set</span>
+                <select
+                  value={freePlaneState.setId}
+                  onChange={(e) =>
+                    onUpdateFreePlane?.({ setId: e.target.value as FieldJointGroupingId })
+                  }
+                  className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10.5px] font-mono font-bold text-slate-100 cursor-pointer focus:outline-none focus:border-amber-400"
                 >
-                  {p.short}
-                </button>
-              );
-            })}
-          </div>
+                  {(['J1', 'J2', 'J3', 'J4', 'J5', 'J-Bedding', 'J-Random', 'JR1', 'JR2', 'unassigned'] as FieldJointGroupingId[]).map(
+                    (sid) => (
+                      <option key={sid} value={sid}>
+                        {sid === 'unassigned' ? 'Un' : sid}
+                      </option>
+                    )
+                  )}
+                </select>
+              </div>
+            </div>
 
-          {/* OK Projection Action Button */}
-          <button
-            type="button"
-            disabled={isEmptyPlaceholder}
-            onClick={handleOkReflectProjectedCuts}
-            className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 shadow"
-            title="Apply plane intersection cuts strictly for enabled portions onto the right tracer canvas"
-          >
-            <Check className="w-3.5 h-3.5" />
-            <span>{saveStatus === 'SAVED' ? 'Projected' : 'OK'}</span>
-          </button>
-        </div>
+            {/* Row 2: Plane Mode | Lock Plane | Portion Cut Toggles | Cancel | OK */}
+            <div className="flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
+              {/* Plane Extent Switch */}
+              <div className="flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-800 gap-0.5 shrink-0">
+                {(
+                  [
+                    ['CLIPPED', 'Clipped'],
+                    ['EXTENDED', 'Full Plane'],
+                  ] as const
+                ).map(([mKey, mLabel]) => (
+                  <button
+                    key={mKey}
+                    type="button"
+                    onClick={() => onUpdateFreePlane?.({ planeDisplayMode: mKey })}
+                    className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      freePlaneState.planeDisplayMode === mKey
+                        ? 'bg-amber-500 text-slate-950 font-black'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {mLabel}
+                  </button>
+                ))}
+              </div>
+
+              {/* Lock Plane Toggle */}
+              <button
+                type="button"
+                onClick={() => onUpdateFreePlane?.({ isLocked: !fpLocked })}
+                className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-black border flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  fpLocked
+                    ? 'bg-amber-500 text-slate-950 border-amber-300 shadow'
+                    : 'bg-slate-950 text-amber-300 border-amber-500/40 hover:bg-slate-800'
+                }`}
+                title={
+                  fpLocked
+                    ? 'Plane position & dip locked — click to unlock'
+                    : 'Lock Plane position (X/Y/Z) and orientation before choosing cut portions'
+                }
+              >
+                {fpLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                <span>{fpLocked ? 'Locked' : 'Lock Plane'}</span>
+              </button>
+
+              {/* Portion Cut Toggles */}
+              <div className="flex items-center gap-1 shrink-0">
+                {activePortions.map((p) => {
+                  const isOn = effectiveEnabledCutPanels[p.id] !== false;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateFreePlane?.({
+                          enabledCutPanels: {
+                            ...effectiveEnabledCutPanels,
+                            [p.id]: !(effectiveEnabledCutPanels[p.id] !== false),
+                          },
+                        })
+                      }
+                      className={`px-2 py-1 rounded text-[10px] font-mono font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        isOn
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/60'
+                          : 'bg-slate-950 text-slate-500 border-slate-800 hover:text-slate-300'
+                      }`}
+                      title={
+                        isOn
+                          ? `${p.short} cut enabled (click to turn OFF)`
+                          : `${p.short} cut OFF (click to turn ON)`
+                      }
+                    >
+                      {p.short}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Cancel & OK Commit Buttons */}
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onCancelFreePlane?.()}
+                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                  title="Discard Free Plane preview"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onCommitFreePlane?.()}
+                  className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 shadow"
+                  title="Commit selected portion cuts onto Face Mapping canvas and clear Free Plane"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>OK</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* BOTTOM SINGLE-LINE CONTROL DOCK: Plane Mode | Portion Toggles | OK */
+          <div className="shrink-0 flex items-center justify-between gap-2 px-2 py-1.5 bg-slate-900 border-t border-slate-800 overflow-x-auto no-scrollbar">
+            {/* Segmented Plane Mode */}
+            <div className="flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-800 gap-0.5 shrink-0">
+              {(
+                [
+                  ['TRACED_LENGTH', 'Traced'],
+                  ['CLIPPED', 'Clipped'],
+                  ['EXTENDED', 'Full Plane'],
+                ] as const
+              ).map(([mKey, mLabel]) => (
+                <button
+                  key={mKey}
+                  type="button"
+                  onClick={() => setPlaneDisplayMode(mKey)}
+                  className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    planeDisplayMode === mKey
+                      ? 'bg-amber-500 text-slate-950 font-black'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {mLabel}
+                </button>
+              ))}
+            </div>
+
+            {/* Per-Portion Cut Toggle Switches */}
+            <div className="flex items-center gap-1 shrink-0">
+              {activePortions.map((p) => {
+                const isOn = enabledCutPanels[p.id] !== false;
+                const isSource = activePortionPanel === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() =>
+                      setEnabledCutPanels((prev) => ({
+                        ...prev,
+                        [p.id]: !(prev[p.id] !== false),
+                      }))
+                    }
+                    className={`px-2 py-1 rounded text-[10px] font-mono font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      isOn
+                        ? isSource
+                          ? 'bg-sky-500/20 text-sky-300 border-sky-500/60'
+                          : 'bg-amber-500/20 text-amber-300 border-amber-500/60'
+                        : 'bg-slate-950 text-slate-500 border-slate-800 hover:text-slate-300'
+                    }`}
+                    title={
+                      isOn
+                        ? `${p.short} cut projection enabled (click to turn OFF)`
+                        : `${p.short} cut projection OFF (click to turn ON)`
+                    }
+                  >
+                    {p.short}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* OK Projection Action Button */}
+            <button
+              type="button"
+              disabled={isEmptyPlaceholder}
+              onClick={handleOkReflectProjectedCuts}
+              className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 shadow"
+              title="Apply plane intersection cuts strictly for enabled portions onto the right tracer canvas"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>{saveStatus === 'SAVED' ? 'Projected' : 'OK'}</span>
+            </button>
+          </div>
+        )}
       </div>
     );
   }

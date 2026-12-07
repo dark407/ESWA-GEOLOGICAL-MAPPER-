@@ -4,6 +4,8 @@
  * lithological & weathering profiling, core box photo cataloging, and sign-off verification.
  */
 
+import { triggerSafeBlobDownload } from './safeDownload';
+
 export interface CoreRunRecord {
   id: string;
   runNumber: number;
@@ -821,14 +823,10 @@ export function exportBoreholesToJSON(records: BoreholeRecord[]): string {
 export function downloadBoreholeJSONFile(records: BoreholeRecord[], filename?: string): void {
   const jsonContent = exportBoreholesToJSON(records);
   const blob = new Blob([jsonContent], { type: 'application/json;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.setAttribute('download', filename || `Geotechnical_Core_Logs_Backup_${new Date().toISOString().split('T')[0]}.json`);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  triggerSafeBlobDownload(
+    blob,
+    filename || `Geotechnical_Core_Logs_Backup_${new Date().toISOString().split('T')[0]}.json`
+  );
 }
 
 /**
@@ -903,14 +901,10 @@ export function exportRunsToCSV(records: BoreholeRecord[]): string {
 export function downloadRunsCSVFile(records: BoreholeRecord[], filename?: string): void {
   const csvContent = exportRunsToCSV(records);
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.setAttribute('download', filename || `Geotechnical_Core_Runs_${new Date().toISOString().split('T')[0]}.csv`);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  triggerSafeBlobDownload(
+    blob,
+    filename || `Geotechnical_Core_Runs_${new Date().toISOString().split('T')[0]}.csv`
+  );
 }
 
 /**

@@ -43,6 +43,7 @@ import {
   sanitizeMiningDrillHole,
 } from '../../engine/miningStorageEngine';
 import { IndustryMode } from '../../types/tunnel';
+import { triggerSafeBlobDownload, triggerSafeTextDownload } from '../../engine/safeDownload';
 
 interface MiningCoreLoggingWorkspaceProps {
   onBackToMainWindow?: () => void;
@@ -202,6 +203,7 @@ export const MiningCoreLoggingWorkspace: React.FC<MiningCoreLoggingWorkspaceProp
   const [isStorageModalOpen, setIsStorageModalOpen] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [confirmDeleteHole, setConfirmDeleteHole] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Assay modal state
   const [isAssayModalOpen, setIsAssayModalOpen] = useState(false);
@@ -1116,29 +1118,23 @@ export const MiningCoreLoggingWorkspace: React.FC<MiningCoreLoggingWorkspaceProp
     });
 
     const csvContent = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${activeHole.holeId}_Exploration_CoreLog.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerSafeTextDownload(
+      csvContent,
+      `${activeHole.holeId}_Exploration_CoreLog.csv`,
+      'text/csv;charset=utf-8;'
+    );
   };
 
   // JSON Export / Import
   const handleExportJson = () => {
     if (!activeHole) return;
     const blob = new Blob([JSON.stringify(activeHole, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${activeHole.holeId}_Exploration_Drillhole.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(blob, `${activeHole.holeId}_Exploration_Drillhole.json`);
   };
 
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
@@ -1151,6 +1147,8 @@ export const MiningCoreLoggingWorkspace: React.FC<MiningCoreLoggingWorkspaceProp
           saveMiningDrillHoles(merged);
           setActiveHoleId(importedList[0].id);
           setActiveMiningDrillHoleId(importedList[0].id);
+          setImportFeedback({ type: 'success', text: `Imported ${importedList.length} drillhole(s) from ${file.name}.` });
+          window.setTimeout(() => setImportFeedback(null), 5000);
         } else if (parsed && (parsed.holeId || Array.isArray(parsed.runs))) {
           const importedHole: MiningDrillHoleRecord = sanitizeMiningDrillHole({
             ...parsed,
@@ -1165,13 +1163,19 @@ export const MiningCoreLoggingWorkspace: React.FC<MiningCoreLoggingWorkspaceProp
           saveMiningDrillHoles(next);
           setActiveHoleId(importedHole.id);
           setActiveMiningDrillHoleId(importedHole.id);
+          setImportFeedback({ type: 'success', text: `Imported drillhole ${importedHole.holeId || importedHole.id}.` });
+          window.setTimeout(() => setImportFeedback(null), 5000);
+        } else {
+          setImportFeedback({ type: 'error', text: `Unrecognized drillhole JSON structure in "${file.name}".` });
         }
       } catch (err) {
-        console.warn('Invalid Drillhole JSON file', err);
+        setImportFeedback({
+          type: 'error',
+          text: `Invalid Drillhole JSON file "${file.name}": ${err instanceof Error ? err.message : 'Parse error'}`,
+        });
       }
     };
     reader.readAsText(file);
-    e.target.value = '';
   };
 
   // Signature Pad Drawing
@@ -1517,6 +1521,25 @@ export const MiningCoreLoggingWorkspace: React.FC<MiningCoreLoggingWorkspaceProp
                 </button>
               </div>
             </div>
+
+            {importFeedback && (
+              <div
+                className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 ${
+                  importFeedback.type === 'error'
+                    ? 'bg-rose-950/60 border-rose-500/60 text-rose-200'
+                    : 'bg-emerald-950/60 border-emerald-500/60 text-emerald-200'
+                }`}
+              >
+                <span>{importFeedback.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setImportFeedback(null)}
+                  className="px-1.5 py-0.5 rounded bg-slate-900/80 text-[10px] hover:text-white cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               <div>

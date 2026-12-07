@@ -44,6 +44,7 @@ import {
   getIsolatedVaultTelemetry,
 } from '../../engine/universalDataRouterEngine';
 import { applyImportedEswaPayload } from '../../engine/userCloudAndPackageEngine';
+import { triggerSafeBlobDownload } from '../../engine/safeDownload';
 
 export interface MiningDataStorageModalProps {
   isOpen: boolean;
@@ -228,12 +229,10 @@ export const MiningDataStorageModal: React.FC<MiningDataStorageModalProps> = ({
   const handleExportJson = () => {
     const jsonStr = exportMiningVaultToJson();
     const blob = new Blob([jsonStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ESWA_MINING_VAULT_BACKUP_${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `ESWA_MINING_VAULT_BACKUP_${new Date().toISOString().slice(0, 10)}.json`
+    );
     showNotification('Mining vault backup downloaded');
   };
 

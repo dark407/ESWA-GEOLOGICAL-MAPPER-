@@ -28,6 +28,7 @@ import {
   loadSavedGroutRings,
   saveGroutRingsToStorage,
 } from '../engine/probeHoleAndGroutingEngine';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 
 export interface GroutingAnalysisModalProps {
   isOpen: boolean;
@@ -247,14 +248,10 @@ export const GroutingAnalysisModal: React.FC<GroutingAnalysisModalProps> = ({
     const blob = new Blob([JSON.stringify({ rings, ringStats, lugeonDiagnosis }, null, 2)], {
       type: 'application/json',
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `NATM_Grouting_${(activeRing?.chainage || 'CH').replace(/\s+/g, '_')}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `NATM_Grouting_${(activeRing?.chainage || 'CH').replace(/\s+/g, '_')}.json`
+    );
   };
 
   return (

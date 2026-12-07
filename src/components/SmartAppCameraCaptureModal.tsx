@@ -23,6 +23,7 @@ import {
   MobilePhotoSensorTelemetry,
   saveAppCapturePackageToBridge,
 } from '../engine/pcPhotometric3DTwinEngine';
+import { triggerSafeBlobDownload } from '../engine/safeDownload';
 
 interface SmartAppCameraCaptureModalProps {
   onClose: () => void;
@@ -633,12 +634,10 @@ export const SmartAppCameraCaptureModal: React.FC<SmartAppCameraCaptureModalProp
                     const blob = new Blob([JSON.stringify(pkg, null, 2)], {
                       type: 'application/json',
                     });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `ESWA_AppCapture_${projectName.replace(/\s+/g, '_')}_CH${chainageFromM}.eswa3d.json`;
-                    a.click();
-                    URL.revokeObjectURL(url);
+                    triggerSafeBlobDownload(
+                      blob,
+                      `ESWA_AppCapture_${projectName.replace(/\s+/g, '_')}_CH${chainageFromM}.eswa3d.json`
+                    );
                     setToastMsg('Exported .eswa3d.json Package File for PC Software!');
                   }}
                   className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-cyan-300 border border-slate-700 text-xs font-mono font-bold flex items-center gap-1.5 cursor-pointer"

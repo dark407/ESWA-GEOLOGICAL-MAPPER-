@@ -80,6 +80,7 @@ import {
   pullEngineeringModulesFromServerAndCloud,
 } from './engine/engineeringPersistenceEngine';
 import { ProjectMemoryModal } from './components/OverbreakAndProjectMemoryPanel';
+import { triggerSafeBlobDownload } from './engine/safeDownload';
 import { NatmRockMechanicsAndLookAheadHub } from './components/NatmRockMechanicsAndLookAheadHub';
 import {
   autoEstimateQIndexFromMappedJoints,
@@ -2839,14 +2840,10 @@ export default function App({
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json;charset=utf-8',
     });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${settings.tunnelName.replace(/\s+/g, '_')}_${settings.faceChainage.replace(/\s+/g, '_')}_${settings.date}.akash.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(
+      blob,
+      `${settings.tunnelName.replace(/\s+/g, '_')}_${settings.faceChainage.replace(/\s+/g, '_')}_${settings.date}.akash.json`
+    );
 
     syncPhotogrammetryProjectForAiTraining(
       settings,
@@ -3502,14 +3499,7 @@ export default function App({
   const handleDownloadSampleDXF = () => {
     const dxfContent = generateSampleTunnelDXF(8.4, 7.2, 4.2);
     const blob = new Blob([dxfContent], { type: 'application/dxf' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'sample_tunnel_master_profile.dxf';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerSafeBlobDownload(blob, 'sample_tunnel_master_profile.dxf');
   };
 
   // Upload, apply camera calibration & lens-distortion correction, and fit photograph to master tunnel geometry
