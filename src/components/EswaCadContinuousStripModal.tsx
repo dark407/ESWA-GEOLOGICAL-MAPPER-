@@ -48,6 +48,7 @@ import {
   resolveStripTraceColor,
   runAiTrendAlignmentOnDataset,
   extendStripTraceAcrossPull,
+  syncStripTraceEditToFieldMappingStore,
   StripGroundwaterId,
   StripRockTypeId,
   StripStructureTypeId,
@@ -646,6 +647,7 @@ export const EswaCadContinuousStripModal: React.FC<EswaCadContinuousStripModalPr
       const rect = canvas.getBoundingClientRect();
       if (e.touches.length === 2) {
         e.preventDefault();
+        isSingleTouchPanning = false;
         const t1 = e.touches[0];
         const t2 = e.touches[1];
         touchInitialDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
@@ -653,6 +655,7 @@ export const EswaCadContinuousStripModal: React.FC<EswaCadContinuousStripModalPr
         const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
         touchPrevMid = { x: midX, y: midY };
       } else if (e.touches.length === 1) {
+        touchInitialDist = 0;
         const t = e.touches[0];
         singleTouchPrev = { x: t.clientX - rect.left, y: t.clientY - rect.top };
         isSingleTouchPanning = true;
@@ -661,7 +664,7 @@ export const EswaCadContinuousStripModal: React.FC<EswaCadContinuousStripModalPr
 
     const onTouchMove = (e: TouchEvent) => {
       const rect = canvas.getBoundingClientRect();
-      if (e.touches.length === 2 && touchInitialDist > 5) {
+      if (e.touches.length === 2) {
         e.preventDefault();
         const t1 = e.touches[0];
         const t2 = e.touches[1];
@@ -669,13 +672,20 @@ export const EswaCadContinuousStripModal: React.FC<EswaCadContinuousStripModalPr
         const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
         const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
 
+        if (touchInitialDist <= 5) {
+          touchInitialDist = dist;
+          touchPrevMid = { x: midX, y: midY };
+          return;
+        }
+        if (dist <= 5) return;
+
         const factor = dist / touchInitialDist;
         touchInitialDist = dist;
         handleZoomAtPoint(factor, midX, midY);
 
         const deltaX = midX - touchPrevMid.x;
         const deltaY = midY - touchPrevMid.y;
-        if (Math.abs(deltaX) > 0.5 || Math.abs(deltaY) > 0.5) {
+        if (Math.abs(deltaX) > 0.25 || Math.abs(deltaY) > 0.25) {
           setPanOffset((prev) => ({ x: prev.x + deltaX, y: prev.y + deltaY }));
         }
         touchPrevMid = { x: midX, y: midY };
@@ -693,9 +703,27 @@ export const EswaCadContinuousStripModal: React.FC<EswaCadContinuousStripModalPr
       }
     };
 
-    const onTouchEnd = () => {
-      touchInitialDist = 0;
-      isSingleTouchPanning = false;
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        const rect = canvas.getBoundingClientRect();
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        touchInitialDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+        touchPrevMid = {
+          x: (t1.clientX + t2.clientX) / 2 - rect.left,
+          y: (t1.clientY + t2.clientY) / 2 - rect.top,
+        };
+        isSingleTouchPanning = false;
+      } else if (e.touches.length === 1) {
+        const rect = canvas.getBoundingClientRect();
+        const t = e.touches[0];
+        touchInitialDist = 0;
+        singleTouchPrev = { x: t.clientX - rect.left, y: t.clientY - rect.top };
+        isSingleTouchPanning = true;
+      } else {
+        touchInitialDist = 0;
+        isSingleTouchPanning = false;
+      }
     };
 
     canvas.addEventListener('wheel', onWheel, { passive: false });
@@ -4850,6 +4878,7 @@ export const EswaCadContinuousStripModal: React.FC<EswaCadContinuousStripModalPr
                 }}
                 onUpdateTrace={(updatedTrace) => {
                   pushHistory(currentDataset);
+                  syncStripTraceEditToFieldMappingStore(updatedTrace, currentDataset.excavationMode);
                   setCurrentDataset((prev) => ({
                     ...prev,
                     traces: (prev.traces || []).map((t) => (t.id === updatedTrace.id ? updatedTrace : t)),
@@ -4871,6 +4900,7 @@ export const EswaCadContinuousStripModal: React.FC<EswaCadContinuousStripModalPr
           ) : (
             <canvas
               ref={canvasRef}
+              style={{ touchAction: 'none' }}
               onMouseMove={handleMouseMove}
               onMouseDown={handleMouseDown}
               onMouseUp={handleMouseUp}

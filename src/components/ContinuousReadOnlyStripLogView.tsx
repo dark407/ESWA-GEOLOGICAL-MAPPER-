@@ -12,50 +12,18 @@ import {
   ContinuousPullFaceSlot,
 } from './ContinuousPullFaceLogModal';
 import {
-  buildDipSurfaceOutlineAndCentroid,
-  buildSmoothSvgPath,
-  computeCrownLengthMeters,
-  computeDisplayPanelGeometry,
-  computePanelCanvasGeometry,
-  computeTraceInlineLabelPlacements,
-  computeTraceScreenDipTickVector,
-  FIELD_JOINT_GROUP_COLORS,
-  FieldExcavationRound,
-  FieldJointTrace,
-  FieldPanelId,
-  FieldPoint2D,
-  FieldRememberedRockItem,
-  FieldTunnelLocationItem,
-  getExcavationBenchConfig,
-  loadFieldMappingStore,
-  pruneFullyErasedLithologyStrokes,
-  resolveRockDisplayInfo,
-} from '../engine/fieldMappingEngine';
-import {
-  calculatePlaneSurfaceIntersections,
-  computeRoofArchArcLengthTable,
-  constructJointPlane,
-  deriveAnchorPointFromPoints,
-  TunnelSpatialGeometry,
-} from '../engine/joint3DInspectorEngine';
-import {
-  getActiveVerticalShaftPanels,
-  isVerticalShaftCenterMedianPanel,
-  isVerticalShaftLocation,
-} from '../engine/verticalShaftEngine';
-import {
   ContinuousTunnelStripDataset,
   getUnifiedContinuousProjectsAndLocations,
   compileContinuousDatasetFromFieldAndSavedRecords,
 } from '../engine/continuous3DStripEngine';
 import { SavedProjectRecord } from '../types/tunnel';
+import { isVerticalShaftCenterMedianPanel } from '../engine/verticalShaftEngine';
 import {
-  FieldDipSurfaceSvgElement,
-  FieldMonochromeGeologicalPatterns,
-  FieldStructuralFeatureSvgElement,
-  FieldVeinFoliationBandSvgElement,
-  FieldWaterSymbolSvgElement,
-} from './FieldMappingCompassAndPatterns';
+  ContinuousStripSvgInterior,
+  ContinuousStripSvgPatterns,
+  MatchedPullSlot,
+  resolveContinuousStripSourceData,
+} from './ContinuousStripSvgContent';
 
 export interface ContinuousReadOnlyStripLogViewProps {
   dataset: ContinuousTunnelStripDataset;
@@ -63,40 +31,6 @@ export interface ContinuousReadOnlyStripLogViewProps {
   onUpdateDataset?: (updated: ContinuousTunnelStripDataset) => void;
   onExportPdf?: () => void;
   onPrintReport?: () => void;
-}
-
-interface MatchedPullSlot {
-  id: string;
-  pullLabel: string;
-  fromRd: number;
-  toRd: number;
-  round: FieldExcavationRound;
-}
-
-function parseChainageVal(raw: string | undefined, fallback: number): number {
-  if (!raw) return fallback;
-  const cleaned = String(raw).replace(/,/g, '').trim();
-  const plusMatch = cleaned.match(/(\d+)\+(\d+(?:\.\d+)?)/);
-  if (plusMatch) {
-    return Number(plusMatch[1]) * 1000 + Number(plusMatch[2]);
-  }
-  const numMatch = cleaned.match(/-?\d+(?:\.\d+)?/);
-  return numMatch ? Number(numMatch[0]) : fallback;
-}
-
-function resolvePullInterval(
-  round: FieldExcavationRound,
-  fallbackStart: number
-): { fromRd: number; toRd: number } {
-  const pullLen = Math.max(0.2, round.pullLengthMeters || 2.5);
-  const f = parseChainageVal(round.chainageFrom, fallbackStart);
-  const t = parseChainageVal(round.chainageTo, f + pullLen);
-  const minR = Math.min(f, t);
-  const maxR = Math.max(f, t) > minR ? Math.max(f, t) : minR + pullLen;
-  return {
-    fromRd: Number(minR.toFixed(2)),
-    toRd: Number(maxR.toFixed(2)),
-  };
 }
 
 export const ContinuousReadOnlyStripLogView: React.FC<ContinuousReadOnlyStripLogViewProps> = ({
@@ -107,7 +41,11 @@ export const ContinuousReadOnlyStripLogView: React.FC<ContinuousReadOnlyStripLog
   onPrintReport,
 }) => {
   const [colorMode, setColorMode] = useState<'color' | 'bw'>('color');
-  const [pxPerMeter, setPxPerMeter] = useState<number>(64);
+  const [viewTransform, setViewTransform] = useState<{
+    zoom: number;
+    panX: number;
+    panY: number;
+  }>({ zoom: 1, panX: 16, panY: 16 });
   const [refreshTick, setRefreshTick] = useState<number>(0);
   const [selectedPullSlot, setSelectedPullSlot] = useState<ContinuousPullFaceSlot | null>(null);
   const [hoveredPullId, setHoveredPullId] = useState<string | null>(null);
@@ -115,30 +53,23 @@ export const ContinuousReadOnlyStripLogView: React.FC<ContinuousReadOnlyStripLog
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const pxPerMeterRef = useRef<number>(pxPerMeter);
-  pxPerMeterRef.current = pxPerMeter;
+  const viewTransformRef = useRef(viewTransform);
+  viewTransformRef.current = viewTransform;
+  const didInitFitRef = useRef<string | null>(null);
 
   const didRecentDragRef = useRef<boolean>(false);
-  const pendingZoomAnchorRef = useRef<{
-    fracX: number;
-    clientX: number;
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const singleDragRef = useRef<{
+    pointerId: number;
+    prevX: number;
+    prevY: number;
+    totalDist: number;
   } | null>(null);
-
-  const mousePanRef = useRef<{
-    active: boolean;
-    startX: number;
-    startY: number;
-    scrollLeft: number;
-    scrollTop: number;
-    maxDist: number;
-  }>({
-    active: false,
-    startX: 0,
-    startY: 0,
-    scrollLeft: 0,
-    scrollTop: 0,
-    maxDist: 0,
-  });
+  const pinchStateRef = useRef<{
+    prevDist: number;
+    prevMidX: number;
+    prevMidY: number;
+  } | null>(null);
 
   // Listen for live updates from local storage if user logged another face in the background
   useEffect(() => {
@@ -150,124 +81,24 @@ export const ContinuousReadOnlyStripLogView: React.FC<ContinuousReadOnlyStripLog
   const isShaft = dataset.excavationMode === 'SHAFT';
 
   // Pull real FieldTunnelLocationItem + FieldExcavationRound[] straight from Underground Face Mapping store
-  const { locationItem, matchedPulls, rememberedRocks } = useMemo<{
-    locationItem: FieldTunnelLocationItem;
-    matchedPulls: MatchedPullSlot[];
-    rememberedRocks: FieldRememberedRockItem[];
-  }>(() => {
-    const store = loadFieldMappingStore(
-      'TUNNEL',
-      isShaft ? 'vertical_shaft' : 'tunnel'
-    );
-    const otherStore = loadFieldMappingStore(
-      'TUNNEL',
-      isShaft ? 'tunnel' : 'vertical_shaft'
-    );
-    const allProjects = [...(store.projects || []), ...(otherStore.projects || [])];
-    const allRoundsMap = new Map<string, FieldExcavationRound>();
-    for (const r of [...(store.rounds || []), ...(otherStore.rounds || [])]) {
-      if (!allRoundsMap.has(r.id)) allRoundsMap.set(r.id, r);
-    }
-    const allRounds = Array.from(allRoundsMap.values());
-    const combinedRemembered: FieldRememberedRockItem[] = [
-      ...(store.rememberedRocks || []),
-      ...(otherStore.rememberedRocks || []),
-    ];
-
-    const projNameLower = (dataset.projectName || '').trim().toLowerCase();
-    const locNameLower = (dataset.tunnelLocationName || '').trim().toLowerCase();
-
-    const matchedProject =
-      allProjects.find(
-        (p) => projNameLower && p.projectName.trim().toLowerCase() === projNameLower
-      ) || allProjects[0];
-
-    const matchedLoc =
-      matchedProject?.locations.find(
-        (l) => locNameLower && l.name.trim().toLowerCase() === locNameLower
-      ) ||
-      allProjects
-        .flatMap((p) => p.locations || [])
-        .find(
-          (l) => locNameLower && l.name.trim().toLowerCase() === locNameLower
-        );
-
-    const syntheticLocation: FieldTunnelLocationItem = matchedLoc || {
-      id: 'synthetic-loc',
-      name: dataset.tunnelLocationName || 'Heading',
-      shape: (dataset.tunnelShape as any) || (isShaft ? 'circular' : 'd_shaped'),
-      widthM: dataset.tunnelDiameterWidthM || dataset.shaftDiameterM || 8.0,
-      heightM: dataset.tunnelArchHeightM || 6.5,
-      wallHeightM: dataset.leftWallHeightM || 3.5,
-      crownRadiusM: (dataset.tunnelDiameterWidthM || 8.0) / 2,
-      defaultDriveAzimuth: dataset.pulls?.[0]?.driveAzimuthDeg ?? 45,
-      defaultExcavationMode: isShaft ? 'Vertical Shaft' : 'Drill & Blast',
-      defaultExcavationApproach:
-        dataset.shaftSubMode && dataset.shaftSubMode !== 'FULL_CIRCLE'
-          ? 'half_face'
-          : 'full_face',
-      undergroundSubMode: isShaft ? 'vertical_shaft' : 'tunnel',
-    };
-
-    // Collect logged FieldExcavationRound objects matching this location (and fallback from dataset.pulls)
-    const locRounds = matchedLoc
-      ? allRounds.filter(
-          (r) =>
-            r.locationId === matchedLoc.id ||
-            (matchedProject &&
-              r.projectId === matchedProject.id &&
-              (matchedProject.locations || []).length === 1)
-        )
-      : [];
-
-    const slots: MatchedPullSlot[] = [];
-    const usedRoundIds = new Set<string>();
-
-    // First match dataset.pulls against real FieldExcavationRound by linkedFieldRoundId / id
-    const datasetPulls = (dataset.pulls || []).filter((p) => p.status !== 'MISSING_GAP');
-    for (let i = 0; i < datasetPulls.length; i++) {
-      const dp = datasetPulls[i];
-      const byId = locRounds.find(
-        (r) =>
-          (dp.linkedFieldRoundId && r.id === dp.linkedFieldRoundId) ||
-          dp.id.endsWith(r.id)
-      );
-      if (byId) {
-        usedRoundIds.add(byId.id);
-        slots.push({
-          id: byId.id,
-          pullLabel: `Pull #${byId.roundNumber || i + 1}`,
-          fromRd: dp.fromRd,
-          toRd: dp.toRd,
-          round: byId,
-        });
-      }
-    }
-
-    // Also include any newly logged FieldExcavationRound entries in this location not yet in dataset.pulls
-    let cursor = dataset.viewFromRd ?? 0;
-    for (let i = 0; i < locRounds.length; i++) {
-      const r = locRounds[i];
-      if (usedRoundIds.has(r.id)) continue;
-      const interval = resolvePullInterval(r, cursor);
-      cursor = interval.toRd;
-      slots.push({
-        id: r.id,
-        pullLabel: `Pull #${r.roundNumber || slots.length + 1}`,
-        fromRd: interval.fromRd,
-        toRd: interval.toRd,
-        round: r,
-      });
-    }
-
-    slots.sort((a, b) => a.fromRd - b.fromRd);
-
-    return {
-      locationItem: syntheticLocation,
-      matchedPulls: slots,
-      rememberedRocks: combinedRemembered,
-    };
-  }, [dataset, isShaft, refreshTick]);
+  const stripSourceData = useMemo(
+    () => resolveContinuousStripSourceData(dataset),
+    [dataset, refreshTick]
+  );
+  const {
+    locationItem,
+    matchedPulls,
+    rememberedRocks,
+    sampleRound,
+    faceGeom,
+    isVerticalShaft,
+    hasShaftSn,
+    leftWallLenM,
+    crownLenM,
+    rightWallLenM,
+    shaftSnLenM,
+    totalPerimM,
+  } = stripSourceData;
 
   // Determine actual logged pull boundaries
   const minLoggedRd = useMemo(() => {
@@ -332,130 +163,6 @@ export const ContinuousReadOnlyStripLogView: React.FC<ContinuousReadOnlyStripLog
     };
   }, [rangeMode, minLoggedRd, maxLoggedRd, userFromInput, userToInput, dataset.viewFromRd, dataset.viewToRd]);
 
-  // Visible pulls within chosen RD window
-  const visiblePulls = useMemo(() => {
-    return matchedPulls.filter((p) => p.toRd > startRd && p.fromRd < endRd);
-  }, [matchedPulls, startRd, endRd]);
-
-  const handleSelectPreset = (mode: 'logged' | 'padded' | 'all') => {
-    setRangeMode(mode);
-    let newStart = minLoggedRd;
-    let newEnd = maxLoggedRd;
-    if (mode === 'logged') {
-      newStart = minLoggedRd;
-      newEnd = maxLoggedRd;
-    } else if (mode === 'padded') {
-      newStart = Math.max(0, Number((minLoggedRd - 2.5).toFixed(2)));
-      newEnd = Number((maxLoggedRd + 2.5).toFixed(2));
-    } else if (mode === 'all') {
-      newStart = Math.min(minLoggedRd, dataset.viewFromRd ?? minLoggedRd);
-      newEnd = Math.max(maxLoggedRd, dataset.viewToRd ?? maxLoggedRd, newStart + 0.5);
-    }
-    setUserFromInput(String(newStart));
-    setUserToInput(String(newEnd));
-    if (onUpdateDataset) {
-      onUpdateDataset({
-        ...dataset,
-        viewFromRd: newStart,
-        viewToRd: newEnd,
-      });
-    }
-  };
-
-  const handleApplyCustomRange = (fromStr: string, toStr: string) => {
-    const f = parseFloat(fromStr);
-    const t = parseFloat(toStr);
-    if (!isNaN(f) && !isNaN(t) && t > f) {
-      setRangeMode('custom');
-      setUserFromInput(String(f));
-      setUserToInput(String(t));
-      if (onUpdateDataset) {
-        onUpdateDataset({
-          ...dataset,
-          viewFromRd: f,
-          viewToRd: t,
-        });
-      }
-    }
-  };
-
-  // Perimeter zone dimensions (matching FieldUnfoldedMonochromeSketchSvg)
-  const sampleRound = matchedPulls[0]?.round || ({
-    id: 'ref-round',
-    locationId: locationItem.id,
-    projectId: matchedPulls[0]?.round?.projectId || 'ref-proj',
-    roundNumber: 1,
-    pullLengthMeters: 3.0,
-    undergroundSubMode: isShaft ? 'vertical_shaft' : 'tunnel',
-    lithologyStrokes: [],
-    jointTraces: [],
-    dipPlaneSurfaces: [],
-    structuralFeatures: [],
-    waterMarks: [],
-    discontinuitySets: {} as any,
-    tunnelDriveDirection: dataset.pulls?.[0]?.driveAzimuthDeg ?? 45,
-  } as FieldExcavationRound);
-
-  const faceGeom = computePanelCanvasGeometry('face', locationItem, sampleRound);
-  const isVerticalShaft = isShaft || isVerticalShaftLocation(locationItem);
-  const activeShaftPanels = isVerticalShaft ? getActiveVerticalShaftPanels(sampleRound) : [];
-  const hasShaftSn = isVerticalShaft && activeShaftPanels.includes('shaft_sn');
-
-  const leftWallLenM = faceGeom.hasLeftWall
-    ? Math.max(0.5, faceGeom.leftWallLengthM || faceGeom.splHeightM || 3.5)
-    : 0;
-  const crownLenM = faceGeom.hasCrown
-    ? Math.max(0.5, faceGeom.crownLengthM || locationItem.widthM || 7.5)
-    : 0;
-  const rightWallLenM = faceGeom.hasRightWall
-    ? Math.max(0.5, faceGeom.rightWallLengthM || faceGeom.splHeightM || 3.5)
-    : 0;
-  const shaftSnLenM = hasShaftSn
-    ? Math.max(0.5, faceGeom.splHeightM || 3.5)
-    : 0;
-  const totalPerimM = Math.max(
-    1,
-    leftWallLenM + crownLenM + rightWallLenM + shaftSnLenM
-  );
-
-  // SVG Layout geometry:
-  // Top side = Pull Reference Line
-  // Middle = Unfolded Continuous Strip (Left -> Right = fromRd -> toRd, Top -> Bottom = Perimeter)
-  // Bottom side = Each 1-meter Reference Line
-  const marginLeft = 108;
-  const marginRight = 36;
-  const stripTopY = 58;
-  const stripBottomPad = 52;
-  const perimPxPerM = Math.max(24, Math.min(48, pxPerMeter * 0.56));
-  const stripH = Math.round(totalPerimM * perimPxPerM);
-  const plotW = Math.max(680, Math.round(totalSpanM * pxPerMeter));
-  const svgW = marginLeft + plotW + marginRight;
-  const svgH = stripTopY + stripH + stripBottomPad;
-
-  const rdToX = (rd: number) =>
-    marginLeft + ((rd - startRd) / totalSpanM) * plotW;
-
-  const leftWallH = (leftWallLenM / totalPerimM) * stripH;
-  const crownH = (crownLenM / totalPerimM) * stripH;
-  const rightWallH = (rightWallLenM / totalPerimM) * stripH;
-  const shaftSnH = (shaftSnLenM / totalPerimM) * stripH;
-
-  const leftWallTopY = stripTopY;
-  const crownTopY = leftWallTopY + leftWallH;
-  const rightWallTopY = crownTopY + crownH;
-  const shaftSnTopY = rightWallTopY + rightWallH;
-
-  const meterTicks = useMemo(() => {
-    const list: number[] = [];
-    const firstM = Math.ceil(startRd);
-    const lastM = Math.floor(endRd);
-    const step = totalSpanM > 120 ? 5 : totalSpanM > 60 ? 2 : 1;
-    for (let m = firstM; m <= lastM; m += step) {
-      list.push(m);
-    }
-    return list;
-  }, [startRd, endRd, totalSpanM]);
-
   const handleRefreshSync = () => {
     setRefreshTick((v) => v + 1);
     if (onUpdateDataset) {
@@ -493,898 +200,248 @@ export const ContinuousReadOnlyStripLogView: React.FC<ContinuousReadOnlyStripLog
     }
   };
 
-  const handleFitSpan = () => {
-    const availW = Math.max(760, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 180);
-    const ideal = Math.max(24, Math.min(120, Math.round(availW / Math.max(1, totalSpanM))));
-    setPxPerMeter(ideal);
-  };
+  // SVG Layout geometry:
+  // Top side = Pull Reference Line
+  // Middle = Unfolded Continuous Strip (Left -> Right = fromRd -> toRd, Top -> Bottom = Perimeter)
+  // Bottom side = Each 1-meter Reference Line
+  const marginLeft = 108;
+  const marginRight = 36;
+  const stripTopY = 58;
+  const stripBottomPad = 52;
+  const basePxPerM = 64;
+  const perimPxPerM = 36;
+  const stripH = Math.round(totalPerimM * perimPxPerM);
+  const plotW = Math.max(680, Math.round(totalSpanM * basePxPerM));
+  const svgW = marginLeft + plotW + marginRight;
+  const svgH = stripTopY + stripH + stripBottomPad;
 
-  const applyAnchoredZoom = (nextPx: number, anchorClientX?: number) => {
-    const clamped = Math.max(20, Math.min(240, Math.round(nextPx)));
-    if (clamped === pxPerMeterRef.current) return;
-    const svgEl = svgRef.current;
-    const el = scrollContainerRef.current;
-    if (svgEl && el) {
-      const svgRect = svgEl.getBoundingClientRect();
-      const targetClientX =
-        anchorClientX !== undefined
-          ? anchorClientX
-          : el.getBoundingClientRect().left + el.clientWidth / 2;
-      const fracX = (targetClientX - svgRect.left - marginLeft) / Math.max(1, plotW);
-      pendingZoomAnchorRef.current = { fracX, clientX: targetClientX };
+  const rdToX = (rd: number) =>
+    marginLeft + ((rd - startRd) / totalSpanM) * plotW;
+
+  const leftWallH = (leftWallLenM / totalPerimM) * stripH;
+  const crownH = (crownLenM / totalPerimM) * stripH;
+  const rightWallH = (rightWallLenM / totalPerimM) * stripH;
+  const shaftSnH = (shaftSnLenM / totalPerimM) * stripH;
+
+  const leftWallTopY = stripTopY;
+  const crownTopY = leftWallTopY + leftWallH;
+  const rightWallTopY = crownTopY + crownH;
+  const shaftSnTopY = rightWallTopY + rightWallH;
+
+  const meterTicks = useMemo(() => {
+    const list: number[] = [];
+    const firstM = Math.ceil(startRd);
+    const lastM = Math.floor(endRd);
+    const step = totalSpanM > 120 ? 5 : totalSpanM > 60 ? 2 : 1;
+    for (let m = firstM; m <= lastM; m += step) {
+      list.push(m);
     }
-    setPxPerMeter(clamped);
+    return list;
+  }, [startRd, endRd, totalSpanM]);
+
+  const clampViewPan = (panX: number, panY: number, zoom: number) => {
+    const el = scrollContainerRef.current;
+    const cw = el?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1200);
+    const ch = el?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 700);
+    const minVisible = 72;
+    const scaledW = svgW * zoom;
+    const scaledH = svgH * zoom;
+    const minX = minVisible - scaledW;
+    const maxX = cw - minVisible;
+    const minY = minVisible - scaledH;
+    const maxY = ch - minVisible;
+    return {
+      panX: Math.max(minX, Math.min(maxX, panX)),
+      panY: Math.max(minY, Math.min(maxY, panY)),
+    };
   };
 
-  useLayoutEffect(() => {
-    const anchor = pendingZoomAnchorRef.current;
+  const handleFitSpan = () => {
     const el = scrollContainerRef.current;
-    const svgEl = svgRef.current;
-    if (!anchor || !el || !svgEl) return;
-    pendingZoomAnchorRef.current = null;
-    const svgRect = svgEl.getBoundingClientRect();
-    const curX = svgRect.left + marginLeft + anchor.fracX * plotW;
-    el.scrollLeft = Math.max(0, el.scrollLeft + (curX - anchor.clientX));
-  }, [plotW, marginLeft]);
+    const cw = el?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth - 64 : 1100);
+    const ch = el?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight - 200 : 560);
+    const fitZoom = Math.max(
+      0.1,
+      Math.min(2.5, Math.min((cw - 32) / Math.max(1, svgW), (ch - 32) / Math.max(1, svgH)))
+    );
+    const panX = (cw - svgW * fitZoom) / 2;
+    const panY = (ch - svgH * fitZoom) / 2;
+    setViewTransform({ zoom: Number(fitZoom.toFixed(4)), panX, panY });
+  };
 
-  // Native non-passive touch pan (1 finger), pinch zoom (2 fingers) & trackpad Ctrl+wheel zoom
+  // Auto-fit on first mount or dataset change
+  useLayoutEffect(() => {
+    const key = `${dataset.id}-${svgW}-${svgH}`;
+    if (didInitFitRef.current === key) return;
+    const el = scrollContainerRef.current;
+    if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) return;
+    didInitFitRef.current = key;
+    handleFitSpan();
+  }, [dataset.id, svgW, svgH]);
+
+  const applyAnchoredZoom = (
+    nextZoomRaw: number,
+    anchorClientX?: number,
+    anchorClientY?: number,
+    deltaPanX = 0,
+    deltaPanY = 0
+  ) => {
+    const el = scrollContainerRef.current;
+    const rect = el?.getBoundingClientRect();
+    const prev = viewTransformRef.current;
+    const nextZoom = Math.max(0.1, Math.min(6.0, Number(nextZoomRaw.toFixed(4))));
+
+    const cx =
+      anchorClientX !== undefined && rect
+        ? anchorClientX - rect.left
+        : (rect?.width || 800) / 2;
+    const cy =
+      anchorClientY !== undefined && rect
+        ? anchorClientY - rect.top
+        : (rect?.height || 500) / 2;
+
+    const worldX = (cx - prev.panX) / Math.max(0.05, prev.zoom);
+    const worldY = (cy - prev.panY) / Math.max(0.05, prev.zoom);
+    const rawPanX = cx - worldX * nextZoom + deltaPanX;
+    const rawPanY = cy - worldY * nextZoom + deltaPanY;
+    const clamped = clampViewPan(rawPanX, rawPanY, nextZoom);
+    const nextState = { zoom: nextZoom, panX: clamped.panX, panY: clamped.panY };
+    viewTransformRef.current = nextState;
+    setViewTransform(nextState);
+  };
+
+  // Non-passive mouse wheel & trackpad pinch-zoom anchored at cursor
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
 
-    const touchState = {
-      mode: 'none' as 'none' | 'pan' | 'pinch',
-      startX: 0,
-      startY: 0,
-      scrollLeft: 0,
-      scrollTop: 0,
-      maxDist: 0,
-      startDist: 0,
-      startPx: 64,
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.shiftKey || (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.2)) {
+        const prev = viewTransformRef.current;
+        const dx = e.shiftKey && e.deltaX === 0 ? -e.deltaY : -e.deltaX;
+        const dy = e.shiftKey ? 0 : -e.deltaY;
+        const clamped = clampViewPan(prev.panX + dx, prev.panY + dy, prev.zoom);
+        const nextState = { ...prev, panX: clamped.panX, panY: clamped.panY };
+        viewTransformRef.current = nextState;
+        setViewTransform(nextState);
+        return;
+      }
+
+      const factor =
+        e.ctrlKey || e.metaKey
+          ? Math.exp(-e.deltaY * 0.012)
+          : e.deltaY < 0
+          ? 1.14
+          : 1 / 1.14;
+      applyAnchoredZoom(viewTransformRef.current.zoom * factor, e.clientX, e.clientY);
     };
 
-    const getDist = (t1: Touch, t2: Touch) =>
-      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [svgW, svgH]);
 
-    const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length === 2) {
-        const d = getDist(e.touches[0], e.touches[1]);
-        touchState.mode = 'pinch';
-        touchState.startDist = Math.max(10, d);
-        touchState.startPx = pxPerMeterRef.current;
-        touchState.maxDist = 999;
+  // Unified window-level Pointer Events for 1-finger move, 2-finger pinch-zoom + move, and mouse drag
+  useEffect(() => {
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!activePointersRef.current.has(e.pointerId)) return;
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointersRef.current.size >= 2 && pinchStateRef.current) {
+        const pts = Array.from(activePointersRef.current.values());
+        const p1 = pts[0];
+        const p2 = pts[1];
+        const currDist = Math.max(8, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+        const currMidX = (p1.x + p2.x) / 2;
+        const currMidY = (p1.y + p2.y) / 2;
+        const ps = pinchStateRef.current;
+
+        const factor = currDist / Math.max(8, ps.prevDist);
+        const deltaPanX = currMidX - ps.prevMidX;
+        const deltaPanY = currMidY - ps.prevMidY;
+        ps.prevDist = currDist;
+        ps.prevMidX = currMidX;
+        ps.prevMidY = currMidY;
         didRecentDragRef.current = true;
-      } else if (e.touches.length === 1) {
-        const t = e.touches[0];
-        touchState.mode = 'pan';
-        touchState.startX = t.clientX;
-        touchState.startY = t.clientY;
-        touchState.scrollLeft = el.scrollLeft;
-        touchState.scrollTop = el.scrollTop;
-        touchState.maxDist = 0;
-        didRecentDragRef.current = false;
-      }
-    };
 
-    const onTouchMove = (e: TouchEvent) => {
-      if (touchState.mode === 'pinch' && e.touches.length === 2) {
-        e.preventDefault();
-        const t1 = e.touches[0];
-        const t2 = e.touches[1];
-        const d = getDist(t1, t2);
-        const midX = (t1.clientX + t2.clientX) / 2;
-        const nextPx = Math.max(
-          20,
-          Math.min(240, Math.round(touchState.startPx * (d / touchState.startDist)))
+        applyAnchoredZoom(
+          viewTransformRef.current.zoom * factor,
+          currMidX,
+          currMidY,
+          deltaPanX,
+          deltaPanY
         );
-        const svgEl = svgRef.current;
-        if (svgEl && nextPx !== pxPerMeterRef.current) {
-          const svgRect = svgEl.getBoundingClientRect();
-          const curPlotW = Math.max(680, Math.round(totalSpanM * pxPerMeterRef.current));
-          pendingZoomAnchorRef.current = {
-            fracX: (midX - svgRect.left - marginLeft) / Math.max(1, curPlotW),
-            clientX: midX,
-          };
-          setPxPerMeter(nextPx);
-        }
-      } else if (touchState.mode === 'pan' && e.touches.length === 1) {
-        const t = e.touches[0];
-        const dx = t.clientX - touchState.startX;
-        const dy = t.clientY - touchState.startY;
-        const dist = Math.hypot(dx, dy);
-        if (dist > touchState.maxDist) touchState.maxDist = dist;
-        if (touchState.maxDist > 5) {
-          e.preventDefault();
+        return;
+      }
+
+      if (activePointersRef.current.size === 1 && singleDragRef.current?.pointerId === e.pointerId) {
+        const drag = singleDragRef.current;
+        const dx = e.clientX - drag.prevX;
+        const dy = e.clientY - drag.prevY;
+        drag.prevX = e.clientX;
+        drag.prevY = e.clientY;
+        drag.totalDist += Math.hypot(dx, dy);
+        if (drag.totalDist > 5) {
           didRecentDragRef.current = true;
-          el.scrollLeft = Math.max(0, touchState.scrollLeft - dx);
-          el.scrollTop = Math.max(0, touchState.scrollTop - dy);
+          const prev = viewTransformRef.current;
+          const clamped = clampViewPan(prev.panX + dx, prev.panY + dy, prev.zoom);
+          const nextState = { ...prev, panX: clamped.panX, panY: clamped.panY };
+          viewTransformRef.current = nextState;
+          setViewTransform(nextState);
         }
       }
     };
 
-    const onTouchEnd = (e: TouchEvent) => {
-      if (e.touches.length === 1) {
-        const t = e.touches[0];
-        touchState.mode = 'pan';
-        touchState.startX = t.clientX;
-        touchState.startY = t.clientY;
-        touchState.scrollLeft = el.scrollLeft;
-        touchState.scrollTop = el.scrollTop;
-      } else if (e.touches.length === 0) {
-        if (touchState.maxDist > 6) {
+    const handlePointerUpOrCancel = (e: PointerEvent) => {
+      if (!activePointersRef.current.has(e.pointerId)) return;
+      activePointersRef.current.delete(e.pointerId);
+
+      if (activePointersRef.current.size >= 2) {
+        const pts = Array.from(activePointersRef.current.values());
+        pinchStateRef.current = {
+          prevDist: Math.max(8, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
+          prevMidX: (pts[0].x + pts[1].x) / 2,
+          prevMidY: (pts[0].y + pts[1].y) / 2,
+        };
+      } else if (activePointersRef.current.size === 1) {
+        pinchStateRef.current = null;
+        const [remId, remPos] = Array.from(activePointersRef.current.entries())[0];
+        singleDragRef.current = {
+          pointerId: remId,
+          prevX: remPos.x,
+          prevY: remPos.y,
+          totalDist: 10,
+        };
+      } else {
+        pinchStateRef.current = null;
+        const wasDrag = didRecentDragRef.current;
+        singleDragRef.current = null;
+        setIsDraggingPan(false);
+        if (wasDrag) {
           setTimeout(() => {
             didRecentDragRef.current = false;
           }, 90);
         } else {
           didRecentDragRef.current = false;
         }
-        touchState.mode = 'none';
       }
     };
 
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      const nextPx = Math.max(20, Math.min(240, Math.round(pxPerMeterRef.current * factor)));
-      const svgEl = svgRef.current;
-      if (svgEl && nextPx !== pxPerMeterRef.current) {
-        const svgRect = svgEl.getBoundingClientRect();
-        const curPlotW = Math.max(680, Math.round(totalSpanM * pxPerMeterRef.current));
-        pendingZoomAnchorRef.current = {
-          fracX: (e.clientX - svgRect.left - marginLeft) / Math.max(1, curPlotW),
-          clientX: e.clientX,
-        };
-        setPxPerMeter(nextPx);
-      }
-    };
-
-    el.addEventListener('touchstart', onTouchStart, { passive: true });
-    el.addEventListener('touchmove', onTouchMove, { passive: false });
-    el.addEventListener('touchend', onTouchEnd, { passive: true });
-    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
-    el.addEventListener('wheel', onWheel, { passive: false });
-
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUpOrCancel);
+    window.addEventListener('pointercancel', handlePointerUpOrCancel);
     return () => {
-      el.removeEventListener('touchstart', onTouchStart);
-      el.removeEventListener('touchmove', onTouchMove);
-      el.removeEventListener('touchend', onTouchEnd);
-      el.removeEventListener('touchcancel', onTouchEnd);
-      el.removeEventListener('wheel', onWheel);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUpOrCancel);
+      window.removeEventListener('pointercancel', handlePointerUpOrCancel);
     };
-  }, [totalSpanM, marginLeft]);
+  }, [svgW, svgH]);
 
-  // Desktop mouse drag-to-pan across strip canvas
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      const p = mousePanRef.current;
-      const el = scrollContainerRef.current;
-      if (!p.active || !el) return;
-      const dx = e.clientX - p.startX;
-      const dy = e.clientY - p.startY;
-      const dist = Math.hypot(dx, dy);
-      if (dist > p.maxDist) p.maxDist = dist;
-      if (p.maxDist > 5) {
-        didRecentDragRef.current = true;
-      }
-      el.scrollLeft = Math.max(0, p.scrollLeft - dx);
-      el.scrollTop = Math.max(0, p.scrollTop - dy);
-    };
-    const handleMouseUp = () => {
-      if (!mousePanRef.current.active) return;
-      const moved = mousePanRef.current.maxDist > 6;
-      mousePanRef.current.active = false;
-      setIsDraggingPan(false);
-      if (moved) {
-        setTimeout(() => {
-          didRecentDragRef.current = false;
-        }, 90);
-      } else {
-        didRecentDragRef.current = false;
-      }
-    };
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, []);
 
-  // Helper to render one panel of one logged pull in horizontal orientation
-  // Exact 1:1 fidelity to FieldUnfoldedMonochromeSketchSvg rotated 90° clockwise:
-  //   X = Start (fromRd) -> Face (toRd)
-  //   Y = Left INV -> Left SPL -> Crown -> Right SPL -> Right INV (or Shaft 0° -> 360°)
-  const renderHorizontalPullPanel = (
-    slot: MatchedPullSlot,
-    slotIdx: number,
-    panel: FieldPanelId,
-    panelTopY: number,
-    panelH: number,
-    panelGeom: { boxX: number; boxY: number; boxW: number; boxH: number },
-    xPullStart: number,
-    pullW: number,
-    patPrefix: string
-  ) => {
-    if (panelH <= 1 || pullW <= 1) return null;
-    const round = slot.round;
-    const pullM = Math.max(0.2, round.pullLengthMeters || slot.toRd - slot.fromRd || 3.0);
-    const wallHeightM = locationItem.wallHeightM || locationItem.heightM * 0.58;
-    const widthM = locationItem.widthM || 8.0;
-    const shaftArcLenM = Number(((Math.PI * Math.max(1, widthM)) / 4).toFixed(2));
-    const crownSpanM = Math.max(0.5, computeCrownLengthMeters(locationItem) || widthM);
-
-    const toNormSxSy = (pt: FieldPoint2D, clamped = true): { sx: number; sy: number } => {
-      const rawU = (pt.x - panelGeom.boxX) / Math.max(1, panelGeom.boxW);
-      const rawV = (pt.y - panelGeom.boxY) / Math.max(1, panelGeom.boxH);
-      const u = clamped ? Math.max(0.002, Math.min(0.998, rawU)) : rawU;
-      const v = clamped ? Math.max(0.002, Math.min(0.998, rawV)) : rawV;
-
-      if (
-        isVerticalShaft &&
-        (panel === 'left_wall' ||
-          panel === 'crown' ||
-          panel === 'right_wall' ||
-          panel === 'shaft_sn')
-      ) {
-        return { sx: u, sy: v };
-      }
-      if (panel === 'left_wall') {
-        return { sx: 1 - v, sy: 1 - u };
-      }
-      if (panel === 'crown') {
-        return { sx: u, sy: v };
-      }
-      // right_wall / shaft_sn
-      return { sx: v, sy: u };
-    };
-
-    const mapPtHoriz = (pt: FieldPoint2D, clamped = true): FieldPoint2D => {
-      const { sx, sy } = toNormSxSy(pt, clamped);
-      return {
-        x: Number((xPullStart + (1 - sy) * pullW).toFixed(1)),
-        y: Number((panelTopY + sx * panelH).toFixed(1)),
-      };
-    };
-
-    const dispGeom = computeDisplayPanelGeometry(panel, locationItem, round, 'field_canvas');
-    const isHorizOrig = isVerticalShaft || panel === 'crown';
-    const sxScale = isHorizOrig
-      ? pullW / Math.max(1, panelGeom.boxH)
-      : pullW / Math.max(1, panelGeom.boxW);
-    const syScale = isHorizOrig
-      ? panelH / Math.max(1, panelGeom.boxW)
-      : panelH / Math.max(1, panelGeom.boxH);
-    const dispScale =
-      dispGeom && dispGeom.pxPerMeter
-        ? perimPxPerM / Math.max(1, dispGeom.pxPerMeter)
-        : 0;
-    const scaleRadius = Math.max(0.2, Math.min(1.6, Math.max(sxScale, syScale, dispScale)));
-
-    const strokes = (round.lithologyStrokes || [])
-      .filter((s) => s.panel === panel)
-      .map((s) => {
-        const rawStrokePoly =
-          s.polygon && s.polygon.length >= 3 ? s.polygon : s.points;
-        const isStrokeClosed =
-          Boolean(s.isClosed) ||
-          Boolean(s.polygon && s.polygon.length >= 3) ||
-          (rawStrokePoly.length >= 3 &&
-            Math.hypot(
-              rawStrokePoly[0].x - rawStrokePoly[rawStrokePoly.length - 1].x,
-              rawStrokePoly[0].y - rawStrokePoly[rawStrokePoly.length - 1].y
-            ) < 48);
-        const origRadius = s.brushRadius || 24;
-        const rawPanelStrokeW =
-          origRadius <= 8 ? Math.max(2, origRadius) : origRadius * 2;
-        return {
-          ...s,
-          isClosed: isStrokeClosed,
-          points: s.points.map((p) => mapPtHoriz(p, false)),
-          polygon: s.polygon ? s.polygon.map((p) => mapPtHoriz(p, false)) : undefined,
-          brushRadius: Math.max(2, Number((origRadius * scaleRadius).toFixed(1))),
-          effectiveStrokeW: Math.max(
-            2,
-            Number((rawPanelStrokeW * scaleRadius).toFixed(1))
-          ),
-          bandThicknessPx: s.bandThicknessPx
-            ? Math.max(4, Number((s.bandThicknessPx * scaleRadius).toFixed(1)))
-            : undefined,
-        };
-      });
-
-    const planes = (round.dipPlaneSurfaces || [])
-      .filter((p) => p.panel === panel)
-      .map((p) => {
-        const baseOutline =
-          p.outlinePolygon && p.outlinePolygon.length >= 3
-            ? p.outlinePolygon
-            : buildDipSurfaceOutlineAndCentroid(p.points, p.brushRadius).outlinePolygon;
-        return {
-          ...p,
-          points: p.points.map((pt) => mapPtHoriz(pt, true)),
-          outlinePolygon: baseOutline.map((pt) => mapPtHoriz(pt, true)),
-          brushRadius: Math.max(4, Number((p.brushRadius * scaleRadius).toFixed(1))),
-        };
-      });
-
-    const features = (round.structuralFeatures || [])
-      .filter((f) => f.panel === panel)
-      .map((f) => ({ ...f, points: f.points.map((pt) => mapPtHoriz(pt, true)) }));
-
-    const directTraces: FieldJointTrace[] = (round.jointTraces || [])
-      .filter((t) => t.panel === panel)
-      .map((t) => {
-        if (t.metricPoints && t.metricPoints.length >= 2) {
-          const mappedPoints = t.metricPoints.map((mp) => {
-            let sx = 0;
-            let sy = 0;
-            if (isVerticalShaft) {
-              sx = Math.max(0, Math.min(1, mp.x / Math.max(0.1, shaftArcLenM)));
-              sy = Math.max(0, Math.min(1, (pullM - mp.y) / pullM));
-            } else if (panel === 'left_wall') {
-              sx = Math.max(0, Math.min(1, mp.y / Math.max(0.1, wallHeightM)));
-              sy = Math.max(0, Math.min(1, (pullM - mp.x) / pullM));
-            } else if (panel === 'crown') {
-              sx = Math.max(0, Math.min(1, mp.x / crownSpanM));
-              sy = Math.max(0, Math.min(1, (pullM - mp.y) / pullM));
-            } else {
-              sx = Math.max(
-                0,
-                Math.min(1, (wallHeightM - mp.y) / Math.max(0.1, wallHeightM))
-              );
-              sy = Math.max(0, Math.min(1, (pullM - mp.x) / pullM));
-            }
-            return {
-              x: Number((xPullStart + (1 - sy) * pullW).toFixed(1)),
-              y: Number((panelTopY + sx * panelH).toFixed(1)),
-            };
-          });
-          return { ...t, points: mappedPoints };
-        }
-        return { ...t, points: t.points.map((pt) => mapPtHoriz(pt, true)) };
-      });
-
-    // Include 3D plane-projection cuts when show3DPlanePreview is enabled on that round
-    const projectedFaceTraces: FieldJointTrace[] = [];
-    if (
-      Boolean(round.show3DPlanePreview) &&
-      (panel === 'left_wall' || panel === 'crown' || panel === 'right_wall')
-    ) {
-      const faceTraces = (round.jointTraces || []).filter(
-        (t) => t.panel === 'face' && !t.isProjectedCut && t.points && t.points.length >= 2
-      );
-      const rFaceGeom = computePanelCanvasGeometry('face', locationItem, round);
-      const spatialGeom: TunnelSpatialGeometry = {
-        widthM: locationItem.widthM,
-        heightM: locationItem.heightM,
-        wallHeightM: locationItem.wallHeightM || locationItem.heightM * 0.58,
-        pullLengthM: pullM,
-        driveAzimuthDeg: round.tunnelDriveDirection || 0,
-        tunnelShape: locationItem.shape as any,
-        mappingDomain: locationItem.mappingDomain,
-        hasLeftWall: rFaceGeom.hasLeftWall,
-        hasRightWall: rFaceGeom.hasRightWall,
-        hasCrown: rFaceGeom.hasCrown,
-      };
-      const archTable = computeRoofArchArcLengthTable(spatialGeom);
-      for (const ft of faceTraces) {
-        if (typeof ft.dipDirection !== 'number' || typeof ft.dipAmount !== 'number') continue;
-        if (ft.enabledCutPanels?.[panel] === false) continue;
-        if (
-          (round.jointTraces || []).some(
-            (existing) =>
-              existing.isProjectedCut &&
-              existing.projectedFromId === ft.id &&
-              existing.panel === panel
-          )
-        ) {
-          continue;
-        }
-        const anchor = deriveAnchorPointFromPoints(ft.points, 'face', spatialGeom);
-        const plane = constructJointPlane(
-          ft.dipDirection,
-          ft.dipAmount,
-          anchor,
-          spatialGeom.driveAzimuthDeg
-        );
-        const inter = calculatePlaneSurfaceIntersections(plane, spatialGeom, 'face');
-        const mapSxSyToHoriz = (sx: number, sy: number): FieldPoint2D => ({
-          x: Number((xPullStart + (1 - sy) * pullW).toFixed(1)),
-          y: Number((panelTopY + sx * panelH).toFixed(1)),
-        });
-
-        if (panel === 'left_wall' && inter.leftWall && inter.leftWall.lengthM > 0.05) {
-          const seg = inter.leftWall;
-          projectedFaceTraces.push({
-            ...ft,
-            id: `proj-${round.id}-${panel}-${ft.id}`,
-            panel,
-            points: [
-              mapSxSyToHoriz(
-                Math.max(0, Math.min(1, seg.p1.y / spatialGeom.wallHeightM)),
-                Math.max(0, Math.min(1, 1 - seg.p1.x / spatialGeom.pullLengthM))
-              ),
-              mapSxSyToHoriz(
-                Math.max(0, Math.min(1, seg.p2.y / spatialGeom.wallHeightM)),
-                Math.max(0, Math.min(1, 1 - seg.p2.x / spatialGeom.pullLengthM))
-              ),
-            ],
-            isProjectedCut: true,
-            projectedFromId: ft.id,
-          });
-        } else if (panel === 'crown' && inter.crown && inter.crown.lengthM > 0.05) {
-          if (inter.crown.curvedPoints && inter.crown.curvedPoints.length >= 2) {
-            const mapCrownPts = (pts: { x: number; y: number; arcU?: number }[]) =>
-              pts.map((cp) =>
-                mapSxSyToHoriz(
-                  Math.max(0, Math.min(1, cp.arcU ?? archTable.yToArcU(cp.y))),
-                  Math.max(0, Math.min(1, 1 - cp.x / spatialGeom.pullLengthM))
-                )
-              );
-            projectedFaceTraces.push({
-              ...ft,
-              id: `proj-${round.id}-${panel}-${ft.id}`,
-              panel,
-              points: mapCrownPts(inter.crown.curvedPoints),
-              isProjectedCut: true,
-              projectedFromId: ft.id,
-            });
-            if (inter.crown.secondaryCurvedSegments) {
-              inter.crown.secondaryCurvedSegments.forEach((sec, secIdx) => {
-                if (sec.points2D.length >= 2) {
-                  projectedFaceTraces.push({
-                    ...ft,
-                    id: `proj-${round.id}-${panel}-${ft.id}-s${secIdx}`,
-                    panel,
-                    points: mapCrownPts(sec.points2D),
-                    isProjectedCut: true,
-                    projectedFromId: ft.id,
-                  });
-                }
-              });
-            }
-          } else {
-            const seg = inter.crown;
-            projectedFaceTraces.push({
-              ...ft,
-              id: `proj-${round.id}-${panel}-${ft.id}`,
-              panel,
-              points: [
-                mapSxSyToHoriz(
-                  Math.max(0, Math.min(1, archTable.yToArcU(seg.p1.y))),
-                  Math.max(0, Math.min(1, 1 - seg.p1.x / spatialGeom.pullLengthM))
-                ),
-                mapSxSyToHoriz(
-                  Math.max(0, Math.min(1, archTable.yToArcU(seg.p2.y))),
-                  Math.max(0, Math.min(1, 1 - seg.p2.x / spatialGeom.pullLengthM))
-                ),
-              ],
-              isProjectedCut: true,
-              projectedFromId: ft.id,
-            });
-          }
-        } else if (panel === 'right_wall' && inter.rightWall && inter.rightWall.lengthM > 0.05) {
-          const seg = inter.rightWall;
-          projectedFaceTraces.push({
-            ...ft,
-            id: `proj-${round.id}-${panel}-${ft.id}`,
-            panel,
-            points: [
-              mapSxSyToHoriz(
-                Math.max(0, Math.min(1, 1 - seg.p1.y / spatialGeom.wallHeightM)),
-                Math.max(0, Math.min(1, 1 - seg.p1.x / spatialGeom.pullLengthM))
-              ),
-              mapSxSyToHoriz(
-                Math.max(0, Math.min(1, 1 - seg.p2.y / spatialGeom.wallHeightM)),
-                Math.max(0, Math.min(1, 1 - seg.p2.x / spatialGeom.pullLengthM))
-              ),
-            ],
-            isProjectedCut: true,
-            projectedFromId: ft.id,
-          });
-        }
-      }
-    }
-
-    const traces = [...directTraces, ...projectedFaceTraces];
-    const waters = (round.waterMarks || [])
-      .filter((w) => w.panel === panel)
-      .map((w) => ({
-        ...w,
-        points: w.points.map((pt) => mapPtHoriz(pt, true)),
-        brushRadius: Math.max(4, Number((w.brushRadius * scaleRadius).toFixed(1))),
-      }));
-
-    // Collect obstacles for collision-free inline joint trace labels
-    const obstacles: { x: number; y: number; radius?: number }[] = [];
-    for (const f of features) {
-      for (const fp of f.points) {
-        obstacles.push({ x: fp.x, y: fp.y, radius: 14 });
-      }
-    }
-    for (const pl of planes) {
-      if (pl.points && pl.points.length > 0) {
-        const cx = pl.points.reduce((s, p) => s + p.x, 0) / pl.points.length;
-        const cy = pl.points.reduce((s, p) => s + p.y, 0) / pl.points.length;
-        obstacles.push({ x: cx, y: cy, radius: 18 });
-      }
-    }
-
-    const inlineLabels = computeTraceInlineLabelPlacements(traces, {
-      isVerticalShaft,
-      fontSize: 7.8,
-      extraObstacles: obstacles,
-      panelBounds: {
-        minX: xPullStart + 4,
-        maxX: xPullStart + pullW - 4,
-        minY: panelTopY + 4,
-        maxY: panelTopY + panelH - 4,
-      },
-    });
-
-    // Respect Heading & Benching clip bounds for each pull's panels
-    const benchCfg = getExcavationBenchConfig(round, locationItem);
-    let activeY = panelTopY;
-    let activeH = panelH;
-    if (benchCfg.hasBenchDivision && !isVerticalShaft) {
-      const benchFrac = Math.min(1, benchCfg.benchHeightM / Math.max(0.2, leftWallLenM));
-      const wallBenchH = panelH * benchFrac;
-      if (panel === 'left_wall') {
-        if (benchCfg.hatchZone === 'bench_bottom') {
-          activeY = panelTopY + wallBenchH;
-          activeH = Math.max(0, panelH - wallBenchH);
-        } else {
-          activeY = panelTopY;
-          activeH = wallBenchH;
-        }
-      } else if (panel === 'crown') {
-        if (benchCfg.hatchZone === 'heading_top') {
-          activeH = 0;
-        }
-      } else if (panel === 'right_wall') {
-        if (benchCfg.hatchZone === 'bench_bottom') {
-          activeY = panelTopY;
-          activeH = Math.max(0, panelH - wallBenchH);
-        } else {
-          activeY = panelTopY + Math.max(0, panelH - wallBenchH);
-          activeH = wallBenchH;
-        }
-      }
-    }
-
-    const clipId = `cstrip-clip-${slotIdx}-${panel}`;
-
-    return (
-      <g key={`${slot.id}-${panel}`}>
-        <defs>
-          <clipPath id={clipId}>
-            <rect
-              x={xPullStart}
-              y={activeY}
-              width={Math.max(0, pullW)}
-              height={Math.max(0, activeH)}
-            />
-          </clipPath>
-        </defs>
-
-        <g clipPath={`url(#${clipId})`}>
-          {/* 1. Lithology Fills & Vein/Foliation Bands */}
-          {strokes.map((st, idx) => {
-            if (st.points.length === 0 || st.mode === 'lithology_erase') return null;
-            const isBand = st.mode === 'vein_band' || st.mode === 'foliation_plane';
-            if (isBand) {
-              return (
-                <FieldVeinFoliationBandSvgElement
-                  key={st.id}
-                  stroke={st}
-                  round={round}
-                  rememberedRocks={rememberedRocks}
-                  colorMode={colorMode}
-                  isReportSheet={true}
-                  horizontalContinuousStrip={true}
-                  isVerticalShaft={isVerticalShaft}
-                />
-              );
-            }
-
-            const subsequentErases = strokes
-              .slice(idx + 1)
-              .filter((s) => s.mode === 'lithology_erase' && s.points.length > 0);
-            const maskId =
-              subsequentErases.length > 0
-                ? `cstrip-mask-${slotIdx}-${panel}-${st.id}`
-                : undefined;
-
-            const info = resolveRockDisplayInfo(st.rockType, rememberedRocks);
-            const patId = st.patternId || info.patternId;
-            const strokePoly =
-              st.polygon && st.polygon.length >= 3 ? st.polygon : st.points;
-            const d =
-              st.lineMode === 'linear'
-                ? strokePoly
-                    .map((p, pIdx) => `${pIdx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
-                    .join(' ')
-                : buildSmoothSvgPath(strokePoly);
-            const effectiveStrokeW =
-              st.effectiveStrokeW ??
-              Math.max(
-                2,
-                Math.round(
-                  st.brushRadius <= 8 ? Math.max(2, st.brushRadius) : st.brushRadius * 2
-                )
-              );
-            const isClosed = Boolean(st.isClosed);
-            const closedD = isClosed ? (d.endsWith('Z') || d.endsWith('z') ? d : `${d} Z`) : d;
-            const indivLithDens = Math.round(
-              st.symbolDensity ??
-                round.lithologyDensityByRock?.[st.rockType] ??
-                round.lithologyDensityByRock?.[patId] ??
-                round.lithologySymbolDensity ??
-                85
-            );
-            const indivLithAngle = Math.round(
-              st.patternAngleDeg ??
-                round.lithologyAngleByRock?.[st.rockType] ??
-                round.lithologyAngleByRock?.[patId] ??
-                round.lithologyPatternAngle ??
-                0
-            );
-            const altRocks =
-              st.alternatingRockIds && st.alternatingRockIds.length >= 2
-                ? st.alternatingRockIds
-                : st.alternateRockTypes && st.alternateRockTypes.length >= 2
-                ? st.alternateRockTypes
-                : null;
-            const patternUrlId = altRocks
-              ? `${patPrefix}-alt-${st.id}`
-              : indivLithAngle !== 0
-              ? `${patPrefix}-${patId}-d${indivLithDens}-a${indivLithAngle}`
-              : `${patPrefix}-${patId}-d${indivLithDens}`;
-            const customRockCol =
-              st.customColor ||
-              round.rockCustomColors?.[st.rockType] ||
-              round.lithologyColorByRock?.[st.rockType] ||
-              info.fillColor ||
-              info.color ||
-              '#fef08a';
-
-            return (
-              <g key={st.id}>
-                {maskId && (
-                  <defs>
-                    <mask
-                      id={maskId}
-                      maskUnits="userSpaceOnUse"
-                      x={Math.floor(xPullStart - 10)}
-                      y={0}
-                      width={Math.ceil(pullW + 20)}
-                      height={svgH}
-                    >
-                      <rect
-                        x={Math.floor(xPullStart - 10)}
-                        y={0}
-                        width={Math.ceil(pullW + 20)}
-                        height={svgH}
-                        fill="white"
-                      />
-                      {subsequentErases.map((er) => (
-                        <path
-                          key={er.id}
-                          d={buildSmoothSvgPath(er.points)}
-                          fill="none"
-                          stroke="black"
-                          strokeWidth={
-                            er.effectiveStrokeW ??
-                            (er.brushRadius <= 8
-                              ? Math.max(2, er.brushRadius)
-                              : er.brushRadius * 2)
-                          }
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      ))}
-                    </mask>
-                  </defs>
-                )}
-                {isClosed && (
-                  <>
-                    <path
-                      d={closedD}
-                      fill={colorMode === 'bw' ? '#ffffff' : customRockCol}
-                      fillOpacity={colorMode === 'bw' ? 1 : 0.88}
-                      stroke="none"
-                      mask={maskId ? `url(#${maskId})` : undefined}
-                    />
-                    <path
-                      d={closedD}
-                      fill={`url(#${patternUrlId})`}
-                      fillOpacity={0.92}
-                      stroke="none"
-                      mask={maskId ? `url(#${maskId})` : undefined}
-                    />
-                  </>
-                )}
-                {!altRocks && (
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke={colorMode === 'bw' ? '#ffffff' : customRockCol}
-                    strokeWidth={effectiveStrokeW}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    mask={maskId ? `url(#${maskId})` : undefined}
-                  />
-                )}
-                <path
-                  d={d}
-                  fill="none"
-                  stroke={`url(#${patternUrlId})`}
-                  strokeWidth={effectiveStrokeW}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  mask={maskId ? `url(#${maskId})` : undefined}
-                />
-              </g>
-            );
-          })}
-
-          {/* 2. Dip Plane Surfaces */}
-          {planes.map((pl) => (
-            <FieldDipSurfaceSvgElement
-              key={pl.id}
-              surface={pl}
-              colorMode={colorMode}
-              patternPrefix={patPrefix}
-            />
-          ))}
-
-          {/* 3. Structural Features */}
-          {features.map((feat) => (
-            <FieldStructuralFeatureSvgElement
-              key={feat.id}
-              feature={feat}
-              colorMode={colorMode}
-              tunnelDriveDirection={round.tunnelDriveDirection}
-              isCompactStrip={true}
-              horizontalContinuousStrip={true}
-              isVerticalShaft={isVerticalShaft}
-            />
-          ))}
-
-          {/* 4. Joint Traces with rotated perpendicular down-dip tick & inline labels */}
-          {traces.map((tr) => {
-            if (tr.points.length < 2) return null;
-            const d =
-              tr.lineMode === 'linear'
-                ? tr.points
-                    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
-                    .join(' ')
-                : buildSmoothSvgPath(tr.points);
-            const strokeColor =
-              colorMode === 'bw'
-                ? '#0f172a'
-                : FIELD_JOINT_GROUP_COLORS[tr.setId]?.stroke || '#0f172a';
-            const rawTrW = tr.strokeWidthPx ?? 2.6;
-            const trW = Math.max(0.95, Math.min(1.9, rawTrW * 0.45));
-            const lbl = inlineLabels[tr.id];
-            const showDipTick = tr.orientationMeasured !== false;
-            const { mid, ux: tickUx, uy: tickUy } = computeTraceScreenDipTickVector(
-              tr.points,
-              tr.panel,
-              tr.dipDirection,
-              round.tunnelDriveDirection,
-              { horizontalContinuousStrip: true, isVerticalShaft }
-            );
-            const tickLen = 7.5;
-            return (
-              <g key={tr.id}>
-                <path
-                  d={d}
-                  fill="none"
-                  stroke={strokeColor}
-                  strokeWidth={trW}
-                  strokeDasharray={
-                    tr.isProjectedCut
-                      ? tr.projectedSourceType === 'dip_surface'
-                        ? '4,3'
-                        : '5,3'
-                      : undefined
-                  }
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                {showDipTick && (
-                  <line
-                    x1={mid.x}
-                    y1={mid.y}
-                    x2={mid.x + tickUx * tickLen}
-                    y2={mid.y + tickUy * tickLen}
-                    stroke={strokeColor}
-                    strokeWidth="1.35"
-                  />
-                )}
-                {lbl && (
-                  <g
-                    transform={`translate(${lbl.x.toFixed(1)}, ${lbl.y.toFixed(1)}) rotate(${lbl.angleDeg.toFixed(1)})`}
-                  >
-                    <text
-                      x="0"
-                      y="0"
-                      dy="0.32em"
-                      textAnchor="middle"
-                      fontSize="7.8"
-                      fontWeight="bold"
-                      fontFamily="monospace"
-                      fill={strokeColor}
-                      stroke="#ffffff"
-                      strokeWidth="2.4"
-                      paintOrder="stroke"
-                    >
-                      {lbl.text}
-                    </text>
-                  </g>
-                )}
-              </g>
-            );
-          })}
-
-          {/* 5. Water Marks */}
-          {waters.map((wm) => (
-            <FieldWaterSymbolSvgElement
-              key={wm.id}
-              mark={wm}
-              colorMode={colorMode}
-              scale={0.85}
-            />
-          ))}
-        </g>
-
-        {/* Benching Hatch Overlay when pull is divided into Heading / Bench */}
-        {benchCfg.hasBenchDivision && !isVerticalShaft && (() => {
-          const benchFrac = Math.min(1, benchCfg.benchHeightM / Math.max(0.2, leftWallLenM));
-          const wallBenchH = panelH * benchFrac;
-          let bx = xPullStart;
-          let by = panelTopY;
-          let bw = pullW;
-          let bh = 0;
-
-          if (panel === 'left_wall') {
-            by = benchCfg.hatchZone === 'bench_bottom' ? panelTopY : panelTopY + wallBenchH;
-            bh =
-              benchCfg.hatchZone === 'bench_bottom'
-                ? wallBenchH
-                : Math.max(0, panelH - wallBenchH);
-          } else if (panel === 'crown' && benchCfg.hatchZone === 'heading_top') {
-            by = panelTopY;
-            bh = panelH;
-          } else if (panel === 'right_wall') {
-            by =
-              benchCfg.hatchZone === 'bench_bottom'
-                ? panelTopY + Math.max(0, panelH - wallBenchH)
-                : panelTopY;
-            bh =
-              benchCfg.hatchZone === 'bench_bottom'
-                ? wallBenchH
-                : Math.max(0, panelH - wallBenchH);
-          }
-
-          if (bh <= 1) return null;
-          return (
-            <rect
-              x={bx}
-              y={by}
-              width={bw}
-              height={bh}
-              fill={`url(#${patPrefix}-bench-hatch)`}
-              stroke="#64748b"
-              strokeWidth="0.8"
-            />
-          );
-        })()}
-      </g>
-    );
-  };
 
   return (
     <div className="flex-1 flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
@@ -1429,18 +486,18 @@ export const ContinuousReadOnlyStripLogView: React.FC<ContinuousReadOnlyStripLog
           <div className="inline-flex items-center gap-1 rounded-lg bg-slate-950 border border-slate-800 px-1.5 py-0.5">
             <button
               type="button"
-              onClick={() => applyAnchoredZoom(pxPerMeter - 12)}
+              onClick={() => applyAnchoredZoom(viewTransform.zoom * 0.8)}
               className="p-1 text-slate-300 hover:text-white cursor-pointer"
               title="Zoom out"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
-            <span className="text-[11px] font-mono tabular-nums text-slate-300 px-1">
-              {pxPerMeter} px/m
+            <span className="text-[11px] font-mono tabular-nums text-slate-300 px-1 min-w-11 text-center">
+              {Math.round(viewTransform.zoom * 100)}%
             </span>
             <button
               type="button"
-              onClick={() => applyAnchoredZoom(pxPerMeter + 12)}
+              onClick={() => applyAnchoredZoom(viewTransform.zoom * 1.25)}
               className="p-1 text-slate-300 hover:text-white cursor-pointer"
               title="Zoom in"
             >
@@ -1490,131 +547,58 @@ export const ContinuousReadOnlyStripLogView: React.FC<ContinuousReadOnlyStripLog
         </div>
       </div>
 
-      {/* Scrollable Pure Continuous Unfolded Face Strip Log Canvas (Drag-to-Pan + Pinch-to-Zoom) */}
+      {/* Interactive Continuous Unfolded Face Strip Log Viewport (Drag-to-Move + 2-Finger Pinch-Zoom & Move) */}
       <div
         ref={scrollContainerRef}
         style={{ touchAction: 'none' }}
-        onMouseDown={(e) => {
-          if (e.button !== 0) return;
-          const el = scrollContainerRef.current;
-          if (!el) return;
-          mousePanRef.current = {
-            active: true,
-            startX: e.clientX,
-            startY: e.clientY,
-            scrollLeft: el.scrollLeft,
-            scrollTop: el.scrollTop,
-            maxDist: 0,
-          };
-          setIsDraggingPan(true);
+        onPointerDown={(e) => {
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+          if (activePointersRef.current.size >= 2) {
+            const pts = Array.from(activePointersRef.current.values());
+            pinchStateRef.current = {
+              prevDist: Math.max(8, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
+              prevMidX: (pts[0].x + pts[1].x) / 2,
+              prevMidY: (pts[0].y + pts[1].y) / 2,
+            };
+            singleDragRef.current = null;
+            didRecentDragRef.current = true;
+            setIsDraggingPan(true);
+          } else {
+            singleDragRef.current = {
+              pointerId: e.pointerId,
+              prevX: e.clientX,
+              prevY: e.clientY,
+              totalDist: 0,
+            };
+            didRecentDragRef.current = false;
+            setIsDraggingPan(true);
+          }
         }}
-        className={`flex-1 overflow-auto bg-white p-4 sm:p-6 ${
+        className={`flex-1 relative overflow-hidden bg-slate-100 select-none ${
           isDraggingPan ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
-        <div className="inline-block min-w-full">
+        <div
+          style={{
+            transform: `translate3d(${viewTransform.panX.toFixed(1)}px, ${viewTransform.panY.toFixed(1)}px, 0)`,
+            transformOrigin: '0 0',
+          }}
+          className="absolute top-0 left-0 will-change-transform"
+        >
           <svg
             ref={svgRef}
-            width={svgW}
-            height={svgH}
+            width={Math.round(svgW * viewTransform.zoom)}
+            height={Math.round(svgH * viewTransform.zoom)}
             viewBox={`0 0 ${svgW} ${svgH}`}
-            className="block select-none bg-white"
+            className="block select-none bg-white shadow-md border border-slate-300"
           >
             {/* Define per-round exact geological patterns (keeping every round's densities, angles & alternating rocks) */}
-            {matchedPulls.map((slot, slotIdx) => {
-              const r = slot.round;
-              const patPrefix = `cstrip-pat-${slotIdx}`;
-              const visibleLithStrokes = pruneFullyErasedLithologyStrokes(
-                r.lithologyStrokes || []
-              );
-              const extraLithDensities = visibleLithStrokes
-                .filter(
-                  (s) =>
-                    s.mode !== 'vein_band' &&
-                    s.mode !== 'foliation_plane' &&
-                    s.mode !== 'lithology_erase'
-                )
-                .map((s) => {
-                  const info = resolveRockDisplayInfo(s.rockType, rememberedRocks);
-                  const patId = s.patternId || info.patternId || 'quartzite';
-                  const density = Math.round(
-                    s.symbolDensity ??
-                      r.lithologyDensityByRock?.[s.rockType] ??
-                      r.lithologyDensityByRock?.[patId] ??
-                      r.lithologySymbolDensity ??
-                      85
-                  );
-                  const angleDeg = Math.round(
-                    s.patternAngleDeg ??
-                      r.lithologyAngleByRock?.[s.rockType] ??
-                      r.lithologyAngleByRock?.[patId] ??
-                      r.lithologyPatternAngle ??
-                      0
-                  );
-                  const customColor =
-                    s.customColor ||
-                    r.rockCustomColors?.[s.rockType] ||
-                    r.lithologyColorByRock?.[s.rockType] ||
-                    r.lithologyColorByRock?.[patId];
-                  return { patId, density, customColor, angleDeg };
-                });
-
-              const altStrokes = (r.lithologyStrokes || []).filter(
-                (s) =>
-                  (s.alternatingRockIds && s.alternatingRockIds.length >= 2) ||
-                  (s.alternateRockTypes && s.alternateRockTypes.length >= 2)
-              );
-
-              return (
-                <React.Fragment key={`pats-${slot.id}-${slotIdx}`}>
-                  <FieldMonochromeGeologicalPatterns
-                    prefix={patPrefix}
-                    colorMode={colorMode}
-                    symbolDensity={r.lithologySymbolDensity ?? 85}
-                    symbolDensityByPattern={r.lithologyDensityByRock}
-                    symbolAngleByPattern={r.lithologyAngleByRock}
-                    lithologyPatternAngle={r.lithologyPatternAngle ?? 0}
-                    customColorsByRock={{
-                      ...(r.lithologyColorByRock || {}),
-                      ...(r.rockCustomColors || {}),
-                    }}
-                    extraLithologyDensities={extraLithDensities}
-                    alternatingStrokes={altStrokes}
-                    alternateStrokes={altStrokes}
-                    rememberedRocks={rememberedRocks}
-                    bandSymbolDensity={r.veinBandSymbolDensity ?? 85}
-                  />
-                  <defs>
-                    <pattern
-                      id={`${patPrefix}-bench-hatch`}
-                      width="10"
-                      height="10"
-                      patternUnits="userSpaceOnUse"
-                      patternTransform="rotate(45)"
-                    >
-                      <line
-                        x1="0"
-                        y1="0"
-                        x2="0"
-                        y2="10"
-                        stroke="#94a3b8"
-                        strokeWidth="1.2"
-                      />
-                    </pattern>
-                  </defs>
-                </React.Fragment>
-              );
-            })}
-
-            {/* Pure White Strip Canvas Frame */}
-            <rect
-              x={marginLeft}
-              y={stripTopY}
-              width={plotW}
-              height={stripH}
-              fill="#ffffff"
-              stroke="#0f172a"
-              strokeWidth="1.6"
+            <ContinuousStripSvgPatterns
+              patIdPrefix="cstrip"
+              sourceData={stripSourceData}
+              colorMode={colorMode}
             />
 
             {/* TOP SIDE: Pull Reference Line */}
@@ -1772,202 +756,20 @@ export const ContinuousReadOnlyStripLogView: React.FC<ContinuousReadOnlyStripLog
               </text>
             )}
 
-            {/* RENDER LOGGED PULL STRIPS AUTOMATICALLY BY LOCATION & PULL (UNLOGGED SPACES REMAIN EMPTY WHITE) */}
-            {matchedPulls.map((slot, slotIdx) => {
-              const xPullStart = rdToX(slot.fromRd);
-              const xPullEnd = rdToX(slot.toRd);
-              const pullW = Math.max(0, xPullEnd - xPullStart);
-              const patPrefix = `cstrip-pat-${slotIdx}`;
-
-              const rLeftGeom = computePanelCanvasGeometry('left_wall', locationItem, slot.round);
-              const rCrownGeom = computePanelCanvasGeometry('crown', locationItem, slot.round);
-              const rRightGeom = computePanelCanvasGeometry('right_wall', locationItem, slot.round);
-              const rShaftSnGeom = computePanelCanvasGeometry('shaft_sn', locationItem, slot.round);
-
-              return (
-                <g key={`pull-body-${slot.id}-${slotIdx}`}>
-                  {faceGeom.hasLeftWall &&
-                    renderHorizontalPullPanel(
-                      slot,
-                      slotIdx,
-                      'left_wall',
-                      leftWallTopY,
-                      leftWallH,
-                      rLeftGeom,
-                      xPullStart,
-                      pullW,
-                      patPrefix
-                    )}
-                  {faceGeom.hasCrown &&
-                    renderHorizontalPullPanel(
-                      slot,
-                      slotIdx,
-                      'crown',
-                      crownTopY,
-                      crownH,
-                      rCrownGeom,
-                      xPullStart,
-                      pullW,
-                      patPrefix
-                    )}
-                  {faceGeom.hasRightWall &&
-                    renderHorizontalPullPanel(
-                      slot,
-                      slotIdx,
-                      'right_wall',
-                      rightWallTopY,
-                      rightWallH,
-                      rRightGeom,
-                      xPullStart,
-                      pullW,
-                      patPrefix
-                    )}
-                  {hasShaftSn &&
-                    renderHorizontalPullPanel(
-                      slot,
-                      slotIdx,
-                      'shaft_sn',
-                      shaftSnTopY,
-                      shaftSnH,
-                      rShaftSnGeom,
-                      xPullStart,
-                      pullW,
-                      patPrefix
-                    )}
-
-                  {/* Crisp Pull Start / End Vertical Dashed Boundaries */}
-                  <line
-                    x1={xPullStart}
-                    y1={stripTopY}
-                    x2={xPullStart}
-                    y2={stripTopY + stripH}
-                    stroke="#475569"
-                    strokeWidth="1"
-                    strokeDasharray="4,3"
-                  />
-                  <line
-                    x1={xPullEnd}
-                    y1={stripTopY}
-                    x2={xPullEnd}
-                    y2={stripTopY + stripH}
-                    stroke="#475569"
-                    strokeWidth="1"
-                    strokeDasharray="4,3"
-                  />
-                </g>
-              );
-            })}
-
-            {/* Horizontal Seam / Quadrant Fold Lines (SPL, C, 90E/180S/270W) */}
-            {faceGeom.hasLeftWall && faceGeom.hasCrown && (
-              <>
-                <line
-                  x1={marginLeft - 6}
-                  y1={crownTopY}
-                  x2={marginLeft + plotW + 6}
-                  y2={crownTopY}
-                  stroke="#0f172a"
-                  strokeWidth="1.5"
-                  strokeDasharray="5,3"
-                />
-                <text
-                  x={marginLeft - 10}
-                  y={crownTopY + 3.5}
-                  textAnchor="end"
-                  fontSize="9.5"
-                  fontWeight="bold"
-                  fontFamily="monospace"
-                  fill="#0f172a"
-                >
-                  {isVerticalShaft ? '90°E' : 'SPL'}
-                </text>
-              </>
-            )}
-
-            {!isVerticalShaft && faceGeom.hasCrown && (
-              <>
-                <line
-                  x1={marginLeft - 6}
-                  y1={crownTopY + crownH / 2}
-                  x2={marginLeft + plotW + 6}
-                  y2={crownTopY + crownH / 2}
-                  stroke="#0f172a"
-                  strokeWidth="1.15"
-                  strokeDasharray="6,3,2,3"
-                />
-                <text
-                  x={marginLeft - 10}
-                  y={crownTopY + crownH / 2 + 3.5}
-                  textAnchor="end"
-                  fontSize="9.5"
-                  fontWeight="bold"
-                  fontFamily="monospace"
-                  fill="#0f172a"
-                >
-                  C
-                </text>
-              </>
-            )}
-
-            {faceGeom.hasCrown && faceGeom.hasRightWall && (
-              <>
-                <line
-                  x1={marginLeft - 6}
-                  y1={rightWallTopY}
-                  x2={marginLeft + plotW + 6}
-                  y2={rightWallTopY}
-                  stroke="#0f172a"
-                  strokeWidth="1.5"
-                  strokeDasharray="5,3"
-                />
-                <text
-                  x={marginLeft - 10}
-                  y={rightWallTopY + 3.5}
-                  textAnchor="end"
-                  fontSize="9.5"
-                  fontWeight="bold"
-                  fontFamily="monospace"
-                  fill="#0f172a"
-                >
-                  {isVerticalShaft ? '180°S' : 'SPL'}
-                </text>
-              </>
-            )}
-
-            {faceGeom.hasRightWall && hasShaftSn && (
-              <>
-                <line
-                  x1={marginLeft - 6}
-                  y1={shaftSnTopY}
-                  x2={marginLeft + plotW + 6}
-                  y2={shaftSnTopY}
-                  stroke="#0f172a"
-                  strokeWidth="1.5"
-                  strokeDasharray="5,3"
-                />
-                <text
-                  x={marginLeft - 10}
-                  y={shaftSnTopY + 3.5}
-                  textAnchor="end"
-                  fontSize="9.5"
-                  fontWeight="bold"
-                  fontFamily="monospace"
-                  fill="#0f172a"
-                >
-                  270°W
-                </text>
-              </>
-            )}
-
-            {/* Outer Strip Border Frame on top of seam lines */}
-            <rect
-              x={marginLeft}
-              y={stripTopY}
-              width={plotW}
-              height={stripH}
-              fill="none"
-              stroke="#0f172a"
-              strokeWidth="1.6"
+            {/* Shared Continuous Unfolded Strip Log Interior (Lithology, Patterns, Dip Planes, Features, Joints, Water, Seam Lines) */}
+            <ContinuousStripSvgInterior
+              dataset={dataset}
+              sourceData={stripSourceData}
+              originX={marginLeft}
+              originY={stripTopY}
+              plotW={plotW}
+              stripH={stripH}
+              svgH={svgH}
+              startRd={startRd}
+              endRd={endRd}
+              colorMode={colorMode}
+              patIdPrefix="cstrip"
+              showZoneSeamLabels={true}
             />
 
             {/* BOTTOM SIDE: Each 1-Meter Reference Line */}

@@ -25,6 +25,7 @@ import {
 } from './joint3DInspectorEngine';
 import {
   loadFieldMappingStore,
+  saveFieldMappingStoreImmediate,
   computePhysicalMetricPoints,
   FieldProjectItem,
   FieldTunnelLocationItem,
@@ -153,6 +154,8 @@ export interface ContinuousStripTrace {
   customText?: string;
   /** Optional custom offset for text callout on canvas */
   labelOffset?: { dx: number; dy: number };
+  /** Plane-surface intersection polylines fed from 3D Joint Inspection onto 2D & 3D strip views */
+  fedCutPolylines?: Point2D[][];
 }
 
 export interface ContinuousStripLithologyZone {
@@ -3692,6 +3695,135 @@ export function extendStripTraceAcrossPull(
   }
 
   return { ...trace, points: pts };
+}
+
+/**
+ * Syncs edits made in the 3D Joint Inspector (dip, dip direction, label/text) back to
+ * the underlying FieldExcavationRound so 2D strip logs, Pull Face modals, and Final A3 Reports reflect changes 1:1.
+ * Never creates or adds new traces.
+ */
+export function syncStripTraceEditToFieldMappingStore(
+  trace: ContinuousStripTrace,
+  excavationMode: 'TUNNEL' | 'SHAFT' = 'TUNNEL'
+): boolean {
+  const subModes: Array<'tunnel' | 'vertical_shaft'> =
+    excavationMode === 'SHAFT' ? ['vertical_shaft', 'tunnel'] : ['tunnel', 'vertical_shaft'];
+  let updatedAny = false;
+
+  for (const subMode of subModes) {
+    const store = loadFieldMappingStore('TUNNEL', subMode);
+    if (!store.rounds || store.rounds.length === 0) continue;
+
+    let storeChanged = false;
+    const nextRounds = store.rounds.map((round) => {
+      const jointPrefix = `tr-${round.id}-`;
+      const sfPrefix = `tr-sf-${round.id}-`;
+      const dpPrefix = `tr-dp-${round.id}-`;
+      const lithPrefix = `tr-lith-${round.id}-`;
+
+      if (trace.id.startsWith(jointPrefix)) {
+        const itemId = trace.id.slice(jointPrefix.length);
+        let roundChanged = false;
+        const nextJoints = (round.jointTraces || []).map((jt) => {
+          if (jt.id !== itemId) return jt;
+          roundChanged = true;
+          return {
+            ...jt,
+            dipDirection: trace.dipDirectionDeg,
+            dipAmount: trace.dipDeg,
+            label: trace.hideLabel
+              ? ''
+              : trace.customLabel !== undefined
+              ? trace.customLabel
+              : jt.label,
+          };
+        });
+        if (roundChanged) {
+          storeChanged = true;
+          return { ...round, jointTraces: nextJoints };
+        }
+      } else if (trace.id.startsWith(sfPrefix)) {
+        const itemId = trace.id.slice(sfPrefix.length);
+        let roundChanged = false;
+        const nextSfs = (round.structuralFeatures || []).map((sf) => {
+          if (sf.id !== itemId) return sf;
+          roundChanged = true;
+          return {
+            ...sf,
+            dipDirection: trace.dipDirectionDeg,
+            dipAmount: trace.dipDeg,
+            label: trace.hideLabel
+              ? ''
+              : trace.customLabel !== undefined
+              ? trace.customLabel
+              : sf.label,
+          };
+        });
+        if (roundChanged) {
+          storeChanged = true;
+          return { ...round, structuralFeatures: nextSfs };
+        }
+      } else if (trace.id.startsWith(dpPrefix)) {
+        const itemId = trace.id.slice(dpPrefix.length);
+        let roundChanged = false;
+        const nextDps = (round.dipPlaneSurfaces || []).map((dp) => {
+          if (dp.id !== itemId) return dp;
+          roundChanged = true;
+          return {
+            ...dp,
+            dipDirection: trace.dipDirectionDeg,
+            dipAmount: trace.dipDeg,
+            label: trace.hideLabel
+              ? ''
+              : trace.customLabel !== undefined
+              ? trace.customLabel
+              : dp.label,
+          };
+        });
+        if (roundChanged) {
+          storeChanged = true;
+          return { ...round, dipPlaneSurfaces: nextDps };
+        }
+      } else if (trace.id.startsWith(lithPrefix)) {
+        const itemId = trace.id.slice(lithPrefix.length);
+        let roundChanged = false;
+        const nextLith = (round.lithologyStrokes || []).map((ls) => {
+          if (ls.id !== itemId) return ls;
+          roundChanged = true;
+          return {
+            ...ls,
+            foliationDipDirection: trace.dipDirectionDeg,
+            foliationDipAmount: trace.dipDeg,
+            rockName: trace.hideLabel
+              ? ''
+              : trace.customLabel !== undefined
+              ? trace.customLabel
+              : ls.rockName,
+          };
+        });
+        if (roundChanged) {
+          storeChanged = true;
+          return { ...round, lithologyStrokes: nextLith };
+        }
+      }
+
+      return round;
+    });
+
+    if (storeChanged) {
+      saveFieldMappingStoreImmediate(
+        {
+          ...store,
+          rounds: nextRounds,
+        },
+        'TUNNEL',
+        subMode
+      );
+      updatedAny = true;
+    }
+  }
+
+  return updatedAny;
 }
 
 export interface UnifiedContinuousRoundItem {

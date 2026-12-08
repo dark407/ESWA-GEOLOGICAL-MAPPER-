@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   buildDipSurfaceOutlineAndCentroid,
@@ -75,45 +75,110 @@ export const ContinuousPullFaceLogModal: React.FC<ContinuousPullFaceLogModalProp
 }) => {
   const [displayMode, setDisplayMode] = useState<FaceLogDisplayMode>('photo_sketch');
   const [colorMode, setColorMode] = useState<'color' | 'bw'>(initialColorMode);
-  const [zoomPct, setZoomPct] = useState<number>(100);
+  const [viewTransform, setViewTransform] = useState<{
+    zoom: number;
+    panX: number;
+    panY: number;
+  }>({ zoom: 1, panX: 16, panY: 16 });
   const [isDraggingPan, setIsDraggingPan] = useState<boolean>(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const zoomPctRef = useRef<number>(zoomPct);
-  zoomPctRef.current = zoomPct;
+  const viewTransformRef = useRef(viewTransform);
+  viewTransformRef.current = viewTransform;
 
-  const pendingAnchorRef = useRef<{
-    fracX: number;
-    fracY: number;
-    clientX: number;
-    clientY: number;
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const singleDragRef = useRef<{
+    pointerId: number;
+    prevX: number;
+    prevY: number;
   } | null>(null);
-
-  const mousePanRef = useRef<{
-    active: boolean;
-    startX: number;
-    startY: number;
-    scrollLeft: number;
-    scrollTop: number;
-  }>({
-    active: false,
-    startX: 0,
-    startY: 0,
-    scrollLeft: 0,
-    scrollTop: 0,
-  });
+  const pinchStateRef = useRef<{
+    prevDist: number;
+    prevMidX: number;
+    prevMidY: number;
+  } | null>(null);
 
   useEffect(() => {
     setColorMode(initialColorMode);
   }, [initialColorMode]);
 
+  // Base SVG canvas dimensions
+  const svgW = 1220;
+  const svgH = 820;
+
+  const clampPan = (panX: number, panY: number, zoom: number) => {
+    const el = scrollRef.current;
+    const cw = el?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1200);
+    const ch = el?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 700);
+    const minVisible = 72;
+    const minX = minVisible - svgW * zoom;
+    const maxX = cw - minVisible;
+    const minY = minVisible - svgH * zoom;
+    const maxY = ch - minVisible;
+    return {
+      panX: Math.max(minX, Math.min(maxX, panX)),
+      panY: Math.max(minY, Math.min(maxY, panY)),
+    };
+  };
+
+  const handleFitView = () => {
+    const el = scrollRef.current;
+    const cw = el?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth - 48 : 1100);
+    const ch = el?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight - 140 : 640);
+    const fitZoom = Math.max(
+      0.2,
+      Math.min(1.8, Math.min((cw - 32) / svgW, (ch - 32) / svgH))
+    );
+    const nextState = {
+      zoom: Number(fitZoom.toFixed(4)),
+      panX: (cw - svgW * fitZoom) / 2,
+      panY: (ch - svgH * fitZoom) / 2,
+    };
+    viewTransformRef.current = nextState;
+    setViewTransform(nextState);
+  };
+
+  const applyAnchoredZoom = (
+    nextZoomRaw: number,
+    anchorClientX?: number,
+    anchorClientY?: number,
+    deltaPanX = 0,
+    deltaPanY = 0
+  ) => {
+    const el = scrollRef.current;
+    const rect = el?.getBoundingClientRect();
+    const prev = viewTransformRef.current;
+    const nextZoom = Math.max(0.2, Math.min(6.0, Number(nextZoomRaw.toFixed(4))));
+    const cx =
+      anchorClientX !== undefined && rect
+        ? anchorClientX - rect.left
+        : (rect?.width || 800) / 2;
+    const cy =
+      anchorClientY !== undefined && rect
+        ? anchorClientY - rect.top
+        : (rect?.height || 600) / 2;
+    const worldX = (cx - prev.panX) / Math.max(0.05, prev.zoom);
+    const worldY = (cy - prev.panY) / Math.max(0.05, prev.zoom);
+    const clamped = clampPan(
+      cx - worldX * nextZoom + deltaPanX,
+      cy - worldY * nextZoom + deltaPanY,
+      nextZoom
+    );
+    const nextState = { zoom: nextZoom, panX: clamped.panX, panY: clamped.panY };
+    viewTransformRef.current = nextState;
+    setViewTransform(nextState);
+  };
+
   useEffect(() => {
     if (!isOpen) return;
-    setZoomPct(100);
+    const raf = requestAnimationFrame(() => {
+      handleFitView();
+    });
     return registerStepBackHandler(
       'continuous-pull-face-log-modal',
       () => {
+        cancelAnimationFrame(raf);
         onClose();
         return true;
       },
@@ -122,160 +187,105 @@ export const ContinuousPullFaceLogModal: React.FC<ContinuousPullFaceLogModalProp
     );
   }, [isOpen, onClose, slot?.id]);
 
-  // Base SVG canvas dimensions
-  const svgW = 1220;
-  const svgH = 820;
-
-  useLayoutEffect(() => {
-    const anchor = pendingAnchorRef.current;
-    const el = scrollRef.current;
-    const svgEl = svgRef.current;
-    if (!anchor || !el || !svgEl) return;
-    pendingAnchorRef.current = null;
-    const svgRect = svgEl.getBoundingClientRect();
-    const curX = svgRect.left + anchor.fracX * svgRect.width;
-    const curY = svgRect.top + anchor.fracY * svgRect.height;
-    el.scrollLeft = Math.max(0, el.scrollLeft + (curX - anchor.clientX));
-    el.scrollTop = Math.max(0, el.scrollTop + (curY - anchor.clientY));
-  }, [zoomPct]);
-
-  // Native non-passive touch (1-finger pan + 2-finger pinch zoom) & Ctrl+wheel zoom
+  // Native non-passive wheel zoom at cursor
   useEffect(() => {
     if (!isOpen) return;
     const el = scrollRef.current;
     if (!el) return;
 
-    const touchState = {
-      mode: 'none' as 'none' | 'pan' | 'pinch',
-      startX: 0,
-      startY: 0,
-      scrollLeft: 0,
-      scrollTop: 0,
-      startDist: 0,
-      startZoom: 100,
-    };
-
-    const getDist = (t1: Touch, t2: Touch) =>
-      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
-
-    const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length === 2) {
-        const d = getDist(e.touches[0], e.touches[1]);
-        touchState.mode = 'pinch';
-        touchState.startDist = Math.max(10, d);
-        touchState.startZoom = zoomPctRef.current;
-      } else if (e.touches.length === 1) {
-        const t = e.touches[0];
-        touchState.mode = 'pan';
-        touchState.startX = t.clientX;
-        touchState.startY = t.clientY;
-        touchState.scrollLeft = el.scrollLeft;
-        touchState.scrollTop = el.scrollTop;
-      }
-    };
-
-    const onTouchMove = (e: TouchEvent) => {
-      if (touchState.mode === 'pinch' && e.touches.length === 2) {
-        e.preventDefault();
-        const t1 = e.touches[0];
-        const t2 = e.touches[1];
-        const d = getDist(t1, t2);
-        const midX = (t1.clientX + t2.clientX) / 2;
-        const midY = (t1.clientY + t2.clientY) / 2;
-        const nextZoom = Math.max(
-          55,
-          Math.min(350, Math.round(touchState.startZoom * (d / touchState.startDist)))
-        );
-        const svgEl = svgRef.current;
-        if (svgEl && nextZoom !== zoomPctRef.current) {
-          const rect = svgEl.getBoundingClientRect();
-          pendingAnchorRef.current = {
-            fracX: (midX - rect.left) / Math.max(1, rect.width),
-            fracY: (midY - rect.top) / Math.max(1, rect.height),
-            clientX: midX,
-            clientY: midY,
-          };
-          setZoomPct(nextZoom);
-        }
-      } else if (touchState.mode === 'pan' && e.touches.length === 1) {
-        const t = e.touches[0];
-        const dx = t.clientX - touchState.startX;
-        const dy = t.clientY - touchState.startY;
-        if (Math.hypot(dx, dy) > 3) {
-          e.preventDefault();
-          el.scrollLeft = Math.max(0, touchState.scrollLeft - dx);
-          el.scrollTop = Math.max(0, touchState.scrollTop - dy);
-        }
-      }
-    };
-
-    const onTouchEnd = (e: TouchEvent) => {
-      if (e.touches.length === 1) {
-        const t = e.touches[0];
-        touchState.mode = 'pan';
-        touchState.startX = t.clientX;
-        touchState.startY = t.clientY;
-        touchState.scrollLeft = el.scrollLeft;
-        touchState.scrollTop = el.scrollTop;
-      } else if (e.touches.length === 0) {
-        touchState.mode = 'none';
-      }
-    };
-
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      const nextZoom = Math.max(55, Math.min(350, Math.round(zoomPctRef.current * factor)));
-      const svgEl = svgRef.current;
-      if (svgEl && nextZoom !== zoomPctRef.current) {
-        const rect = svgEl.getBoundingClientRect();
-        pendingAnchorRef.current = {
-          fracX: (e.clientX - rect.left) / Math.max(1, rect.width),
-          fracY: (e.clientY - rect.top) / Math.max(1, rect.height),
-          clientX: e.clientX,
-          clientY: e.clientY,
-        };
-        setZoomPct(nextZoom);
-      }
+      e.stopPropagation();
+      const factor =
+        e.ctrlKey || e.metaKey
+          ? Math.exp(-e.deltaY * 0.012)
+          : e.deltaY < 0
+          ? 1.14
+          : 1 / 1.14;
+      applyAnchoredZoom(viewTransformRef.current.zoom * factor, e.clientX, e.clientY);
     };
 
-    el.addEventListener('touchstart', onTouchStart, { passive: true });
-    el.addEventListener('touchmove', onTouchMove, { passive: false });
-    el.addEventListener('touchend', onTouchEnd, { passive: true });
-    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
     el.addEventListener('wheel', onWheel, { passive: false });
-
     return () => {
-      el.removeEventListener('touchstart', onTouchStart);
-      el.removeEventListener('touchmove', onTouchMove);
-      el.removeEventListener('touchend', onTouchEnd);
-      el.removeEventListener('touchcancel', onTouchEnd);
       el.removeEventListener('wheel', onWheel);
     };
   }, [isOpen]);
 
-  // Desktop mouse drag-to-pan
+  // Unified Pointer Events for 1-finger move, 2-finger pinch zoom + move, and mouse drag
   useEffect(() => {
     if (!isOpen) return;
-    const handleMouseMove = (e: MouseEvent) => {
-      const p = mousePanRef.current;
-      const el = scrollRef.current;
-      if (!p.active || !el) return;
-      el.scrollLeft = Math.max(0, p.scrollLeft - (e.clientX - p.startX));
-      el.scrollTop = Math.max(0, p.scrollTop - (e.clientY - p.startY));
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!activePointersRef.current.has(e.pointerId)) return;
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointersRef.current.size >= 2 && pinchStateRef.current) {
+        const pts = Array.from(activePointersRef.current.values());
+        const currDist = Math.max(8, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const currMidX = (pts[0].x + pts[1].x) / 2;
+        const currMidY = (pts[0].y + pts[1].y) / 2;
+        const ps = pinchStateRef.current;
+        const factor = currDist / Math.max(8, ps.prevDist);
+        const deltaPanX = currMidX - ps.prevMidX;
+        const deltaPanY = currMidY - ps.prevMidY;
+        ps.prevDist = currDist;
+        ps.prevMidX = currMidX;
+        ps.prevMidY = currMidY;
+        applyAnchoredZoom(
+          viewTransformRef.current.zoom * factor,
+          currMidX,
+          currMidY,
+          deltaPanX,
+          deltaPanY
+        );
+        return;
+      }
+
+      if (activePointersRef.current.size === 1 && singleDragRef.current?.pointerId === e.pointerId) {
+        const drag = singleDragRef.current;
+        const dx = e.clientX - drag.prevX;
+        const dy = e.clientY - drag.prevY;
+        drag.prevX = e.clientX;
+        drag.prevY = e.clientY;
+        const prev = viewTransformRef.current;
+        const clamped = clampPan(prev.panX + dx, prev.panY + dy, prev.zoom);
+        const nextState = { ...prev, panX: clamped.panX, panY: clamped.panY };
+        viewTransformRef.current = nextState;
+        setViewTransform(nextState);
+      }
     };
-    const handleMouseUp = () => {
-      if (mousePanRef.current.active) {
-        mousePanRef.current.active = false;
+
+    const handlePointerUpOrCancel = (e: PointerEvent) => {
+      if (!activePointersRef.current.has(e.pointerId)) return;
+      activePointersRef.current.delete(e.pointerId);
+      if (activePointersRef.current.size >= 2) {
+        const pts = Array.from(activePointersRef.current.values());
+        pinchStateRef.current = {
+          prevDist: Math.max(8, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
+          prevMidX: (pts[0].x + pts[1].x) / 2,
+          prevMidY: (pts[0].y + pts[1].y) / 2,
+        };
+      } else if (activePointersRef.current.size === 1) {
+        pinchStateRef.current = null;
+        const [remId, remPos] = Array.from(activePointersRef.current.entries())[0];
+        singleDragRef.current = {
+          pointerId: remId,
+          prevX: remPos.x,
+          prevY: remPos.y,
+        };
+      } else {
+        pinchStateRef.current = null;
+        singleDragRef.current = null;
         setIsDraggingPan(false);
       }
     };
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUpOrCancel);
+    window.addEventListener('pointercancel', handlePointerUpOrCancel);
     return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUpOrCancel);
+      window.removeEventListener('pointercancel', handlePointerUpOrCancel);
     };
   }, [isOpen]);
 
@@ -1525,18 +1535,18 @@ export const ContinuousPullFaceLogModal: React.FC<ContinuousPullFaceLogModalProp
             <div className="inline-flex items-center gap-1 rounded-lg bg-slate-950 border border-slate-800 px-1.5 py-0.5">
               <button
                 type="button"
-                onClick={() => setZoomPct((z) => Math.max(55, z - 20))}
+                onClick={() => applyAnchoredZoom(viewTransform.zoom * 0.8)}
                 className="p-1 text-slate-300 hover:text-white cursor-pointer"
                 title="Zoom out"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
-              <span className="text-[11px] font-mono tabular-nums text-slate-300 px-1">
-                {zoomPct}%
+              <span className="text-[11px] font-mono tabular-nums text-slate-300 px-1 min-w-10 text-center">
+                {Math.round(viewTransform.zoom * 100)}%
               </span>
               <button
                 type="button"
-                onClick={() => setZoomPct((z) => Math.min(350, z + 20))}
+                onClick={() => applyAnchoredZoom(viewTransform.zoom * 1.25)}
                 className="p-1 text-slate-300 hover:text-white cursor-pointer"
                 title="Zoom in"
               >
@@ -1544,9 +1554,9 @@ export const ContinuousPullFaceLogModal: React.FC<ContinuousPullFaceLogModalProp
               </button>
               <button
                 type="button"
-                onClick={() => setZoomPct(100)}
+                onClick={handleFitView}
                 className="px-1.5 py-0.5 rounded text-[11px] font-semibold text-amber-300 hover:bg-slate-800 cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0"
-                title="Reset fit"
+                title="Fit to screen"
               >
                 <Maximize2 className="w-3 h-3" />
                 Fit
@@ -1565,34 +1575,48 @@ export const ContinuousPullFaceLogModal: React.FC<ContinuousPullFaceLogModalProp
           </div>
         </div>
 
-        {/* Scrollable / Pinch-Zoomable / Drag-Pannable Cross-Layout Graphic Canvas */}
+        {/* Interactive Pinch-Zoomable / Drag-Movable Cross-Layout Graphic Canvas */}
         <div
           ref={scrollRef}
           style={{ touchAction: 'none' }}
-          onMouseDown={(e) => {
-            if (e.button !== 0) return;
-            const el = scrollRef.current;
-            if (!el) return;
-            mousePanRef.current = {
-              active: true,
-              startX: e.clientX,
-              startY: e.clientY,
-              scrollLeft: el.scrollLeft,
-              scrollTop: el.scrollTop,
-            };
-            setIsDraggingPan(true);
+          onPointerDown={(e) => {
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+            if (activePointersRef.current.size >= 2) {
+              const pts = Array.from(activePointersRef.current.values());
+              pinchStateRef.current = {
+                prevDist: Math.max(8, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
+                prevMidX: (pts[0].x + pts[1].x) / 2,
+                prevMidY: (pts[0].y + pts[1].y) / 2,
+              };
+              singleDragRef.current = null;
+              setIsDraggingPan(true);
+            } else {
+              singleDragRef.current = {
+                pointerId: e.pointerId,
+                prevX: e.clientX,
+                prevY: e.clientY,
+              };
+              setIsDraggingPan(true);
+            }
           }}
-          className={`flex-1 overflow-auto bg-white p-3 sm:p-5 flex ${
+          className={`flex-1 relative overflow-hidden bg-slate-100 select-none ${
             isDraggingPan ? 'cursor-grabbing' : 'cursor-grab'
           }`}
         >
-          <div className="m-auto shrink-0">
+          <div
+            style={{
+              transform: `translate3d(${viewTransform.panX.toFixed(1)}px, ${viewTransform.panY.toFixed(1)}px, 0)`,
+              transformOrigin: '0 0',
+            }}
+            className="absolute top-0 left-0 will-change-transform"
+          >
             <svg
               ref={svgRef}
-              width={Math.round((svgW * zoomPct) / 100)}
-              height={Math.round((svgH * zoomPct) / 100)}
+              width={Math.round(svgW * viewTransform.zoom)}
+              height={Math.round(svgH * viewTransform.zoom)}
               viewBox={`0 0 ${svgW} ${svgH}`}
-              className="block select-none bg-white"
+              className="block select-none bg-white shadow-md border border-slate-300"
             >
             <FieldMonochromeGeologicalPatterns
               prefix={patPrefix}
