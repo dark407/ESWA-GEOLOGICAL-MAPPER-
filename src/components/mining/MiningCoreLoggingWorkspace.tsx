@@ -44,6 +44,10 @@ import {
   sanitizeMiningDrillHole,
 } from '../../engine/miningStorageEngine';
 import {
+  buildHimalayanMiningExplorationDdh,
+  seedHimalayanMiningSample,
+} from '../../engine/himalayanSampleDataEngine';
+import {
   computeExplorationSheetWindows,
   deriveSplitsFromLegacyRuns,
   generateEven1mSplits,
@@ -106,7 +110,11 @@ export const MiningCoreLoggingWorkspace: React.FC<MiningCoreLoggingWorkspaceProp
   onSelectHole,
 }) => {
   const [holes, setHoles] = useState<MiningDrillHoleRecord[]>(() => {
-    const loaded = loadMiningDrillHoles();
+    let loaded = loadMiningDrillHoles();
+    if (loaded.length === 0) {
+      seedHimalayanMiningSample(false);
+      loaded = loadMiningDrillHoles();
+    }
     if (loaded.length > 0) return loaded;
     const initialHole = createMiningDrillHole({
       holeId: 'DDH-001',
@@ -432,6 +440,22 @@ export const MiningCoreLoggingWorkspace: React.FC<MiningCoreLoggingWorkspaceProp
     setActiveSheetIdx(0);
     setSelectedSplitId('MP152-60-61');
     setSelectedNoteId('MP152-NOTE-1');
+  };
+
+  const handleLoadHimalayanDdh075 = () => {
+    const sample = buildHimalayanMiningExplorationDdh(activeHole.projectId || 'PRJ-MIN-HIM-70');
+    const next = [sample, ...holes.filter((h) => h.id !== sample.id)];
+    setHoles(next);
+    saveMiningDrillHoles(next);
+    setActiveHoleId(sample.id);
+    setActiveMiningDrillHoleId(sample.id);
+    setActiveSheetIdx(0);
+    setSelectedSplitId(sample.meterSplits?.[0]?.id || null);
+    setSelectedNoteId(sample.geologyNoteBlocks?.[0]?.id || null);
+    setImportFeedback({
+      type: 'success',
+      text: 'Loaded 75.0 m Himalayan DDH-HIM-075 (75 × 1 m splits, Au/As assays & 25 core runs).',
+    });
   };
 
   const handleGenerateBatchGrid = () => {
@@ -777,6 +801,16 @@ export const MiningCoreLoggingWorkspace: React.FC<MiningCoreLoggingWorkspaceProp
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
+            onClick={handleLoadHimalayanDdh075}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-600/50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+            title="Load 75.0 m Himalayan Multi-Strata Diamond Drillhole (DDH-HIM-075)"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Load 75m DDH-HIM-075
+          </button>
+
+          <button
+            type="button"
             onClick={handleLoadReferenceMpDdh152}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
             title="Populate this hole with the reference MP DDH 152 (60–80m) Exploration Log example"
@@ -903,7 +937,7 @@ export const MiningCoreLoggingWorkspace: React.FC<MiningCoreLoggingWorkspaceProp
             {/* Sheet Toolbar */}
             <div className="shrink-0 bg-slate-900/90 border-b border-slate-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-semibold text-slate-300 mr-1">Sheet Window (20m):</span>
+                <span className="text-xs font-semibold text-slate-300 mr-1">Sheet Window (10m):</span>
                 {sheetWindows.map((sh, i) => (
                   <button
                     key={`win-${sh.startDepthM}`}
@@ -944,19 +978,28 @@ export const MiningCoreLoggingWorkspace: React.FC<MiningCoreLoggingWorkspaceProp
                 <div className="max-w-3xl mx-auto mb-4 bg-slate-900 border border-slate-700 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="text-xs font-bold text-white">
-                      Blank 1:100 Sheet Ready — Click Any Meter Row to Start or Generate a 20m Grid
+                      Blank 1:100 Sheet Ready — Click Any Meter Row to Start or Generate a 10m Grid
                     </div>
                     <p className="text-xs text-slate-400 mt-0.5">
                       Use the Batch Grid Builder on the right to generate 1m splits, click any meter row on the sheet below, or load the Reference Sheet example.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleLoadReferenceMpDdh152}
-                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap"
-                  >
-                    Load MP DDH 152 Example
-                  </button>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleLoadHimalayanDdh075}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      Load 75m DDH-HIM-075
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLoadReferenceMpDdh152}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      Load MP DDH 152 Example
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1049,7 +1092,7 @@ export const MiningCoreLoggingWorkspace: React.FC<MiningCoreLoggingWorkspaceProp
                   {!activeSplit ? (
                     <div className="border border-dashed border-slate-700 rounded-xl p-6 text-center space-y-3">
                       <p className="text-xs text-slate-300">
-                        Click any meter row on the 1:100 sheet on the left to log its Recovery, RQD, Assays, Lithology Structure, Alteration, and Sulphide %, or generate a 20m grid.
+                        Click any meter row on the 1:100 sheet on the left to log its Recovery, RQD, Assays, Lithology Structure, Alteration, and Sulphide %, or generate a 10m grid.
                       </p>
                       <button
                         type="button"
@@ -1907,7 +1950,7 @@ export const MiningCoreLoggingWorkspace: React.FC<MiningCoreLoggingWorkspaceProp
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
                   <div className="text-xs font-bold text-white flex items-center gap-2">
                     <BookOpen className="w-4 h-4 text-amber-400" />
-                    Generate Even One-Meter Splits (20m Sheet)
+                    Generate Even One-Meter Splits (10m Sheet)
                   </div>
                   <p className="text-xs text-slate-400">
                     Quickly populate sequential 1.0m core splits &amp; sequential sample tags across a depth interval so every meter row is ready for logging.

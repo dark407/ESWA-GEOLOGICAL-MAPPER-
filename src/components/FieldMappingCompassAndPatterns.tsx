@@ -5887,35 +5887,41 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
             let fillColor = 'rgba(16, 185, 129, 0.20)';
 
             if (hasOverbreakSurvey && round.surveyOverbreak?.surveyPoints) {
-              const W_m = Number(location.widthM) || faceGeom.tunnelW || 8;
-              const H_m = Number(location.heightM) || faceGeom.tunnelH || 7;
-              const advMaxBoxW = 430;
-              const advMaxBoxH = 350;
+              const W_m = Math.max(2, Number(location.widthM) || faceGeom.tunnelW || 8);
+              const H_m = isVerticalShaft
+                ? W_m
+                : Math.max(2, Number(location.heightM) || faceGeom.tunnelH || 7);
+              const advMaxBoxW = isVerticalShaft ? 330 : 430;
+              const advMaxBoxH = isVerticalShaft ? 330 : 350;
               const advScale = Math.min(advMaxBoxW / W_m, advMaxBoxH / H_m);
               const advBoxW = Math.round(W_m * advScale);
-              const advBoxH = Math.round(H_m * advScale);
+              const advBoxH = isVerticalShaft ? advBoxW : Math.round(H_m * advScale);
               const advBoxX = Math.round(300 - advBoxW / 2);
               const advBoxY = Math.round(230 - advBoxH / 2);
 
-              mappedSurveyPoints = round.surveyOverbreak.surveyPoints.map((pt: any) => {
+              const rawSurveyPts = round.surveyOverbreak.surveyPoints;
+              const allInsideStage10Viewport = rawSurveyPts.every(
+                (p: any) =>
+                  typeof p.x === 'number' &&
+                  typeof p.y === 'number' &&
+                  p.x >= -20 &&
+                  p.x <= 620 &&
+                  p.y >= -20 &&
+                  p.y <= 480
+              );
+
+              mappedSurveyPoints = rawSurveyPts.map((pt: any) => {
                 let xM: number;
                 let yM: number;
                 if (typeof pt.xM === 'number' && typeof pt.yM === 'number' && !isNaN(pt.xM) && !isNaN(pt.yM)) {
                   xM = pt.xM;
                   yM = pt.yM;
-                } else if (
-                  typeof pt.x === 'number' &&
-                  typeof pt.y === 'number' &&
-                  pt.x >= faceGeom.boxX - 250 &&
-                  pt.x <= faceGeom.boxX + faceGeom.boxW + 250 &&
-                  pt.y >= faceGeom.boxY - 250 &&
-                  pt.y <= faceGeom.boxY + faceGeom.boxH + 250
-                ) {
-                  xM = ((pt.x - (faceGeom.boxX + faceGeom.boxW / 2)) / Math.max(1, faceGeom.boxW)) * W_m;
-                  yM = ((faceGeom.boxY + faceGeom.boxH - pt.y) / Math.max(1, faceGeom.boxH)) * H_m;
-                } else {
+                } else if (allInsideStage10Viewport) {
                   xM = ((pt.x - (advBoxX + advBoxW / 2)) / Math.max(1, advBoxW)) * W_m;
                   yM = ((advBoxY + advBoxH - pt.y) / Math.max(1, advBoxH)) * H_m;
+                } else {
+                  xM = ((pt.x - (faceGeom.boxX + faceGeom.boxW / 2)) / Math.max(1, faceGeom.boxW)) * W_m;
+                  yM = ((faceGeom.boxY + faceGeom.boxH - pt.y) / Math.max(1, faceGeom.boxH)) * H_m;
                 }
                 const targetX = faceGeom.boxX + faceGeom.boxW / 2 + (xM / Math.max(0.1, W_m)) * faceGeom.boxW;
                 const targetY = faceGeom.boxY + faceGeom.boxH - (yM / Math.max(0.1, H_m)) * faceGeom.boxH;
@@ -5927,13 +5933,19 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
                 };
               });
 
+              const isShaftHalfFace =
+                isVerticalShaft &&
+                normalizeVerticalShaftExcavationApproach(round.excavationApproach) === 'Half Face';
+
               if (mappedSurveyPoints.length >= 3) {
                 const p0 = mappedSurveyPoints[0];
                 const pEnd = mappedSurveyPoints[mappedSurveyPoints.length - 1];
                 const distEnds = Math.hypot(p0.x - pEnd.x, p0.y - pEnd.y);
-                isLoopClosed = distEnds < Math.max(16, faceGeom.boxW * 0.08);
+                isLoopClosed =
+                  (isVerticalShaft && !isShaftHalfFace && mappedSurveyPoints.length >= 10) ||
+                  distEnds < Math.max(24, faceGeom.boxW * 0.16);
 
-                if (isLoopClosed) {
+                if (isLoopClosed || isVerticalShaft) {
                   closedOverbreakPolygonPoints = mappedSurveyPoints;
                 } else {
                   const floorY = faceGeom.boxY + faceGeom.boxH;
@@ -6039,19 +6051,26 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
                     ) {
                       return null;
                     }
-                    const facePolyPts = [
-                      ...(faceDetails.leftWallPoly || []),
-                      ...(faceDetails.crownPoly || []),
-                      ...(faceDetails.rightWallPoly || []).slice().reverse(),
-                      ...(faceDetails.invertPoly || []).slice().reverse(),
-                    ];
+                    const isCircularOrShaft = isVerticalShaft || location.shape === 'circular';
+                    const facePolyPts = isCircularOrShaft
+                      ? [
+                          ...(faceDetails.leftWallPoly || []),
+                          ...(faceDetails.crownPoly || []),
+                          ...(faceDetails.rightWallPoly || []).slice().reverse(),
+                        ]
+                      : [
+                          ...(faceDetails.leftWallPoly || []),
+                          ...(faceDetails.crownPoly || []),
+                          ...(faceDetails.rightWallPoly || []).slice().reverse(),
+                          ...(faceDetails.invertPoly || []).slice().reverse(),
+                        ];
                     if (facePolyPts.length < 3) return null;
                     const payOffM = (round.surveyOverbreak.paylineOffsetMm ?? 150) / 1000;
                     const scX = faceGeom.boxW / Math.max(0.1, location.widthM);
-                    const scY = faceGeom.boxH / Math.max(0.1, location.heightM);
+                    const scY = faceGeom.boxH / Math.max(0.1, isVerticalShaft ? location.widthM : location.heightM);
                     const c = {
                       x: faceGeom.boxX + faceGeom.boxW / 2,
-                      y: faceGeom.boxY + faceGeom.boxH * 0.55,
+                      y: isCircularOrShaft ? faceGeom.boxY + faceGeom.boxH * 0.5 : faceGeom.boxY + faceGeom.boxH * 0.55,
                     };
                     const payPts = computePaylinePolygon(facePolyPts, payOffM, scX, scY, c);
                     if (payPts.length < 3) return null;
@@ -6102,6 +6121,14 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
 
                   {/* Survey Point Markers & Labels */}
                   {mappedSurveyPoints.map((pt, pIdx) => {
+                    const nPts = mappedSurveyPoints.length;
+                    const markerStep = nPts > 36 ? Math.ceil(nPts / 18) : 1;
+                    const showMarker = pIdx === 0 || pIdx === nPts - 1 || pIdx % markerStep === 0;
+                    if (!showMarker) return null;
+
+                    const labelStep = nPts <= 16 ? 1 : Math.ceil(nPts / 12);
+                    const showLabel = nPts <= 16 || pIdx === 0 || pIdx === nPts - 1 || pIdx % labelStep === 0;
+
                     const origPt = round.surveyOverbreak?.surveyPoints?.[pIdx];
                     const devMm = origPt?.deviationMm;
                     const devText =
@@ -6113,15 +6140,12 @@ export const FieldUnfoldedMonochromeSketchSvg: React.FC<{
                         <circle
                           cx={pt.x}
                           cy={pt.y}
-                          r="4.5"
+                          r={nPts > 24 ? '3.4' : '4.5'}
                           fill={strokeColor}
                           stroke="#ffffff"
-                          strokeWidth="1.8"
+                          strokeWidth="1.6"
                         />
-                        {(mappedSurveyPoints.length <= 8 ||
-                          pIdx % 2 === 0 ||
-                          pIdx === 0 ||
-                          pIdx === mappedSurveyPoints.length - 1) && (
+                        {showLabel && (
                           <text
                             x={pt.x + (pt.x < faceGeom.boxX + faceGeom.boxW / 2 ? -7 : 7)}
                             y={pt.y - 6}

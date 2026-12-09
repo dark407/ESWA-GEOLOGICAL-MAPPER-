@@ -95,6 +95,7 @@ export interface AdvancedGeologicalAnalysisModalProps {
   onUpdateRound?: (updater: (prev: FieldExcavationRound) => FieldExcavationRound) => void;
   onOpenJunctionCalculator?: () => void;
   onClearJunctionFactor?: () => void;
+  backLabel?: string;
 }
 
 type AdvancedAnalysisTab =
@@ -320,6 +321,7 @@ export const AdvancedGeologicalAnalysisModal: React.FC<AdvancedGeologicalAnalysi
   activeLocation,
   activeRound,
   onUpdateRound,
+  backLabel,
 }) => {
   const [activeTab, setActiveTab] = useState<AdvancedAnalysisTab>('EXCAVATION_3D_LOG');
 
@@ -1110,7 +1112,7 @@ export const AdvancedGeologicalAnalysisModal: React.FC<AdvancedGeologicalAnalysi
               onClick={onClose}
               className="px-2.5 py-1 rounded bg-slate-800 hover:bg-rose-500/20 hover:border-rose-500/40 border border-slate-700 text-[11px] font-mono font-bold text-slate-200 hover:text-rose-200 flex items-center gap-1 transition"
             >
-              <X className="w-3.5 h-3.5" /> {fullPage ? 'Return to Face Canvas' : 'Close'}
+              <X className="w-3.5 h-3.5" /> {backLabel || (fullPage ? 'Back' : 'Close')}
             </button>
           </div>
         </header>

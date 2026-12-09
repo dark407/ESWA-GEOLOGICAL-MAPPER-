@@ -6306,6 +6306,7 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
   onUpdateRound: (updater: (prev: FieldExcavationRound) => FieldExcavationRound) => void;
   onBackToCleanReport: () => void;
   onProceedTo3DReport: () => void;
+  nextButtonLabel?: string;
 }> = ({
   activeProject,
   activeLocation,
@@ -6317,6 +6318,7 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
   onUpdateRound,
   onBackToCleanReport,
   onProceedTo3DReport,
+  nextButtonLabel,
 }) => {
   const [showGeologicalOverlay, setShowGeologicalOverlay] = useState(false);
   const [cropModalPanel, setCropModalPanel] = useState<FieldPanelId | null>(null);
@@ -7238,10 +7240,10 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
               type="button"
               onClick={onProceedTo3DReport}
               className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-lg cursor-pointer ring-2 ring-amber-300"
-              title="Proceed to Advance Geological Analysis: Wedge FoS, Apparent Dip, Face Look-Ahead & Inflow"
+              title="Proceed to Next Stage"
             >
               <Zap className="w-3.5 h-3.5 fill-current text-slate-950" />
-              Next: Advance Geological Analysis
+              {nextButtonLabel || 'Next: Advance Geological Analysis'}
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>

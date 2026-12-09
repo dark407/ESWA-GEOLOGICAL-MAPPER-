@@ -31,9 +31,10 @@ const GRID_LEFT = 52;
 const GRID_TOP = 152;
 const HEADER_H = 64;
 const BODY_TOP = GRID_TOP + HEADER_H; // 216
-const METER_PX = 40; // 20m * 40px = 800px
-const BODY_H = 20 * METER_PX; // 800
-const BODY_BOTTOM = BODY_TOP + BODY_H; // 1016
+const METERS_PER_SHEET = 10;
+const METER_PX = 74; // 10m * 74px = 740px
+const BODY_H = METERS_PER_SHEET * METER_PX; // 740
+const BODY_BOTTOM = BODY_TOP + BODY_H; // 956
 
 // ---------------------------------------------------------------------------
 // TYPOGRAPHIC AUTO-FIT HELPERS (Guarantees text fits inside available box)
@@ -350,17 +351,20 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
   };
 
   const yForDepth = (depthM: number) =>
-    BODY_TOP + Math.max(0, Math.min(20, depthM - startDepthM)) * METER_PX;
+    BODY_TOP + Math.max(0, Math.min(METERS_PER_SHEET, depthM - startDepthM)) * METER_PX;
 
-  // Build stepped sulphide polygon + polyline across 20m sheet
+  // Build stepped sulphide polygon + polyline across 10m sheet
   const sulphidePoints: { x: number; y: number }[] = [];
   const xZero = COL.sulphide[0];
   const sulphideWidth = COL.sulphide[1] - COL.sulphide[0];
 
   const sortedSplits = [...splits].sort((a, b) => a.fromDepthM - b.fromDepthM);
   sortedSplits.forEach((sp) => {
-    const y1 = yForDepth(sp.fromDepthM);
-    const y2 = yForDepth(sp.toDepthM);
+    const d1 = Math.max(startDepthM, sp.fromDepthM);
+    const d2 = Math.min(endDepthM, sp.toDepthM);
+    if (d2 <= d1) return;
+    const y1 = yForDepth(d1);
+    const y2 = yForDepth(d2);
     if (sp.totalSulphidePercent !== null && sp.totalSulphidePercent !== undefined) {
       const clamped = Math.max(0, Math.min(40, sp.totalSulphidePercent));
       const xVal = xZero + (clamped / 40) * sulphideWidth;
@@ -380,7 +384,7 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
 
   // Group Core Recovery Spans (consecutive rows with equal label)
   const recoverySpans: { fromM: number; toM: number; label: string }[] = [];
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < METERS_PER_SHEET; i++) {
     const m = startDepthM + i;
     const sp = sortedSplits.find((s) => m >= s.fromDepthM && m < s.toDepthM);
     if (!sp || sp.coreRecoveryPercent === null || sp.coreRecoveryPercent === undefined) continue;
@@ -395,7 +399,7 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
 
   // Group consecutive identical vertical MIN ALT labels so long words span smoothly across multiple meters
   const minAltSpans: { fromM: number; toM: number; text: string }[] = [];
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < METERS_PER_SHEET; i++) {
     const m = startDepthM + i;
     const sp = sortedSplits.find((s) => m >= s.fromDepthM && m < s.toDepthM);
     const txt = (sp?.minAltText || '').trim();
@@ -452,8 +456,22 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
           <rect x={COL.notes[0]} y={BODY_TOP} width={COL.notes[1] - COL.notes[0]} height={BODY_H} />
         </clipPath>
         <clipPath id={`${uid}-clip-remarks`}>
-          <rect x={GRID_LEFT + 68} y={BODY_BOTTOM + 2} width={COL.summary[1] - GRID_LEFT - 72} height="54" />
+          <rect x={GRID_LEFT + 68} y={BODY_BOTTOM + 2} width={COL.summary[1] - GRID_LEFT - 72} height="48" />
         </clipPath>
+        {noteBlocks.map((block) => {
+          const cy1 = yForDepth(Math.max(startDepthM, block.fromDepthM));
+          const cy2 = yForDepth(Math.min(endDepthM, block.toDepthM));
+          return (
+            <clipPath key={`clip-nb-${block.id}`} id={`${uid}-clip-nb-${block.id}`}>
+              <rect
+                x={COL.notes[0]}
+                y={cy1}
+                width={COL.notes[1] - COL.notes[0]}
+                height={Math.max(16, cy2 - cy1)}
+              />
+            </clipPath>
+          );
+        })}
       </defs>
 
       {/* Crisp Paper Backdrop */}
@@ -826,7 +844,7 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
       {/* ================================================================= */}
       {/* PER-METER MATRIX DATA LAYER (Auto-Fitted Cell Typography)         */}
       {/* ================================================================= */}
-      {Array.from({ length: 20 }).map((_, idx) => {
+      {Array.from({ length: METERS_PER_SHEET }).map((_, idx) => {
         const mFrom = startDepthM + idx;
         const yRow = BODY_TOP + idx * METER_PX;
         const split = sortedSplits.find((s) => mFrom >= s.fromDepthM && mFrom < s.toDepthM);
@@ -1197,7 +1215,7 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
       >
         {endDepthM}
       </text>
-      {[0, 10, 20].map((offset) => {
+      {[0, 5, 10].map((offset) => {
         const ty = BODY_TOP + offset * METER_PX;
         return (
           <g key={`right-depth-${offset}`}>
@@ -1313,9 +1331,12 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
       {/* ================================================================= */}
       <g clipPath={`url(#${uid}-clip-notes)`}>
         {noteBlocks.map((block) => {
-          const yStart = yForDepth(block.fromDepthM);
-          const yEnd = yForDepth(block.toDepthM);
-          const blockH = Math.max(20, yEnd - yStart);
+          const clampedFrom = Math.max(startDepthM, block.fromDepthM);
+          const clampedTo = Math.min(endDepthM, block.toDepthM);
+          if (clampedTo <= clampedFrom) return null;
+          const yStart = yForDepth(clampedFrom);
+          const yEnd = yForDepth(clampedTo);
+          const blockH = Math.max(18, yEnd - yStart);
           const notesColW = COL.notes[1] - COL.notes[0];
           const isNoteSelected = Boolean(selectedNoteId && selectedNoteId === block.id);
 
@@ -1323,31 +1344,57 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
             ? block.structuralReading.split('|').map((s) => s.trim()).filter(Boolean)
             : [];
 
+          const showSketchOnSheet = Boolean(
+            block.coreSketch &&
+              block.coreSketch.depthM >= startDepthM &&
+              block.coreSketch.depthM <= endDepthM
+          );
+          const targetAssDepth = block.assemblageDepthM ?? (clampedFrom + clampedTo) / 2;
+          const showAssemblageOnSheet = Boolean(
+            block.assemblageFormula &&
+              targetAssDepth >= startDepthM &&
+              targetAssDepth <= endDepthM
+          );
+          const targetStructDepth = block.structuralDepthM ?? targetAssDepth + 0.5;
+          const showStructOnSheet = Boolean(
+            structChips.length > 0 &&
+              targetStructDepth >= startDepthM &&
+              targetStructDepth <= endDepthM
+          );
+
           // Reserve right width if right structural boxes or extent arrow exist
-          const rightReserve = structChips.length > 0 ? 128 : block.showExtentArrow ? 26 : 12;
+          const rightReserve = showStructOnSheet ? 128 : block.showExtentArrow ? 26 : 12;
           const noteAvailW = Math.max(95, notesColW - 14 - rightReserve);
 
           // Reserve vertical space for assemblage/sketch inside this note block
           const reserveBottomH =
-            (block.assemblageFormula ? 22 : 0) + (block.coreSketch ? 66 : 0) + 4;
-          const noteAvailH = Math.max(16, blockH - reserveBottomH);
+            (showAssemblageOnSheet ? 22 : 0) + (showSketchOnSheet ? 66 : 0) + 4;
+          const noteAvailH = Math.max(14, blockH - reserveBottomH);
 
           const fittedNotes = block.noteText
             ? fitWrappedBlock(block.noteText, noteAvailW, noteAvailH, 9.6, 6.2, 0.54)
             : { fontSize: 9.6, lineHeight: 13, lines: [] };
 
-          const assemblageY =
+          const rawAssY =
             block.assemblageDepthM !== undefined
               ? yForDepth(block.assemblageDepthM)
               : yStart + (fittedNotes.lines.length > 0 ? fittedNotes.lines.length * fittedNotes.lineHeight + 12 : 12);
+          const assemblageY = Math.min(yEnd - 10, Math.max(yStart + 13, rawAssY));
 
-          const structY =
+          const rawStructY =
             block.structuralDepthM !== undefined
               ? yForDepth(block.structuralDepthM)
-              : assemblageY + 18;
+              : assemblageY + 20;
+          const structY =
+            showAssemblageOnSheet && Math.abs(rawStructY - assemblageY) < 20
+              ? Math.min(yEnd - 10, assemblageY + 21)
+              : Math.min(yEnd - 10, Math.max(yStart + 13, rawStructY));
 
           // Assemblage Box Auto-Fitting inside available notes width
-          const maxAssemblageBoxW = Math.min(notesColW - 30, structChips.length > 0 && Math.abs(assemblageY - structY) < 18 ? notesColW - 150 : notesColW - 30);
+          const maxAssemblageBoxW = Math.min(
+            notesColW - 30,
+            showStructOnSheet && Math.abs(assemblageY - structY) < 18 ? notesColW - 150 : notesColW - 30
+          );
           const assStr = block.assemblageFormula || '';
           const assFont = fitFontSize(assStr, maxAssemblageBoxW - 12, 9.4, 5.8, 0.62);
           const assBoxW = assStr
@@ -1357,6 +1404,7 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
           return (
             <g
               key={block.id}
+              clipPath={`url(#${uid}-clip-nb-${block.id})`}
               className={interactive ? 'cursor-pointer' : undefined}
               onClick={(e) => {
                 if (!interactive || !onSelectNote) return;
@@ -1421,7 +1469,7 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
               ))}
 
               {/* Yellow Boxed Sulphide / Mineral Assemblage (Font Auto-Scaled to Box) */}
-              {block.assemblageFormula && (
+              {showAssemblageOnSheet && block.assemblageFormula && (
                 <g>
                   <rect
                     x={COL.notes[0] + 10}
@@ -1449,40 +1497,41 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
               )}
 
               {/* Right-Aligned Boxed Structural Readings (Font Auto-Scaled to Box) */}
-              {structChips.map((chip, cIdx) => {
-                const maxChipW = Math.min(138, notesColW - 36);
-                const chipFont = fitFontSize(chip, maxChipW - 10, 9.0, 5.8, 0.62);
-                const boxW = Math.min(maxChipW, Math.max(66, chip.length * chipFont * 0.62 + 12));
-                const chipY = structY + cIdx * 23;
-                return (
-                  <g key={`${block.id}-str-${cIdx}`}>
-                    <rect
-                      x={COL.notes[1] - boxW - 24}
-                      y={chipY - 11}
-                      width={boxW}
-                      height="18"
-                      fill="#fffbeb"
-                      stroke="#0f172a"
-                      strokeWidth="1"
-                      rx="2"
-                    />
-                    <text
-                      x={COL.notes[1] - 24 - boxW / 2}
-                      y={chipY + 1.5}
-                      textAnchor="middle"
-                      fill="#0f172a"
-                      fontSize={chipFont}
-                      fontWeight="700"
-                      fontFamily="'IBM Plex Mono', monospace"
-                    >
-                      {chip}
-                    </text>
-                  </g>
-                );
-              })}
+              {showStructOnSheet &&
+                structChips.map((chip, cIdx) => {
+                  const maxChipW = Math.min(138, notesColW - 36);
+                  const chipFont = fitFontSize(chip, maxChipW - 10, 9.0, 5.8, 0.62);
+                  const boxW = Math.min(maxChipW, Math.max(66, chip.length * chipFont * 0.62 + 12));
+                  const chipY = structY + cIdx * 23;
+                  return (
+                    <g key={`${block.id}-str-${cIdx}`}>
+                      <rect
+                        x={COL.notes[1] - boxW - 24}
+                        y={chipY - 11}
+                        width={boxW}
+                        height="18"
+                        fill="#fffbeb"
+                        stroke="#0f172a"
+                        strokeWidth="1"
+                        rx="2"
+                      />
+                      <text
+                        x={COL.notes[1] - 24 - boxW / 2}
+                        y={chipY + 1.5}
+                        textAnchor="middle"
+                        fill="#0f172a"
+                        fontSize={chipFont}
+                        fontWeight="700"
+                        fontFamily="'IBM Plex Mono', monospace"
+                      >
+                        {chip}
+                      </text>
+                    </g>
+                  );
+                })}
 
               {/* Inline SKETCH CORE AT ___ M Diagram */}
-              {block.coreSketch && (() => {
+              {showSketchOnSheet && block.coreSketch && (() => {
                 const skY = yForDepth(block.coreSketch.depthM) - 34;
                 const depthTag = `${block.coreSketch.depthM} M`;
                 const depthBoxW = Math.max(30, depthTag.length * 5.2 + 8);
@@ -1597,13 +1646,13 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
       </g>
 
       {/* ================================================================= */}
-      {/* FOOTER REMARKS & GEOSTAT NOTE (Auto-Fitted Inside Remarks Box)    */}
+      {/* FOOTER REMARKS, GEOSTAT NOTE & SIMPLE 3-WAY SIGN-OFF BAR          */}
       {/* ================================================================= */}
       <rect
         x={GRID_LEFT}
         y={BODY_BOTTOM}
         width={COL.summary[1] - GRID_LEFT}
-        height="58"
+        height="52"
         fill="#ffffff"
         stroke="#0f172a"
         strokeWidth="1.4"
@@ -1619,7 +1668,7 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
             ? `  //  ORIENTED CORE FROM ${hole.orientedCoreFromM}M.  //`
             : '';
         const combined = `${remarkStr}${orientedStr}`.trim() || '—';
-        const fittedRem = fitWrappedBlock(combined, COL.summary[1] - GRID_LEFT - 76, 48, 9.4, 6.5, 0.54);
+        const fittedRem = fitWrappedBlock(combined, COL.summary[1] - GRID_LEFT - 76, 42, 9.2, 6.4, 0.54);
         return (
           <g clipPath={`url(#${uid}-clip-remarks)`}>
             {fittedRem.lines.map((ln, idx) => (
@@ -1647,15 +1696,110 @@ export const ExplorationLogSheetSvg: React.FC<ExplorationLogSheetSvgProps> = ({
         return (
           <text
             x={GRID_LEFT + 6}
-            y={BODY_BOTTOM + 74}
+            y={BODY_BOTTOM + 66}
             fill="#0f172a"
-            fontSize={fitFontSize(gNote, COL.summary[1] - GRID_LEFT - 12, 8.2, 5.6, 0.6)}
+            fontSize={fitFontSize(gNote, COL.summary[1] - GRID_LEFT - 12, 8.0, 5.5, 0.6)}
             fontWeight="700"
             fontFamily="'IBM Plex Mono', monospace"
             letterSpacing="0.2"
           >
             {gNote}
           </text>
+        );
+      })()}
+
+      {/* Simple Sign-Off Footer Bar on Every Page: Logged by | Verified by | Accepted by */}
+      {(() => {
+        const signY = BODY_BOTTOM + 74;
+        const signH = 74;
+        const totalW = COL.summary[1] - GRID_LEFT;
+        const cellW = totalW / 3;
+        const signItems = [
+          {
+            label: 'Logged by',
+            name: hole.loggedBy || hole.signOff?.consultantRepName || '',
+            sigUrl: hole.signOff?.consultantSignatureUrl,
+          },
+          {
+            label: 'Verified by',
+            name: hole.signOff?.contractorRepName || '',
+            sigUrl: hole.signOff?.contractorSignatureUrl,
+          },
+          {
+            label: 'Accepted by',
+            name: hole.signOff?.clientRepName || '',
+            sigUrl: hole.signOff?.clientSignatureUrl,
+          },
+        ];
+        return (
+          <g>
+            {signItems.map((item, sIdx) => {
+              const sx = GRID_LEFT + sIdx * cellW;
+              return (
+                <g key={item.label}>
+                  <rect
+                    x={sx}
+                    y={signY}
+                    width={cellW}
+                    height={signH}
+                    fill="#ffffff"
+                    stroke="#0f172a"
+                    strokeWidth="1.2"
+                  />
+                  <text
+                    x={sx + 8}
+                    y={signY + 14}
+                    fill="#0f172a"
+                    fontSize="8.5"
+                    fontWeight="800"
+                    fontFamily="sans-serif"
+                  >
+                    {item.label}:
+                  </text>
+                  <text
+                    x={sx + 66}
+                    y={signY + 14}
+                    fill="#0f172a"
+                    fontSize={fitFontSize(item.name || '—', cellW - 74, 8.5, 6.2, 0.6)}
+                    fontWeight="700"
+                    fontFamily="sans-serif"
+                  >
+                    {item.name || '—'}
+                  </text>
+                  {item.sigUrl && (
+                    <image
+                      href={item.sigUrl}
+                      x={sx + 14}
+                      y={signY + 20}
+                      width={cellW - 28}
+                      height="32"
+                      preserveAspectRatio="xMidYMid meet"
+                    />
+                  )}
+                  <line
+                    x1={sx + 10}
+                    y1={signY + 56}
+                    x2={sx + cellW - 10}
+                    y2={signY + 56}
+                    stroke="#475569"
+                    strokeWidth="0.9"
+                    strokeDasharray={item.sigUrl ? undefined : '2 2'}
+                  />
+                  <text
+                    x={sx + cellW / 2}
+                    y={signY + 67}
+                    textAnchor="middle"
+                    fill="#475569"
+                    fontSize="7"
+                    fontWeight="600"
+                    fontFamily="sans-serif"
+                  >
+                    Signature &amp; Date
+                  </text>
+                </g>
+              );
+            })}
+          </g>
         );
       })()}
     </svg>

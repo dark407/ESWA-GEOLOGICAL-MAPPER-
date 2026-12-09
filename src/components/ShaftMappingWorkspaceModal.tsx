@@ -24,6 +24,10 @@ import {
   Info
 } from 'lucide-react';
 import { triggerSafeTextDownload } from '../engine/safeDownload';
+import {
+  seedHimalayanStandaloneShaftIfEmpty,
+  SHAFT_MODAL_LIST_STORAGE_KEY,
+} from '../engine/himalayanSampleDataEngine';
 
 export interface ShaftMappingRecord {
   id: string;
@@ -196,6 +200,9 @@ export const ShaftMappingWorkspaceModal: React.FC<ShaftMappingWorkspaceModalProp
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<'bench' | 'perimeter' | 'floor' | 'support' | 'summary'>('bench');
+  const [shaftSuite, setShaftSuite] = useState<ShaftMappingRecord[]>(() =>
+    seedHimalayanStandaloneShaftIfEmpty(false)
+  );
   const [record, setRecord] = useState<ShaftMappingRecord>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -208,7 +215,8 @@ export const ShaftMappingWorkspaceModal: React.FC<ShaftMappingWorkspaceModalProp
     } catch {
       // fallback
     }
-    return createDefaultShaftRecord();
+    const seededSuite = seedHimalayanStandaloneShaftIfEmpty(false);
+    return seededSuite[0] || createDefaultShaftRecord();
   });
 
   const [selectedSectorIdx, setSelectedSectorIdx] = useState<number>(0);
@@ -218,8 +226,24 @@ export const ShaftMappingWorkspaceModal: React.FC<ShaftMappingWorkspaceModalProp
   // Auto-persist changes
   const saveToStorage = (updated: ShaftMappingRecord) => {
     setRecord(updated);
+    const updatedSuite = shaftSuite.some((item) => item.id === updated.id)
+      ? shaftSuite.map((item) => (item.id === updated.id ? updated : item))
+      : shaftSuite;
+    setShaftSuite(updatedSuite);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      localStorage.setItem(SHAFT_MODAL_LIST_STORAGE_KEY, JSON.stringify(updatedSuite));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSelectShaftLift = (liftId: string) => {
+    const target = shaftSuite.find((s) => s.id === liftId);
+    if (!target) return;
+    setRecord(target);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(target));
     } catch {
       // ignore
     }
@@ -232,8 +256,15 @@ export const ShaftMappingWorkspaceModal: React.FC<ShaftMappingWorkspaceModalProp
   };
 
   const handleResetSample = () => {
-    const fresh = createDefaultShaftRecord();
-    saveToStorage(fresh);
+    const suite = seedHimalayanStandaloneShaftIfEmpty(true);
+    setShaftSuite(suite);
+    const first = suite[0] || createDefaultShaftRecord();
+    setRecord(first);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(first));
+    } catch {
+      // ignore
+    }
     setSaveSuccessNotice(true);
     setTimeout(() => setSaveSuccessNotice(false), 2500);
   };
@@ -297,11 +328,11 @@ export const ShaftMappingWorkspaceModal: React.FC<ShaftMappingWorkspaceModalProp
           <button
             type="button"
             onClick={handleResetSample}
-            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-black text-black bg-stone-100 hover:bg-stone-200 border-2 border-stone-300 transition-all cursor-pointer shadow-xs"
-            title="Reset to default example shaft log"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-black text-black bg-cyan-100 hover:bg-cyan-200 border-2 border-cyan-500 transition-all cursor-pointer shadow-xs"
+            title="Load 64.0 m Himalayan Surge & Vent Shaft 5-Lift Suite"
           >
-            <RefreshCw className="w-3.5 h-3.5 text-stone-700" />
-            <span className="text-black font-extrabold">Reset</span>
+            <RefreshCw className="w-3.5 h-3.5 text-cyan-800" />
+            <span className="text-black font-extrabold">Load 64m Sample</span>
           </button>
 
           <button
@@ -412,6 +443,33 @@ export const ShaftMappingWorkspaceModal: React.FC<ShaftMappingWorkspaceModalProp
           <span className="font-black text-black">{record.shaftDiameter}m</span>
         </div>
       </div>
+
+      {shaftSuite.length > 1 && (
+        <div className="bg-cyan-950/95 border-b border-cyan-800 px-4 py-1.5 flex items-center gap-2 overflow-x-auto shrink-0">
+          <span className="text-[11px] font-black text-cyan-300 whitespace-nowrap uppercase tracking-wider">
+            64m Shaft Lifts:
+          </span>
+          <div className="flex items-center gap-1.5 min-w-max">
+            {shaftSuite.map((lift) => {
+              const isAct = record.id === lift.id;
+              return (
+                <button
+                  key={lift.id}
+                  type="button"
+                  onClick={() => handleSelectShaftLift(lift.id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap border ${
+                    isAct
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-300 font-black shadow-xs'
+                      : 'bg-slate-900/80 text-cyan-100 border-cyan-800 hover:bg-slate-800'
+                  }`}
+                >
+                  {lift.benchTopDepth.toFixed(0)}–{lift.benchBottomDepth.toFixed(0)}m ({lift.supportSystem.supportClass.split(' ')[0]})
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Main Workspace Body */}
       <main className="flex-1 overflow-y-auto p-4 bg-stone-200/60 flex flex-col">

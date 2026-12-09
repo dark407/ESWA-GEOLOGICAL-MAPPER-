@@ -26,9 +26,9 @@ import {
   loadTbmExcavationRecords,
   deleteTbmProject,
   deleteTbmExcavationRecord,
-  seedInitialTbmData,
   clearAllTbmData,
 } from '../../engine/tbmStorageEngine';
+import { seedHimalayanTbmSample } from '../../engine/himalayanSampleDataEngine';
 import {
   detectPayloadApplicationMode,
   routeToIsolatedMiningVault,
@@ -203,11 +203,14 @@ export const TbmDataStorageModal: React.FC<TbmDataStorageModalProps> = ({
     e.target.value = '';
   };
 
-  // Factory reset to seed data
+  // Load 75m Himalayan TBM sample dataset
   const handleFactoryReset = () => {
-    seedInitialTbmData();
+    seedHimalayanTbmSample(true);
     setConfirmResetOpen(false);
-    setStatusMsg({ text: 'Reset TBM storage to official sample dataset (Metro Line 3 Basalt drive).', type: 'success' });
+    setStatusMsg({
+      text: 'Loaded 75.0 m Himalayan Double-Shield TBM dataset (50 rings @ 1.5 m across 5 geological formations).',
+      type: 'success',
+    });
   };
 
   // Clear all data to 100% clean user-input mode
@@ -663,7 +666,7 @@ export const TbmDataStorageModal: React.FC<TbmDataStorageModalProps> = ({
                 <span>Confirm Demo Data Load</span>
               </div>
               <p className="text-slate-300">
-                This will populate the isolated TBM storage with sample site data (Metro Line 3 Basalt drive, 8 sample rings with complete geotechnical logs).
+                This will populate the isolated TBM storage with the 75.0 m Himalayan Double-Shield TBM Drive (50 rings @ 1.5 m across 5 metamorphic formations, telemetry, muck &amp; probe logs).
               </p>
               <div className="flex justify-end gap-2 pt-2">
                 <button

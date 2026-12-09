@@ -41,6 +41,7 @@ interface NormalizedFieldRow {
 interface BorelogPageChunk {
   sheetNumber: number;
   rows: NormalizedFieldRow[];
+  runs: CoreRunRecord[];
   minDepth: number;
   maxDepth: number;
   isLastDataSheet: boolean;
@@ -54,11 +55,75 @@ interface CoreLogPageChunk {
   isLastDataSheet: boolean;
 }
 
+const PAGE_DEPTH_SPAN_M = 10;
+
 function formatDateDmy(dateStr?: string): string {
   if (!dateStr) return '—';
   const m = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (m) return `${m[3]}.${m[2]}.${m[1]}`;
   return dateStr;
+}
+
+function wrapTextLines(text: string, maxCharsPerLine: number, maxLines: number): string[] {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean || maxLines <= 0) return [];
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    const safeWord =
+      word.length > maxCharsPerLine ? word.slice(0, Math.max(1, maxCharsPerLine - 1)) + '…' : word;
+    if (!current) {
+      current = safeWord;
+    } else if (current.length + 1 + safeWord.length <= maxCharsPerLine) {
+      current += ' ' + safeWord;
+    } else {
+      lines.push(current);
+      if (lines.length >= maxLines) {
+        const lastIdx = lines.length - 1;
+        if (!lines[lastIdx].endsWith('…')) {
+          lines[lastIdx] = lines[lastIdx].slice(0, Math.max(1, maxCharsPerLine - 1)) + '…';
+        }
+        return lines;
+      }
+      current = safeWord;
+    }
+  }
+  if (current && lines.length < maxLines) {
+    lines.push(current);
+  }
+  return lines;
+}
+
+function computeNonOverlappingRowY(
+  rawYs: number[],
+  minY: number,
+  maxY: number,
+  minGap: number
+): number[] {
+  if (rawYs.length === 0) return [];
+  const ys = rawYs.map((y) => Math.max(minY, Math.min(maxY, y)));
+  // Forward pass: push overlapping rows down
+  for (let i = 1; i < ys.length; i++) {
+    if (ys[i] < ys[i - 1] + minGap) {
+      ys[i] = ys[i - 1] + minGap;
+    }
+  }
+  // If pushed past maxY, pull upward without crossing previous
+  if (ys[ys.length - 1] > maxY) {
+    ys[ys.length - 1] = maxY;
+    for (let i = ys.length - 2; i >= 0; i--) {
+      if (ys[i] > ys[i + 1] - minGap) {
+        ys[i] = ys[i + 1] - minGap;
+      }
+    }
+    if (ys[0] < minY) {
+      const span = Math.max(1, maxY - minY);
+      const step = ys.length > 1 ? span / (ys.length - 1) : 0;
+      return ys.map((_, idx) => minY + idx * step);
+    }
+  }
+  return ys;
 }
 
 function buildEffectiveStrata(borehole: BoreholeRecord): StrataLayerRecord[] {
@@ -116,9 +181,6 @@ function buildEffectiveRows(borehole: BoreholeRecord): NormalizedFieldRow[] {
   }));
 }
 
-const ROWS_PER_FIELD_SHEET = 27;
-const CORE_RUNS_PER_SHEET = 16;
-
 export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
   borehole: initialBorehole,
   onClose,
@@ -128,16 +190,7 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
   const [selectedSheetView, setSelectedSheetView] = useState<number | 'all'>('all');
   const [borehole, setBorehole] = useState<BoreholeRecord>(initialBorehole);
   const [includeSptInReport, setIncludeSptInReport] = useState<boolean>(hasSptEnabled(initialBorehole));
-
-  const hasSignOffData = Boolean(
-    initialBorehole.signOff?.contractorName ||
-      initialBorehole.signOff?.pmcName ||
-      initialBorehole.signOff?.clientName ||
-      initialBorehole.signOff?.contractorSignature ||
-      initialBorehole.signOff?.pmcSignature ||
-      initialBorehole.signOff?.clientSignature
-  );
-  const [includeSignOffSheet, setIncludeSignOffSheet] = useState<boolean>(hasSignOffData);
+  const [includeSignOffSheet, setIncludeSignOffSheet] = useState<boolean>(false);
 
   useEffect(() => {
     setBorehole(initialBorehole);
@@ -170,69 +223,61 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
     [borehole.runs]
   );
 
-  // Paginate Field Borelog main data sheets cleanly (up to 27 rows fits 1 A4 page matching reference sheet)
-  const dataChunks = useMemo<BorelogPageChunk[]>(() => {
-    if (effectiveRows.length === 0) {
-      return [
-        {
-          sheetNumber: 1,
-          rows: [],
-          minDepth: 0,
-          maxDepth: Math.max(summary.totalDrilledDepth, 10),
-          isLastDataSheet: true,
-        },
-      ];
-    }
-    const chunks: BorelogPageChunk[] = [];
-    for (let i = 0; i < effectiveRows.length; i += ROWS_PER_FIELD_SHEET) {
-      const slice = effectiveRows.slice(i, i + ROWS_PER_FIELD_SHEET);
-      const minD = i === 0 ? 0 : effectiveRows[i - 1].depthM;
-      const isLast = i + ROWS_PER_FIELD_SHEET >= effectiveRows.length;
-      const maxD = isLast
-        ? Math.max(slice[slice.length - 1].depthM, summary.totalDrilledDepth)
-        : slice[slice.length - 1].depthM;
-      chunks.push({
-        sheetNumber: chunks.length + 1,
-        rows: slice,
-        minDepth: minD,
-        maxDepth: maxD,
-        isLastDataSheet: isLast,
-      });
-    }
-    return chunks;
-  }, [effectiveRows, summary.totalDrilledDepth]);
+  const maxReportDepth = useMemo(() => {
+    const depths = [
+      PAGE_DEPTH_SPAN_M,
+      summary.totalDrilledDepth || 0,
+      ...effectiveRows.map((r) => r.depthM),
+      ...sortedRuns.map((r) => r.depthTo),
+      ...effectiveStrata.map((s) => s.depthTo),
+    ].filter((d) => Number.isFinite(d) && d > 0);
+    return Math.max(PAGE_DEPTH_SPAN_M, ...depths);
+  }, [summary.totalDrilledDepth, effectiveRows, sortedRuns, effectiveStrata]);
 
-  // Paginate Core-Only data sheets (no SPT columns) cleanly by Core Runs
-  const coreChunks = useMemo<CoreLogPageChunk[]>(() => {
-    if (sortedRuns.length === 0) {
-      return [
-        {
-          sheetNumber: 1,
-          runs: [],
-          minDepth: 0,
-          maxDepth: Math.max(summary.totalDrilledDepth, 10),
-          isLastDataSheet: true,
-        },
-      ];
-    }
-    const chunks: CoreLogPageChunk[] = [];
-    for (let i = 0; i < sortedRuns.length; i += CORE_RUNS_PER_SHEET) {
-      const slice = sortedRuns.slice(i, i + CORE_RUNS_PER_SHEET);
-      const minD = i === 0 ? 0 : slice[0].depthFrom;
-      const isLast = i + CORE_RUNS_PER_SHEET >= sortedRuns.length;
-      const maxD = isLast
-        ? Math.max(slice[slice.length - 1].depthTo, summary.totalDrilledDepth)
-        : slice[slice.length - 1].depthTo;
+  const pageCount10m = useMemo(
+    () => Math.max(1, Math.ceil(maxReportDepth / PAGE_DEPTH_SPAN_M)),
+    [maxReportDepth]
+  );
+
+  // Strict 10m per A4 page pagination for Field Borelog (with SPT)
+  const dataChunks = useMemo<BorelogPageChunk[]>(() => {
+    const chunks: BorelogPageChunk[] = [];
+    for (let p = 0; p < pageCount10m; p++) {
+      const minD = p * PAGE_DEPTH_SPAN_M;
+      const maxD = (p + 1) * PAGE_DEPTH_SPAN_M;
+      const sliceRows = effectiveRows.filter((r) =>
+        p === 0 ? r.depthM >= minD && r.depthM <= maxD : r.depthM > minD && r.depthM <= maxD
+      );
+      const sliceRuns = sortedRuns.filter((run) => run.depthTo > minD && run.depthFrom < maxD);
       chunks.push({
-        sheetNumber: chunks.length + 1,
-        runs: slice,
+        sheetNumber: p + 1,
+        rows: sliceRows,
+        runs: sliceRuns,
         minDepth: minD,
         maxDepth: maxD,
-        isLastDataSheet: isLast,
+        isLastDataSheet: p === pageCount10m - 1,
       });
     }
     return chunks;
-  }, [sortedRuns, summary.totalDrilledDepth]);
+  }, [pageCount10m, effectiveRows, sortedRuns]);
+
+  // Strict 10m per A4 page pagination for Core-Only sheets
+  const coreChunks = useMemo<CoreLogPageChunk[]>(() => {
+    const chunks: CoreLogPageChunk[] = [];
+    for (let p = 0; p < pageCount10m; p++) {
+      const minD = p * PAGE_DEPTH_SPAN_M;
+      const maxD = (p + 1) * PAGE_DEPTH_SPAN_M;
+      const sliceRuns = sortedRuns.filter((run) => run.depthTo > minD && run.depthFrom < maxD);
+      chunks.push({
+        sheetNumber: p + 1,
+        runs: sliceRuns,
+        minDepth: minD,
+        maxDepth: maxD,
+        isLastDataSheet: p === pageCount10m - 1,
+      });
+    }
+    return chunks;
+  }, [pageCount10m, sortedRuns]);
 
   const activeDataSheetCount = includeSptInReport ? dataChunks.length : coreChunks.length;
   const photoSheets = useMemo(() => chunkPhotosForReport(borehole.photos || [], 2), [borehole.photos]);
@@ -357,23 +402,95 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
       ctx.restore();
     };
 
+    const loggedByName = borehole.loggedBy?.trim() || borehole.signOff?.contractorName?.trim() || '—';
+    const verifiedByName = borehole.reviewedBy?.trim() || borehole.signOff?.pmcName?.trim() || '—';
+    const acceptedByName = borehole.signOff?.clientName?.trim() || '—';
+    const loggedDate = formatDateDmy(borehole.signOff?.contractorDate || borehole.completionDate);
+    const verifiedDate = formatDateDmy(borehole.signOff?.pmcDate || borehole.completionDate);
+    const acceptedDate = formatDateDmy(borehole.signOff?.clientDate || borehole.completionDate);
+
+    const [loggedSigImg, verifiedSigImg, acceptedSigImg] = await Promise.all([
+      loadImageSafe(borehole.signOff?.contractorSignature),
+      loadImageSafe(borehole.signOff?.pmcSignature),
+      loadImageSafe(borehole.signOff?.clientSignature),
+    ]);
+
+    const drawCanvasSignOffFooter = (ctx: CanvasRenderingContext2D, L: number, TW: number, y: number, h: number) => {
+      const colW = TW / 3;
+      const items = [
+        { role: 'Logged by', name: loggedByName, date: loggedDate, sig: loggedSigImg },
+        { role: 'Verified by', name: verifiedByName, date: verifiedDate, sig: verifiedSigImg },
+        { role: 'Accepted by', name: acceptedByName, date: acceptedDate, sig: acceptedSigImg },
+      ];
+      items.forEach((item, idx) => {
+        const x = L + idx * colW;
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(x, y, colW, h);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x + 2, y + 2, colW - 4, h - 4);
+        ctx.clip();
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 11px Arial, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(`${item.role}:`, x + 10, y + 17);
+
+        ctx.font = 'bold 11px Arial, sans-serif';
+        ctx.fillText(item.name, x + 84, y + 17);
+
+        ctx.fillStyle = '#475569';
+        ctx.font = '10px monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(item.date !== '—' ? item.date : '', x + colW - 10, y + 17);
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#475569';
+        ctx.font = '10px Arial, sans-serif';
+        ctx.fillText('Sign:', x + 10, y + h - 10);
+
+        if (item.sig) {
+          const sc = Math.min((colW - 95) / Math.max(1, item.sig.width), (h - 24) / Math.max(1, item.sig.height));
+          const dw = item.sig.width * sc;
+          const dh = item.sig.height * sc;
+          ctx.drawImage(item.sig, x + 52, y + h - 8 - dh, dw, dh);
+        }
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(x + 44, y + h - 9);
+        ctx.lineTo(x + colW - 14, y + h - 9);
+        ctx.stroke();
+
+        ctx.restore();
+      });
+    };
+
     // Helper to draw the boxed 4-row Borelog Header on Canvas
-    const renderCanvasMetaHeader = (ctx: CanvasRenderingContext2D, sheetNo: number, reportTitle: string): number => {
+    const renderCanvasMetaHeader = (
+      ctx: CanvasRenderingContext2D,
+      sheetNo: number,
+      minD: number,
+      maxD: number,
+      reportTitle: string
+    ): number => {
       const L = 44;
       const R = W - 44;
       const TW = R - L;
-      let y = 44;
+      let y = 40;
 
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 1.8;
-      ctx.strokeRect(L, y, TW, 38);
+      ctx.strokeRect(L, y, TW, 36);
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 17px Arial, sans-serif';
+      ctx.font = 'bold 16px Arial, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(reportTitle, L + TW / 2, y + 25);
-      y += 46;
+      ctx.fillText(`${reportTitle}  (${minD.toFixed(0)}–${maxD.toFixed(0)}m)`, L + TW / 2, y + 24);
+      y += 42;
 
-      const rowH = 26;
+      const rowH = 24;
       const drawMetaCell = (
         cx: number,
         cy: number,
@@ -386,11 +503,21 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
         ctx.strokeStyle = '#0f172a';
         ctx.lineWidth = 1.2;
         ctx.strokeRect(cx, cy, cw, ch);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(cx + 2, cy + 1, cw - 4, ch - 2);
+        ctx.clip();
         ctx.fillStyle = '#0f172a';
-        ctx.font = `${bold ? 'bold ' : ''}12px Arial, sans-serif`;
+        let fontSize = 11.5;
+        ctx.font = `${bold ? 'bold ' : ''}${fontSize}px Arial, sans-serif`;
+        while (fontSize > 8.5 && ctx.measureText(txt).width > cw - 10) {
+          fontSize -= 0.5;
+          ctx.font = `${bold ? 'bold ' : ''}${fontSize}px Arial, sans-serif`;
+        }
         ctx.textAlign = align;
-        const tx = align === 'left' ? cx + 8 : cx + cw / 2;
-        ctx.fillText(txt, tx, cy + ch / 2 + 4);
+        const tx = align === 'left' ? cx + 6 : cx + cw / 2;
+        ctx.fillText(txt, tx, cy + ch / 2 + fontSize * 0.35);
+        ctx.restore();
       };
 
       drawMetaCell(L, y, 270, rowH, 'Name of work', true);
@@ -399,9 +526,9 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
 
       drawMetaCell(L, y, 270, rowH, 'Location', true);
       drawMetaCell(L + 270, y, 165, rowH, borehole.chainageLabel || '—', true);
-      drawMetaCell(L + 435, y, 315, rowH, coordsLabel, true);
-      drawMetaCell(L + 750, y, 90, rowH, 'Sheet', true);
-      drawMetaCell(L + 840, y, 80, rowH, String(sheetNo), true);
+      drawMetaCell(L + 435, y, 285, rowH, coordsLabel, true);
+      drawMetaCell(L + 720, y, 70, rowH, 'Sheet', true);
+      drawMetaCell(L + 790, y, 130, rowH, `${sheetNo} (${minD.toFixed(0)}–${maxD.toFixed(0)}m)`, true);
       drawMetaCell(L + 920, y, TW - 920, rowH, 'Ground water level', true);
       y += rowH;
 
@@ -443,7 +570,7 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
       return y;
     };
 
-    // 1. Render Field Borelog (with SPT) OR Core-Only Log Sheets
+    // 1. Render Field Borelog (with SPT) OR Core-Only Log Sheets — strictly 10m per page
     if (includeSptInReport) {
       for (const chunk of dataChunks) {
         const c = document.createElement('canvas');
@@ -458,309 +585,356 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
         const L = 44;
         const R = W - 44;
         const TW = R - L; // 1152
-        let y = renderCanvasMetaHeader(ctx, chunk.sheetNumber, 'FIELD BORELOG REPORT');
+        let y = renderCanvasMetaHeader(ctx, chunk.sheetNumber, chunk.minDepth, chunk.maxDepth, 'FIELD BORELOG REPORT');
 
         // 17-Column Matrix Coordinates (Sum = 1152)
-      const colWidths = [
-        52,  // 0: Depth from GL
-        56,  // 1: Thickness
-        46,  // 2: Soil Profile
-        142, // 3: Visual description
-        36,  // 4: UDS
-        36,  // 5: DS
-        54,  // 6: Wt of sample
-        52,  // 7: Depth m
-        40,  // 8: 0-15 Cm
-        40,  // 9: 15-30 Cm
-        40,  // 10: 30-45 Cm
-        42,  // 11: N-Value
-        232, // 12: Graphical N value (20,40,60,80,100)
-        64,  // 13: Run From
-        64,  // 14: Run To
-        78,  // 15: CRR (%)
-        78,  // 16: RQD (%)
-      ];
-      const colX: number[] = [L];
-      for (let i = 0; i < colWidths.length; i++) {
-        colX.push(colX[i] + colWidths[i]);
-      }
-
-      // Header Block (height = 114)
-      const hdrH = 114;
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 1.2;
-      ctx.strokeRect(L, y, TW, hdrH);
-
-      // Vertical headers helper
-      const drawCellBox = (cx: number, cy: number, cw: number, ch: number) => {
-        ctx.strokeRect(cx, cy, cw, ch);
-      };
-      const drawCenteredLines = (cx: number, cy: number, cw: number, ch: number, lines: string[], size = 10.5) => {
-        ctx.fillStyle = '#0f172a';
-        ctx.font = `bold ${size}px Arial, sans-serif`;
-        ctx.textAlign = 'center';
-        const lineH = size + 3;
-        const startY = cy + (ch - lines.length * lineH) / 2 + size;
-        lines.forEach((ln, idx) => ctx.fillText(ln, cx + cw / 2, startY + idx * lineH));
-      };
-      const drawRotatedHeader = (cx: number, cy: number, cw: number, ch: number, text: string, size = 10.5) => {
-        ctx.save();
-        ctx.translate(cx + cw / 2 + 4, cy + ch / 2);
-        ctx.rotate(-Math.PI / 2);
-        ctx.fillStyle = '#0f172a';
-        ctx.font = `bold ${size}px Arial, sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.fillText(text, 0, 0);
-        ctx.restore();
-      };
-
-      drawCellBox(colX[0], y, colWidths[0], hdrH);
-      drawCenteredLines(colX[0], y, colWidths[0], hdrH, ['Depth', 'from', 'GL (m)'], 10);
-
-      drawCellBox(colX[1], y, colWidths[1], hdrH);
-      drawCenteredLines(colX[1], y, colWidths[1], hdrH, ['Thickness', 'of Layer', '(m)'], 10);
-
-      drawCellBox(colX[2], y, colWidths[2], hdrH);
-      drawCenteredLines(colX[2], y, colWidths[2], hdrH, ['Soil', 'Profile'], 10);
-
-      drawCellBox(colX[3], y, colWidths[3], hdrH);
-      drawCenteredLines(colX[3], y, colWidths[3], hdrH, ['Visual description', 'of strata'], 10.5);
-
-      // Sample details
-      drawCellBox(colX[4], y, colWidths[4] + colWidths[5], 34);
-      drawCenteredLines(colX[4], y, colWidths[4] + colWidths[5], 34, ['Sample', 'details'], 10);
-      drawCellBox(colX[4], y + 34, colWidths[4], hdrH - 34);
-      drawCenteredLines(colX[4], y + 34, colWidths[4], hdrH - 34, ['UDS'], 10);
-      drawCellBox(colX[5], y + 34, colWidths[5], hdrH - 34);
-      drawCenteredLines(colX[5], y + 34, colWidths[5], hdrH - 34, ['DS'], 10);
-
-      // Wt of sample
-      drawCellBox(colX[6], y, colWidths[6], hdrH);
-      drawRotatedHeader(colX[6], y, colWidths[6], hdrH, 'Wt of sample in Kgm', 10);
-
-      // SPT Details
-      const sptW = colWidths[7] + colWidths[8] + colWidths[9] + colWidths[10] + colWidths[11];
-      drawCellBox(colX[7], y, sptW, 34);
-      drawCenteredLines(colX[7], y, sptW, 34, ['SPT- Details'], 11);
-      drawCellBox(colX[7], y + 34, colWidths[7], hdrH - 34);
-      drawRotatedHeader(colX[7], y + 34, colWidths[7], hdrH - 34, 'Depth m', 10.5);
-      drawCellBox(colX[8], y + 34, colWidths[8], hdrH - 34);
-      drawRotatedHeader(colX[8], y + 34, colWidths[8], hdrH - 34, '0-15 Cm', 10.5);
-      drawCellBox(colX[9], y + 34, colWidths[9], hdrH - 34);
-      drawRotatedHeader(colX[9], y + 34, colWidths[9], hdrH - 34, '15-30 Cm', 10.5);
-      drawCellBox(colX[10], y + 34, colWidths[10], hdrH - 34);
-      drawRotatedHeader(colX[10], y + 34, colWidths[10], hdrH - 34, '30-45 Cm', 10.5);
-      drawCellBox(colX[11], y + 34, colWidths[11], hdrH - 34);
-      drawRotatedHeader(colX[11], y + 34, colWidths[11], hdrH - 34, 'N-Value', 10.5);
-
-      // Graphical Representation of N value
-      drawCellBox(colX[12], y, colWidths[12], 46);
-      drawCenteredLines(colX[12], y, colWidths[12], 46, ['Graphical Representation', 'of N value'], 10.5);
-      [20, 40, 60, 80, 100].forEach((val, tIdx) => {
-        const tw = colWidths[12] / 5;
-        const tx = colX[12] + tIdx * tw;
-        drawCellBox(tx, y + 46, tw, hdrH - 46);
-        drawCenteredLines(tx, y + 46, tw, hdrH - 46, [String(val)], 10.5);
-      });
-
-      // Core Drilling
-      const coreRunW = colWidths[13] + colWidths[14];
-      const corePctW = colWidths[15] + colWidths[16];
-      drawCellBox(colX[13], y, coreRunW + corePctW, 46);
-      drawCenteredLines(colX[13], y, coreRunW + corePctW, 46, ['Core Drilling'], 11);
-      drawCellBox(colX[13], y + 46, coreRunW, 30);
-      drawCenteredLines(colX[13], y + 46, coreRunW, 30, ['Run'], 10.5);
-      drawCellBox(colX[15], y + 46, corePctW, 30);
-      drawCenteredLines(colX[15], y + 46, corePctW, 30, ['%'], 10.5);
-      drawCellBox(colX[13], y + 76, colWidths[13], hdrH - 76);
-      drawCenteredLines(colX[13], y + 76, colWidths[13], hdrH - 76, ['From'], 10.5);
-      drawCellBox(colX[14], y + 76, colWidths[14], hdrH - 76);
-      drawCenteredLines(colX[14], y + 76, colWidths[14], hdrH - 76, ['To'], 10.5);
-      drawCellBox(colX[15], y + 76, colWidths[15], hdrH - 76);
-      drawCenteredLines(colX[15], y + 76, colWidths[15], hdrH - 76, ['CRR', '(%)'], 10);
-      drawCellBox(colX[16], y + 76, colWidths[16], hdrH - 76);
-      drawCenteredLines(colX[16], y + 76, colWidths[16], hdrH - 76, ['R.Q.D', '(%)'], 10);
-
-      y += hdrH;
-
-      // Body Plot Region
-      const legendH = 26;
-      const bodyTop = y;
-      const bodyH = H - 44 - legendH - bodyTop;
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 1.2;
-      ctx.strokeRect(L, bodyTop, TW, bodyH);
-
-      // Vertical Column Dividers inside Body
-      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].forEach((ci) => {
-        ctx.beginPath();
-        ctx.moveTo(colX[ci], bodyTop);
-        ctx.lineTo(colX[ci], bodyTop + bodyH);
-        ctx.stroke();
-      });
-
-      const nRows = Math.max(1, chunk.rows.length);
-      const stepH = bodyH / Math.max(nRows, 22);
-      const yForRowIdx = (idx: number) => bodyTop + (idx + 0.5) * stepH;
-
-      // Interpolate Y position on this page for any arbitrary depth based on chunk rows
-      const yForDepthInChunk = (depth: number): number => {
-        if (chunk.rows.length === 0) {
-          const span = Math.max(0.01, chunk.maxDepth - chunk.minDepth);
-          return bodyTop + ((depth - chunk.minDepth) / span) * bodyH;
+        const colWidths = [
+          52,  // 0: Depth from GL
+          56,  // 1: Thickness
+          46,  // 2: Soil Profile
+          142, // 3: Visual description
+          36,  // 4: UDS
+          36,  // 5: DS
+          54,  // 6: Wt of sample
+          52,  // 7: Depth m
+          40,  // 8: 0-15 Cm
+          40,  // 9: 15-30 Cm
+          40,  // 10: 30-45 Cm
+          42,  // 11: N-Value
+          232, // 12: Graphical N value (20,40,60,80,100)
+          64,  // 13: Run From
+          64,  // 14: Run To
+          78,  // 15: CRR (%)
+          78,  // 16: RQD (%)
+        ];
+        const colX: number[] = [L];
+        for (let i = 0; i < colWidths.length; i++) {
+          colX.push(colX[i] + colWidths[i]);
         }
-        if (depth <= chunk.minDepth) return bodyTop;
-        const lastRow = chunk.rows[chunk.rows.length - 1];
-        if (depth >= lastRow.depthM) {
-          return Math.min(bodyTop + bodyH, bodyTop + chunk.rows.length * stepH);
-        }
-        let prevD = chunk.minDepth;
-        let prevY = bodyTop;
-        for (let i = 0; i < chunk.rows.length; i++) {
-          const curD = chunk.rows[i].depthM;
-          const curY = bodyTop + (i + 1) * stepH;
-          if (depth <= curD) {
-            const frac = curD > prevD ? (depth - prevD) / (curD - prevD) : 1;
-            return prevY + frac * (curY - prevY);
-          }
-          prevD = curD;
-          prevY = curY;
-        }
-        return bodyTop + bodyH;
-      };
 
-      // Draw Strata Profile Hatches & Layer Lines
-      effectiveStrata.forEach((st) => {
-        if (st.depthTo <= chunk.minDepth || st.depthFrom >= chunk.maxDepth) return;
-        const d1 = Math.max(st.depthFrom, chunk.minDepth);
-        const d2 = Math.min(st.depthTo, chunk.maxDepth);
-        const y1 = yForDepthInChunk(d1);
-        const y2 = yForDepthInChunk(d2);
-        const h = Math.max(4, y2 - y1);
-
-        drawPatternFill(ctx, colX[2] + 1, y1, colWidths[2] - 2, h, st.patternType, st.profileColor);
-
-        // Horizontal layer line across cols 0..3
+        // Header Block (height = 110)
+        const hdrH = 110;
         ctx.strokeStyle = '#0f172a';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(colX[0], y2);
-        ctx.lineTo(colX[4], y2);
-        ctx.stroke();
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(L, y, TW, hdrH);
 
-        // Depth from GL & Thickness just above layer boundary
-        ctx.fillStyle = '#0f172a';
-        ctx.font = 'bold 11px monospace';
-        ctx.textAlign = 'right';
-        ctx.fillText(st.depthTo.toFixed(2), colX[1] - 4, y2 - 4);
-        ctx.fillText(st.thickness.toFixed(2), colX[2] - 4, y2 - 4);
+        const drawCellBox = (cx: number, cy: number, cw: number, ch: number) => {
+          ctx.strokeRect(cx, cy, cw, ch);
+        };
+        const drawCenteredLines = (cx: number, cy: number, cw: number, ch: number, lines: string[], size = 10.5) => {
+          ctx.fillStyle = '#0f172a';
+          ctx.font = `bold ${size}px Arial, sans-serif`;
+          ctx.textAlign = 'center';
+          const lineH = size + 3;
+          const startY = cy + (ch - lines.length * lineH) / 2 + size;
+          lines.forEach((ln, idx) => ctx.fillText(ln, cx + cw / 2, startY + idx * lineH));
+        };
+        const drawRotatedHeader = (cx: number, cy: number, cw: number, ch: number, text: string, size = 10.5) => {
+          ctx.save();
+          ctx.translate(cx + cw / 2 + 4, cy + ch / 2);
+          ctx.rotate(-Math.PI / 2);
+          ctx.fillStyle = '#0f172a';
+          ctx.font = `bold ${size}px Arial, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText(text, 0, 0);
+          ctx.restore();
+        };
 
-        // Visual Description centered in layer
-        ctx.font = 'bold 11.5px Arial, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText((st.visualDescription || st.soilOrRockName).slice(0, 24), colX[3] + colWidths[3] / 2, y1 + h / 2 + 4);
-      });
+        drawCellBox(colX[0], y, colWidths[0], hdrH);
+        drawCenteredLines(colX[0], y, colWidths[0], hdrH, ['Depth', 'from', 'GL (m)'], 10);
 
-      // Draw Sample / SPT Rows & N-Value Graph
-      const polyPts: Array<{ x: number; y: number }> = [];
-      chunk.rows.forEach((row, rIdx) => {
-        const cy = yForRowIdx(rIdx);
-        ctx.fillStyle = '#0f172a';
-        ctx.font = 'bold 11.5px monospace';
-        ctx.textAlign = 'center';
+        drawCellBox(colX[1], y, colWidths[1], hdrH);
+        drawCenteredLines(colX[1], y, colWidths[1], hdrH, ['Thickness', 'of Layer', '(m)'], 10);
 
-        if (row.category === 'UDS') {
-          ctx.fillText(row.sampleNumber, colX[4] + colWidths[4] / 2, cy + 4);
-        } else {
-          ctx.fillText(row.sampleNumber, colX[5] + colWidths[5] / 2, cy + 4);
-        }
+        drawCellBox(colX[2], y, colWidths[2], hdrH);
+        drawCenteredLines(colX[2], y, colWidths[2], hdrH, ['Soil', 'Profile'], 10);
 
-        if (row.sampleWeightKg !== null && row.sampleWeightKg !== undefined) {
-          ctx.fillText(row.sampleWeightKg.toFixed(3), colX[6] + colWidths[6] / 2, cy + 4);
-        }
+        drawCellBox(colX[3], y, colWidths[3], hdrH);
+        drawCenteredLines(colX[3], y, colWidths[3], hdrH, ['Visual description', 'of strata'], 10.5);
 
-        ctx.fillText(row.depthM.toFixed(2), colX[7] + colWidths[7] / 2, cy + 4);
+        drawCellBox(colX[4], y, colWidths[4] + colWidths[5], 34);
+        drawCenteredLines(colX[4], y, colWidths[4] + colWidths[5], 34, ['Sample', 'details'], 10);
+        drawCellBox(colX[4], y + 34, colWidths[4], hdrH - 34);
+        drawCenteredLines(colX[4], y + 34, colWidths[4], hdrH - 34, ['UDS'], 10);
+        drawCellBox(colX[5], y + 34, colWidths[5], hdrH - 34);
+        drawCenteredLines(colX[5], y + 34, colWidths[5], hdrH - 34, ['DS'], 10);
 
-        if (row.category === 'CR') {
+        drawCellBox(colX[6], y, colWidths[6], hdrH);
+        drawRotatedHeader(colX[6], y, colWidths[6], hdrH, 'Wt of sample in Kgm', 10);
+
+        const sptW = colWidths[7] + colWidths[8] + colWidths[9] + colWidths[10] + colWidths[11];
+        drawCellBox(colX[7], y, sptW, 34);
+        drawCenteredLines(colX[7], y, sptW, 34, ['SPT- Details'], 11);
+        drawCellBox(colX[7], y + 34, colWidths[7], hdrH - 34);
+        drawRotatedHeader(colX[7], y + 34, colWidths[7], hdrH - 34, 'Depth m', 10.5);
+        drawCellBox(colX[8], y + 34, colWidths[8], hdrH - 34);
+        drawRotatedHeader(colX[8], y + 34, colWidths[8], hdrH - 34, '0-15 Cm', 10.5);
+        drawCellBox(colX[9], y + 34, colWidths[9], hdrH - 34);
+        drawRotatedHeader(colX[9], y + 34, colWidths[9], hdrH - 34, '15-30 Cm', 10.5);
+        drawCellBox(colX[10], y + 34, colWidths[10], hdrH - 34);
+        drawRotatedHeader(colX[10], y + 34, colWidths[10], hdrH - 34, '30-45 Cm', 10.5);
+        drawCellBox(colX[11], y + 34, colWidths[11], hdrH - 34);
+        drawRotatedHeader(colX[11], y + 34, colWidths[11], hdrH - 34, 'N-Value', 10.5);
+
+        drawCellBox(colX[12], y, colWidths[12], 46);
+        drawCenteredLines(colX[12], y, colWidths[12], 46, ['Graphical Representation', 'of N value'], 10.5);
+        [20, 40, 60, 80, 100].forEach((val, tIdx) => {
+          const tw = colWidths[12] / 5;
+          const tx = colX[12] + tIdx * tw;
+          drawCellBox(tx, y + 46, tw, hdrH - 46);
+          drawCenteredLines(tx, y + 46, tw, hdrH - 46, [String(val)], 10.5);
+        });
+
+        const coreRunW = colWidths[13] + colWidths[14];
+        const corePctW = colWidths[15] + colWidths[16];
+        drawCellBox(colX[13], y, coreRunW + corePctW, 46);
+        drawCenteredLines(colX[13], y, coreRunW + corePctW, 46, ['Core Drilling'], 11);
+        drawCellBox(colX[13], y + 46, coreRunW, 30);
+        drawCenteredLines(colX[13], y + 46, coreRunW, 30, ['Run'], 10.5);
+        drawCellBox(colX[15], y + 46, corePctW, 30);
+        drawCenteredLines(colX[15], y + 46, corePctW, 30, ['%'], 10.5);
+        drawCellBox(colX[13], y + 76, colWidths[13], hdrH - 76);
+        drawCenteredLines(colX[13], y + 76, colWidths[13], hdrH - 76, ['From'], 10.5);
+        drawCellBox(colX[14], y + 76, colWidths[14], hdrH - 76);
+        drawCenteredLines(colX[14], y + 76, colWidths[14], hdrH - 76, ['To'], 10.5);
+        drawCellBox(colX[15], y + 76, colWidths[15], hdrH - 76);
+        drawCenteredLines(colX[15], y + 76, colWidths[15], hdrH - 76, ['CRR', '(%)'], 10);
+        drawCellBox(colX[16], y + 76, colWidths[16], hdrH - 76);
+        drawCenteredLines(colX[16], y + 76, colWidths[16], hdrH - 76, ['R.Q.D', '(%)'], 10);
+
+        y += hdrH;
+
+        const legendH = 24;
+        const signOffH = 52;
+        const bodyTop = y;
+        const bodyH = H - 38 - signOffH - legendH - bodyTop;
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(L, bodyTop, TW, bodyH);
+
+        // True linear 10m vertical scale
+        const yForLinearDepth = (depth: number): number => {
+          const clamped = Math.min(chunk.maxDepth, Math.max(chunk.minDepth, depth));
+          return bodyTop + ((clamped - chunk.minDepth) / PAGE_DEPTH_SPAN_M) * bodyH;
+        };
+
+        // Light 1m grid lines for exact 10m readability
+        for (let m = 1; m < PAGE_DEPTH_SPAN_M; m++) {
+          const gy = yForLinearDepth(chunk.minDepth + m);
+          ctx.strokeStyle = '#e2e8f0';
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.moveTo(L, gy);
+          ctx.lineTo(R, gy);
+          ctx.stroke();
+
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '9px monospace';
           ctx.textAlign = 'left';
-          ctx.font = 'bold 10.5px Arial, sans-serif';
-          ctx.fillText((row.corePiecesNote || '').slice(0, 32), colX[8] + 4, cy + 4);
-        } else if (row.isRefusal) {
+          ctx.fillText(`${(chunk.minDepth + m).toFixed(0)}m`, L + 3, gy - 3);
+        }
+
+        // Vertical Column Dividers inside Body
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.1;
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].forEach((ci) => {
+          ctx.beginPath();
+          ctx.moveTo(colX[ci], bodyTop);
+          ctx.lineTo(colX[ci], bodyTop + bodyH);
+          ctx.stroke();
+        });
+
+        // Draw Strata Profile Hatches & Layer Lines with anti-overlap wrapping & clipping
+        let lastStrataLabelY = bodyTop;
+        effectiveStrata.forEach((st) => {
+          if (st.depthTo <= chunk.minDepth || st.depthFrom >= chunk.maxDepth) return;
+          const d1 = Math.max(st.depthFrom, chunk.minDepth);
+          const d2 = Math.min(st.depthTo, chunk.maxDepth);
+          const y1 = yForLinearDepth(d1);
+          const y2 = yForLinearDepth(d2);
+          const h = Math.max(4, y2 - y1);
+
+          drawPatternFill(ctx, colX[2] + 1, y1, colWidths[2] - 2, h, st.patternType, st.profileColor);
+
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(colX[0], y2);
+          ctx.lineTo(colX[4], y2);
+          ctx.stroke();
+
+          // Depth & Thickness at layer bottom only if space prevents collision
+          if (y2 - lastStrataLabelY >= 16) {
+            ctx.fillStyle = '#0f172a';
+            ctx.font = 'bold 10.5px monospace';
+            ctx.textAlign = 'right';
+            ctx.fillText(d2.toFixed(2), colX[1] - 4, y2 - 4);
+            ctx.fillText((d2 - d1).toFixed(2), colX[2] - 4, y2 - 4);
+            lastStrataLabelY = y2;
+          }
+
+          // Wrapped Visual Description strictly clipped inside cell
+          if (h >= 16) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(colX[3] + 2, y1 + 1, colWidths[3] - 4, h - 2);
+            ctx.clip();
+            const lineH = 13;
+            const maxLines = Math.max(1, Math.min(4, Math.floor((h - 4) / lineH)));
+            const lines = wrapTextLines(st.visualDescription || st.soilOrRockName, 19, maxLines);
+            ctx.fillStyle = '#0f172a';
+            ctx.font = 'bold 10.5px Arial, sans-serif';
+            ctx.textAlign = 'center';
+            const blockH = lines.length * lineH;
+            const startTy = y1 + (h - blockH) / 2 + 10;
+            lines.forEach((ln, li) => {
+              ctx.fillText(ln, colX[3] + colWidths[3] / 2, startTy + li * lineH);
+            });
+            ctx.restore();
+          }
+        });
+
+        // Draw Sample / SPT Rows & N-Value Graph at linear depth with anti-collision Y
+        const rawRowYs = chunk.rows.map((r) => yForLinearDepth(r.depthM));
+        const safeRowYs = computeNonOverlappingRowY(rawRowYs, bodyTop + 14, bodyTop + bodyH - 14, 22);
+        const polyPts: Array<{ x: number; y: number }> = [];
+
+        chunk.rows.forEach((row, rIdx) => {
+          const cy = safeRowYs[rIdx];
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 10.5px monospace';
+          ctx.textAlign = 'center';
+
+          if (row.category === 'UDS') {
+            ctx.fillText(row.sampleNumber, colX[4] + colWidths[4] / 2, cy + 4);
+          } else {
+            ctx.fillText(row.sampleNumber, colX[5] + colWidths[5] / 2, cy + 4);
+          }
+
+          if (row.sampleWeightKg !== null && row.sampleWeightKg !== undefined) {
+            ctx.fillText(row.sampleWeightKg.toFixed(2), colX[6] + colWidths[6] / 2, cy + 4);
+          }
+
+          ctx.fillText(row.depthM.toFixed(2), colX[7] + colWidths[7] / 2, cy + 4);
+
+          if (row.category === 'CR' || row.isRefusal) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(colX[8] + 2, cy - 10, colX[12] - colX[8] - 4, 20);
+            ctx.clip();
+            ctx.textAlign = 'left';
+            ctx.font = 'bold 10px Arial, sans-serif';
+            const txt =
+              row.category === 'CR'
+                ? row.corePiecesNote || ''
+                : row.refusalNotation || '55/6.5cm rebound';
+            ctx.fillText(txt, colX[8] + 4, cy + 4);
+            ctx.restore();
+          } else {
+            ctx.textAlign = 'center';
+            ctx.fillText(
+              row.blows0to15 !== null && row.blows0to15 !== undefined ? String(row.blows0to15) : '-',
+              colX[8] + colWidths[8] / 2,
+              cy + 4
+            );
+            ctx.fillText(
+              row.blows15to30 !== null && row.blows15to30 !== undefined ? String(row.blows15to30) : '-',
+              colX[9] + colWidths[9] / 2,
+              cy + 4
+            );
+            ctx.fillText(
+              row.blows30to45 !== null && row.blows30to45 !== undefined ? String(row.blows30to45) : '-',
+              colX[10] + colWidths[10] / 2,
+              cy + 4
+            );
+            ctx.fillText(
+              row.nValue !== null && row.nValue !== undefined ? String(row.nValue) : '-',
+              colX[11] + colWidths[11] / 2,
+              cy + 4
+            );
+
+            if (row.nValue !== null && row.nValue !== undefined) {
+              const gx = colX[12] + (Math.min(100, Math.max(0, row.nValue)) / 100) * colWidths[12];
+              polyPts.push({ x: gx, y: cy });
+            }
+          }
+        });
+
+        if (polyPts.length > 1) {
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(polyPts[0].x, polyPts[0].y);
+          for (let i = 1; i < polyPts.length; i++) {
+            ctx.lineTo(polyPts[i].x, polyPts[i].y);
+          }
+          ctx.stroke();
+        }
+
+        // Draw Core Drilling Runs linearly inside 10m window
+        let lastRunMidY = bodyTop - 20;
+        chunk.runs.forEach((run) => {
+          const rFrom = Math.max(run.depthFrom, chunk.minDepth);
+          const rTo = Math.min(run.depthTo, chunk.maxDepth);
+          const y1 = yForLinearDepth(rFrom);
+          const y2 = yForLinearDepth(rTo);
+          ctx.strokeStyle = '#cbd5e1';
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          ctx.moveTo(colX[13], y2);
+          ctx.lineTo(R, y2);
+          ctx.stroke();
+
+          const midY = Math.max((y1 + y2) / 2 + 4, lastRunMidY + 15);
+          if (midY <= y2 + 4 && midY <= bodyTop + bodyH - 4) {
+            lastRunMidY = midY;
+            ctx.fillStyle = '#0f172a';
+            ctx.font = 'bold 10.5px monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(rFrom.toFixed(2), colX[13] + colWidths[13] / 2, midY);
+            ctx.fillText(rTo.toFixed(2), colX[14] + colWidths[14] / 2, midY);
+            if (run.tcrPercent > 0) {
+              ctx.fillText(run.tcrPercent.toFixed(1), colX[15] + colWidths[15] / 2, midY);
+            }
+            if (run.rqdPercent > 0) {
+              ctx.fillText(run.rqdPercent.toFixed(1), colX[16] + colWidths[16] / 2, midY);
+            }
+          }
+        });
+
+        // Termination note on last data sheet
+        if (chunk.isLastDataSheet) {
+          const termText =
+            borehole.terminationNote?.trim() || `Bore Hole terminated at ${summary.totalDrilledDepth.toFixed(2)}m`;
+          ctx.save();
           ctx.fillStyle = '#0f172a';
           ctx.font = 'bold 11px Arial, sans-serif';
-          ctx.textAlign = 'left';
-          ctx.fillText(row.refusalNotation || '55/6.5cm rebound', colX[8] + 4, cy + 4);
-        } else {
           ctx.textAlign = 'center';
-          ctx.fillText(row.blows0to15 !== null && row.blows0to15 !== undefined ? String(row.blows0to15) : '-', colX[8] + colWidths[8] / 2, cy + 4);
-          ctx.fillText(row.blows15to30 !== null && row.blows15to30 !== undefined ? String(row.blows15to30) : '-', colX[9] + colWidths[9] / 2, cy + 4);
-          ctx.fillText(row.blows30to45 !== null && row.blows30to45 !== undefined ? String(row.blows30to45) : '-', colX[10] + colWidths[10] / 2, cy + 4);
-          ctx.fillText(row.nValue !== null && row.nValue !== undefined ? String(row.nValue) : '-', colX[11] + colWidths[11] / 2, cy + 4);
-
-          if (row.nValue !== null && row.nValue !== undefined) {
-            const gx = colX[12] + (Math.min(100, Math.max(0, row.nValue)) / 100) * colWidths[12];
-            polyPts.push({ x: gx, y: cy });
-          }
+          ctx.fillText(termText, colX[12] + colWidths[12] / 2, bodyTop + bodyH - 10);
+          ctx.restore();
         }
-      });
 
-      if (polyPts.length > 1) {
+        // Legend Row
+        const ly = bodyTop + bodyH;
         ctx.strokeStyle = '#0f172a';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(polyPts[0].x, polyPts[0].y);
-        for (let i = 1; i < polyPts.length; i++) {
-          ctx.lineTo(polyPts[i].x, polyPts[i].y);
-        }
-        ctx.stroke();
-      }
-
-      // Draw Core Drilling Runs
-      sortedRuns.forEach((run) => {
-        if (run.depthTo <= chunk.minDepth || run.depthFrom >= chunk.maxDepth) return;
-        const y1 = yForDepthInChunk(Math.max(run.depthFrom, chunk.minDepth));
-        const y2 = yForDepthInChunk(Math.min(run.depthTo, chunk.maxDepth));
-        const midY = (y1 + y2) / 2 + 4;
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(L, ly, TW, legendH);
         ctx.fillStyle = '#0f172a';
-        ctx.font = 'bold 11.5px monospace';
+        ctx.font = 'bold 10.5px Arial, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(run.depthFrom.toFixed(2), colX[13] + colWidths[13] / 2, midY);
-        ctx.fillText(run.depthTo.toFixed(2), colX[14] + colWidths[14] / 2, midY);
-        if (run.tcrPercent > 0) {
-          ctx.fillText(Number(run.tcrPercent.toFixed(2)).toString(), colX[15] + colWidths[15] / 2, midY);
-        }
-        if (run.rqdPercent > 0) {
-          ctx.fillText(Number(run.rqdPercent.toFixed(2)).toString(), colX[16] + colWidths[16] / 2, midY);
-        }
-      });
+        ctx.fillText(
+          'UDS - Undisturbed Sample          DS - Disturbed Sample          CRR% - Core Recovery in %          RQD% - Rock Quality Designation',
+          L + TW / 2,
+          ly + 16
+        );
 
-      // Termination note on last data sheet
-      if (chunk.isLastDataSheet) {
-        const termText = borehole.terminationNote?.trim() || `Bore Hole terminated at ${summary.totalDrilledDepth.toFixed(2)}m`;
-        ctx.fillStyle = '#0f172a';
-        ctx.font = 'bold 11.5px Arial, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(termText, colX[12] + colWidths[12] / 2, bodyTop + bodyH - 14);
+        // Simple 3-party Bottom Sign-Off Footer on EVERY Page
+        drawCanvasSignOffFooter(ctx, L, TW, ly + legendH, signOffH);
+
+        canvases.push(c);
       }
-
-      // Legend Row at Bottom
-      const ly = H - 44 - legendH;
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 1.2;
-      ctx.strokeRect(L, ly, TW, legendH);
-      ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 11px Arial, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(
-        'UDS - Undisturbed Sample          DS - Disturbed Sample          CRR% - Core Recovery in %          RQD% - Rock Quality Designation',
-        L + TW / 2,
-        ly + 17
-      );
-
-      canvases.push(c);
-    }
     } else {
-      // CORE-ONLY SHEETS ON 300 DPI CANVAS (NO SPT / UDS / DS / N-VALUE COLUMNS)
+      // CORE-ONLY SHEETS ON 300 DPI CANVAS — STRICTLY 10m PER PAGE WITH ZERO OVERLAP
       for (const chunk of coreChunks) {
         const c = document.createElement('canvas');
         c.width = Math.round(W * DPI_SCALE);
@@ -774,7 +948,13 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
         const L = 44;
         const R = W - 44;
         const TW = R - L; // 1152
-        let y = renderCanvasMetaHeader(ctx, chunk.sheetNumber, 'GEOTECHNICAL CORE LOG REPORT');
+        let y = renderCanvasMetaHeader(
+          ctx,
+          chunk.sheetNumber,
+          chunk.minDepth,
+          chunk.maxDepth,
+          'GEOTECHNICAL CORE LOG REPORT'
+        );
 
         // 11-Column Core Matrix Coordinates (Sum = 1152)
         const colWidths = [
@@ -793,7 +973,7 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
         const colX: number[] = [L];
         for (let i = 0; i < colWidths.length; i++) colX.push(colX[i] + colWidths[i]);
 
-        const hdrH = 92;
+        const hdrH = 88;
         ctx.strokeStyle = '#0f172a';
         ctx.lineWidth = 1.2;
         ctx.strokeRect(L, y, TW, hdrH);
@@ -817,23 +997,23 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
         drawCenteredLines(colX[3], y, colWidths[3], hdrH, ['Visual Description /', 'Rock Classification'], 10.5);
 
         const coreSpanW = colWidths[4] + colWidths[5] + colWidths[6] + colWidths[7] + colWidths[8];
-        ctx.strokeRect(colX[4], y, coreSpanW, 34);
-        drawCenteredLines(colX[4], y, coreSpanW, 34, ['Core Drilling'], 11);
-        ctx.strokeRect(colX[4], y + 34, colWidths[4] + colWidths[5] + colWidths[6], 24);
-        drawCenteredLines(colX[4], y + 34, colWidths[4] + colWidths[5] + colWidths[6], 24, ['Run (m)'], 10);
-        ctx.strokeRect(colX[7], y + 34, colWidths[7] + colWidths[8], 24);
-        drawCenteredLines(colX[7], y + 34, colWidths[7] + colWidths[8], 24, ['Recovery %'], 10);
+        ctx.strokeRect(colX[4], y, coreSpanW, 32);
+        drawCenteredLines(colX[4], y, coreSpanW, 32, ['Core Drilling'], 11);
+        ctx.strokeRect(colX[4], y + 32, colWidths[4] + colWidths[5] + colWidths[6], 24);
+        drawCenteredLines(colX[4], y + 32, colWidths[4] + colWidths[5] + colWidths[6], 24, ['Run (m)'], 10);
+        ctx.strokeRect(colX[7], y + 32, colWidths[7] + colWidths[8], 24);
+        drawCenteredLines(colX[7], y + 32, colWidths[7] + colWidths[8], 24, ['Recovery %'], 10);
 
-        ctx.strokeRect(colX[4], y + 58, colWidths[4], hdrH - 58);
-        drawCenteredLines(colX[4], y + 58, colWidths[4], hdrH - 58, ['From'], 10);
-        ctx.strokeRect(colX[5], y + 58, colWidths[5], hdrH - 58);
-        drawCenteredLines(colX[5], y + 58, colWidths[5], hdrH - 58, ['To'], 10);
-        ctx.strokeRect(colX[6], y + 58, colWidths[6], hdrH - 58);
-        drawCenteredLines(colX[6], y + 58, colWidths[6], hdrH - 58, ['Len'], 10);
-        ctx.strokeRect(colX[7], y + 58, colWidths[7], hdrH - 58);
-        drawCenteredLines(colX[7], y + 58, colWidths[7], hdrH - 58, ['CRR (%)'], 10);
-        ctx.strokeRect(colX[8], y + 58, colWidths[8], hdrH - 58);
-        drawCenteredLines(colX[8], y + 58, colWidths[8], hdrH - 58, ['R.Q.D (%)'], 10);
+        ctx.strokeRect(colX[4], y + 56, colWidths[4], hdrH - 56);
+        drawCenteredLines(colX[4], y + 56, colWidths[4], hdrH - 56, ['From'], 10);
+        ctx.strokeRect(colX[5], y + 56, colWidths[5], hdrH - 56);
+        drawCenteredLines(colX[5], y + 56, colWidths[5], hdrH - 56, ['To'], 10);
+        ctx.strokeRect(colX[6], y + 56, colWidths[6], hdrH - 56);
+        drawCenteredLines(colX[6], y + 56, colWidths[6], hdrH - 56, ['Len'], 10);
+        ctx.strokeRect(colX[7], y + 56, colWidths[7], hdrH - 56);
+        drawCenteredLines(colX[7], y + 56, colWidths[7], hdrH - 56, ['CRR (%)'], 10);
+        ctx.strokeRect(colX[8], y + 56, colWidths[8], hdrH - 56);
+        drawCenteredLines(colX[8], y + 56, colWidths[8], hdrH - 56, ['R.Q.D (%)'], 10);
 
         ctx.strokeRect(colX[9], y, colWidths[9], hdrH);
         drawCenteredLines(colX[9], y, colWidths[9], hdrH, ['Wth /', 'Strength'], 10.5);
@@ -841,11 +1021,35 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
         drawCenteredLines(colX[10], y, colWidths[10], hdrH, ['Discontinuities /', 'Geological Remarks'], 10.5);
 
         y += hdrH;
-        const legendH = 26;
+        const legendH = 24;
+        const signOffH = 52;
         const bodyTop = y;
-        const bodyH = H - 44 - legendH - bodyTop;
+        const bodyH = H - 38 - signOffH - legendH - bodyTop;
         ctx.strokeRect(L, bodyTop, TW, bodyH);
 
+        const yForCoreDepth = (d: number) => {
+          const clamped = Math.min(chunk.maxDepth, Math.max(chunk.minDepth, d));
+          return bodyTop + ((clamped - chunk.minDepth) / PAGE_DEPTH_SPAN_M) * bodyH;
+        };
+
+        // Light 1m grid lines across body
+        for (let m = 1; m < PAGE_DEPTH_SPAN_M; m++) {
+          const gy = yForCoreDepth(chunk.minDepth + m);
+          ctx.strokeStyle = '#e2e8f0';
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.moveTo(L, gy);
+          ctx.lineTo(R, gy);
+          ctx.stroke();
+
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '9.5px monospace';
+          ctx.textAlign = 'left';
+          ctx.fillText(`${(chunk.minDepth + m).toFixed(0)}m`, L + 4, gy - 3);
+        }
+
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.1;
         for (let ci = 1; ci < colWidths.length; ci++) {
           ctx.beginPath();
           ctx.moveTo(colX[ci], bodyTop);
@@ -853,20 +1057,16 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
           ctx.stroke();
         }
 
-        const nRows = Math.max(chunk.runs.length, 16);
-        const stepH = bodyH / nRows;
-
-        // Draw Strata / Lithology left columns proportional to chunk depth
-        const depthSpan = Math.max(0.1, chunk.maxDepth - chunk.minDepth);
-        const usableH = chunk.runs.length > 0 ? chunk.runs.length * stepH : bodyH;
-        const yForCoreDepth = (d: number) =>
-          bodyTop + Math.min(1, Math.max(0, (d - chunk.minDepth) / depthSpan)) * usableH;
-
+        // Draw Strata / Lithology left columns strictly aligned to 10m depth scale
+        let lastStrataLabelY = bodyTop;
         effectiveStrata.forEach((st) => {
           if (st.depthTo <= chunk.minDepth || st.depthFrom >= chunk.maxDepth) return;
-          const y1 = yForCoreDepth(Math.max(st.depthFrom, chunk.minDepth));
-          const y2 = yForCoreDepth(Math.min(st.depthTo, chunk.maxDepth));
-          const h = Math.max(8, y2 - y1);
+          const d1 = Math.max(st.depthFrom, chunk.minDepth);
+          const d2 = Math.min(st.depthTo, chunk.maxDepth);
+          const y1 = yForCoreDepth(d1);
+          const y2 = yForCoreDepth(d2);
+          const h = Math.max(4, y2 - y1);
+
           drawPatternFill(ctx, colX[2] + 1, y1, colWidths[2] - 2, h, st.patternType, st.profileColor);
           ctx.strokeStyle = '#0f172a';
           ctx.lineWidth = 1;
@@ -875,63 +1075,111 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
           ctx.lineTo(colX[4], y2);
           ctx.stroke();
 
-          ctx.fillStyle = '#0f172a';
-          ctx.font = 'bold 11.5px monospace';
-          ctx.textAlign = 'right';
-          ctx.fillText(st.depthTo.toFixed(2), colX[1] - 5, y2 - 4);
-          ctx.fillText(st.thickness.toFixed(2), colX[2] - 5, y2 - 4);
-          ctx.font = 'bold 11.5px Arial, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText((st.visualDescription || st.soilOrRockName).slice(0, 28), colX[3] + colWidths[3] / 2, y1 + h / 2 + 4);
+          if (y2 - lastStrataLabelY >= 16) {
+            ctx.fillStyle = '#0f172a';
+            ctx.font = 'bold 11px monospace';
+            ctx.textAlign = 'right';
+            ctx.fillText(d2.toFixed(2), colX[1] - 5, y2 - 4);
+            ctx.fillText((d2 - d1).toFixed(2), colX[2] - 5, y2 - 4);
+            lastStrataLabelY = y2;
+          }
+
+          if (h >= 16) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(colX[3] + 3, y1 + 1, colWidths[3] - 6, h - 2);
+            ctx.clip();
+            const lineH = 14;
+            const maxLines = Math.max(1, Math.min(5, Math.floor((h - 4) / lineH)));
+            const lines = wrapTextLines(st.visualDescription || st.soilOrRockName, 30, maxLines);
+            ctx.fillStyle = '#0f172a';
+            ctx.font = 'bold 11px Arial, sans-serif';
+            ctx.textAlign = 'center';
+            const blockH = lines.length * lineH;
+            const startTy = y1 + (h - blockH) / 2 + 10;
+            lines.forEach((ln, li) => {
+              ctx.fillText(ln, colX[3] + colWidths[3] / 2, startTy + li * lineH);
+            });
+            ctx.restore();
+          }
         });
 
-        // Draw Core Run rows across cols 4..10
-        chunk.runs.forEach((run, idx) => {
-          const ry = bodyTop + idx * stepH;
-          const cy = ry + stepH / 2 + 4;
+        // Draw Core Run rows linearly across cols 4..10 with wrapped clipped remarks
+        let lastRunCenterY = bodyTop - 16;
+        chunk.runs.forEach((run) => {
+          const rFrom = Math.max(run.depthFrom, chunk.minDepth);
+          const rTo = Math.min(run.depthTo, chunk.maxDepth);
+          const ry1 = yForCoreDepth(rFrom);
+          const ry2 = yForCoreDepth(rTo);
+          const rh = Math.max(4, ry2 - ry1);
+
           ctx.strokeStyle = '#cbd5e1';
-          ctx.lineWidth = 0.8;
+          ctx.lineWidth = 0.9;
           ctx.beginPath();
-          ctx.moveTo(colX[4], ry + stepH);
-          ctx.lineTo(R, ry + stepH);
+          ctx.moveTo(colX[4], ry2);
+          ctx.lineTo(R, ry2);
           ctx.stroke();
 
-          ctx.fillStyle = '#0f172a';
-          ctx.font = 'bold 11.5px monospace';
-          ctx.textAlign = 'center';
-          ctx.fillText(run.depthFrom.toFixed(2), colX[4] + colWidths[4] / 2, cy);
-          ctx.fillText(run.depthTo.toFixed(2), colX[5] + colWidths[5] / 2, cy);
-          ctx.fillText(run.runLength.toFixed(2), colX[6] + colWidths[6] / 2, cy);
-          ctx.fillText(run.tcrPercent.toFixed(1), colX[7] + colWidths[7] / 2, cy);
-          ctx.fillText(run.rqdPercent.toFixed(1), colX[8] + colWidths[8] / 2, cy);
-          ctx.fillText(`${run.weathering}/${run.strengthGrade}`, colX[9] + colWidths[9] / 2, cy);
+          const cy = Math.max(ry1 + rh / 2 + 4, lastRunCenterY + 15);
+          if (cy <= ry2 + 4 && cy <= bodyTop + bodyH - 4) {
+            lastRunCenterY = cy;
+            ctx.fillStyle = '#0f172a';
+            ctx.font = 'bold 11px monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(rFrom.toFixed(2), colX[4] + colWidths[4] / 2, cy);
+            ctx.fillText(rTo.toFixed(2), colX[5] + colWidths[5] / 2, cy);
+            ctx.fillText((rTo - rFrom).toFixed(2), colX[6] + colWidths[6] / 2, cy);
+            ctx.fillText(run.tcrPercent.toFixed(1), colX[7] + colWidths[7] / 2, cy);
+            ctx.fillText(run.rqdPercent.toFixed(1), colX[8] + colWidths[8] / 2, cy);
+            ctx.fillText(`${run.weathering}/${run.strengthGrade}`, colX[9] + colWidths[9] / 2, cy);
+          }
 
-          ctx.textAlign = 'left';
-          ctx.font = '11px Arial, sans-serif';
-          const note = (run.discontinuitiesDescription || run.remarks || run.lithology || '—').slice(0, 42);
-          ctx.fillText(note, colX[10] + 6, cy);
+          // Wrapped Discontinuities / Remarks strictly clipped inside run box
+          if (rh >= 14) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(colX[10] + 4, ry1 + 1, colWidths[10] - 8, rh - 2);
+            ctx.clip();
+            const note = run.discontinuitiesDescription || run.remarks || run.lithology || '—';
+            const lineH = 13;
+            const maxLines = Math.max(1, Math.min(4, Math.floor((rh - 4) / lineH)));
+            const lines = wrapTextLines(note, 38, maxLines);
+            ctx.textAlign = 'left';
+            ctx.fillStyle = '#0f172a';
+            ctx.font = '10.5px Arial, sans-serif';
+            const blockH = lines.length * lineH;
+            const startTy = ry1 + (rh - blockH) / 2 + 10;
+            lines.forEach((ln, li) => {
+              ctx.fillText(ln, colX[10] + 6, startTy + li * lineH);
+            });
+            ctx.restore();
+          }
         });
 
         if (chunk.isLastDataSheet) {
-          const termText = borehole.terminationNote?.trim() || `Bore Hole terminated at ${summary.totalDrilledDepth.toFixed(2)}m`;
+          const termText =
+            borehole.terminationNote?.trim() || `Bore Hole terminated at ${summary.totalDrilledDepth.toFixed(2)}m`;
           ctx.fillStyle = '#0f172a';
-          ctx.font = 'bold 12px Arial, sans-serif';
+          ctx.font = 'bold 11.5px Arial, sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText(termText, colX[4] + (R - colX[4]) / 2, bodyTop + bodyH - 16);
+          ctx.fillText(termText, colX[4] + (R - colX[4]) / 2, bodyTop + bodyH - 12);
         }
 
-        const ly = H - 44 - legendH;
+        const ly = bodyTop + bodyH;
         ctx.strokeStyle = '#0f172a';
         ctx.lineWidth = 1.2;
         ctx.strokeRect(L, ly, TW, legendH);
         ctx.fillStyle = '#0f172a';
-        ctx.font = 'bold 11px Arial, sans-serif';
+        ctx.font = 'bold 10.5px Arial, sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(
           'CRR% - Core Recovery in %          RQD% - Rock Quality Designation          W1–W6 - Weathering Grade          R0–R6 - ISRM Rock Strength',
           L + TW / 2,
-          ly + 17
+          ly + 16
         );
+
+        // Simple 3-party Bottom Sign-Off Footer on EVERY Page
+        drawCanvasSignOffFooter(ctx, L, TW, ly + legendH, signOffH);
 
         canvases.push(c);
       }
@@ -959,9 +1207,9 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
       ctx.fillText(`Sheet ${sheetNo} of ${totalSheets}`, W - 52, 72);
       ctx.textAlign = 'left';
 
-      let py = 100;
+      let py = 96;
       for (const photo of photoChunk) {
-        const cardH = 740;
+        const cardH = 710;
         ctx.strokeRect(52, py, W - 104, cardH);
         ctx.fillStyle = '#0f172a';
         ctx.fillRect(52, py, W - 104, 36);
@@ -984,8 +1232,10 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
         ctx.fillStyle = '#0f172a';
         ctx.font = '12px Arial, sans-serif';
         ctx.fillText(photo.notes || photo.photoTitle || `Core Box #${photo.boxNumber}`, 66, imgBoxY + imgBoxH + 34);
-        py += cardH + 24;
+        py += cardH + 20;
       }
+
+      drawCanvasSignOffFooter(ctx, 44, W - 88, H - 38 - 52, 52);
       canvases.push(c);
     }
 
@@ -1009,25 +1259,25 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
       const signW = (W - 104 - 24) / 3;
       const parties = [
         {
-          role: 'CONTRACTOR',
-          name: borehole.signOff.contractorName || '-',
+          role: 'LOGGED BY (CONTRACTOR)',
+          name: loggedByName,
           desig: borehole.signOff.contractorDesignation || 'Field Geologist',
-          date: borehole.signOff.contractorDate || borehole.completionDate || '—',
-          sig: borehole.signOff.contractorSignature,
+          date: loggedDate,
+          sig: loggedSigImg,
         },
         {
-          role: 'PMC CONSULTANT',
-          name: borehole.signOff.pmcName || '-',
+          role: 'VERIFIED BY (PMC)',
+          name: verifiedByName,
           desig: borehole.signOff.pmcDesignation || 'PMC Engineer',
-          date: borehole.signOff.pmcDate || borehole.completionDate || '—',
-          sig: borehole.signOff.pmcSignature,
+          date: verifiedDate,
+          sig: verifiedSigImg,
         },
         {
-          role: 'CLIENT / EMPLOYER',
-          name: borehole.signOff.clientName || '-',
+          role: 'ACCEPTED BY (CLIENT)',
+          name: acceptedByName,
           desig: borehole.signOff.clientDesignation || 'Client Representative',
-          date: borehole.signOff.clientDate || borehole.completionDate || '—',
-          sig: borehole.signOff.clientSignature,
+          date: acceptedDate,
+          sig: acceptedSigImg,
         },
       ];
       for (let i = 0; i < parties.length; i++) {
@@ -1041,12 +1291,11 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
         sCtx.font = '11px Arial, sans-serif';
         sCtx.fillText(p.desig, px + 14, signY + 80);
         sCtx.strokeRect(px + 14, signY + 100, signW - 28, 96);
-        const sigImg = await loadImageSafe(p.sig);
-        if (sigImg) {
-          const sc = Math.min((signW - 40) / Math.max(1, sigImg.width), 80 / Math.max(1, sigImg.height));
-          const dw = sigImg.width * sc;
-          const dh = sigImg.height * sc;
-          sCtx.drawImage(sigImg, px + 14 + (signW - 28 - dw) / 2, signY + 100 + (96 - dh) / 2, dw, dh);
+        if (p.sig) {
+          const sc = Math.min((signW - 40) / Math.max(1, p.sig.width), 80 / Math.max(1, p.sig.height));
+          const dw = p.sig.width * sc;
+          const dh = p.sig.height * sc;
+          sCtx.drawImage(p.sig, px + 14 + (signW - 28 - dw) / 2, signY + 100 + (96 - dh) / 2, dw, dh);
         }
         sCtx.fillText(`Date: ${p.date}`, px + 14, signY + 224);
       }
@@ -1068,16 +1317,16 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
   <meta charset="utf-8" />
   <title>${includeSptInReport ? 'Field Borelog Report' : 'Geotechnical Core Log Report'} - ${borehole.boreholeId}</title>
   <style>
-    @page { size: A4 portrait; margin: 6mm; }
+    @page { size: A4 portrait; margin: 5mm; }
     @media print {
       body { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; background: #fff !important; padding: 0 !important; }
-      .a4-page { page-break-after: always !important; box-shadow: none !important; margin: 0 !important; width: 100% !important; }
+      .a4-page { page-break-after: always !important; break-after: page !important; box-shadow: none !important; margin: 0 !important; width: 100% !important; min-height: auto !important; }
     }
     * { box-sizing: border-box; }
-    body { font-family: Arial, Helvetica, sans-serif; background: #e2e8f0; color: #0f172a; margin: 0; padding: 16px; }
-    .a4-page { width: 210mm; min-height: 297mm; background: #fff; margin: 0 auto 20px auto; padding: 8mm; border: 1px solid #0f172a; }
-    table { border-collapse: collapse; width: 100%; }
-    th, td { border: 1px solid #0f172a; padding: 2px 4px; font-size: 9px; }
+    body { font-family: Arial, Helvetica, sans-serif; background: #e2e8f0; color: #0f172a; margin: 0; padding: 14px; }
+    .a4-page { width: 210mm; min-height: 285mm; background: #fff; margin: 0 auto 18px auto; padding: 6mm; border: 1px solid #0f172a; }
+    table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+    th, td { border: 1px solid #0f172a; padding: 2px 3px; font-size: 9px; overflow-wrap: break-word; }
   </style>
 </head>
 <body>${content}</body>
@@ -1088,13 +1337,12 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
   };
 
   /**
-   * Renders one crisp 17-column Field Borelog Sheet body as a synchronized vector SVG
-   * guaranteeing exact pixel alignment between Soil Profile, Visual Description, Sample Details, SPT Blows, N-Value Polyline, and Core Drilling Runs.
+   * Renders one crisp 17-column Field Borelog Sheet body as a synchronized vector SVG (strictly 10m per page)
    */
   const renderFieldBorelogVectorGrid = (chunk: BorelogPageChunk) => {
     const VW = 740;
-    const VH = 740;
-    const HDR_H = 74;
+    const VH = 640;
+    const HDR_H = 72;
     const BODY_Y = HDR_H;
     const BODY_H = VH - BODY_Y;
 
@@ -1102,41 +1350,21 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
     const colX: number[] = [0];
     for (let i = 0; i < widths.length; i++) colX.push(colX[i] + widths[i]);
 
-    const nRows = Math.max(1, chunk.rows.length);
-    const stepH = BODY_H / Math.max(nRows, 22);
-    const yForRowIdx = (idx: number) => BODY_Y + (idx + 0.5) * stepH;
-
-    const yForDepthInChunk = (depth: number): number => {
-      if (chunk.rows.length === 0) {
-        const span = Math.max(0.01, chunk.maxDepth - chunk.minDepth);
-        return BODY_Y + ((depth - chunk.minDepth) / span) * BODY_H;
-      }
-      if (depth <= chunk.minDepth) return BODY_Y;
-      const lastRow = chunk.rows[chunk.rows.length - 1];
-      if (depth >= lastRow.depthM) {
-        return Math.min(BODY_Y + BODY_H, BODY_Y + chunk.rows.length * stepH);
-      }
-      let prevD = chunk.minDepth;
-      let prevY = BODY_Y;
-      for (let i = 0; i < chunk.rows.length; i++) {
-        const curD = chunk.rows[i].depthM;
-        const curY = BODY_Y + (i + 1) * stepH;
-        if (depth <= curD) {
-          const frac = curD > prevD ? (depth - prevD) / (curD - prevD) : 1;
-          return prevY + frac * (curY - prevY);
-        }
-        prevD = curD;
-        prevY = curY;
-      }
-      return BODY_Y + BODY_H;
+    const yForLinearDepth = (depth: number): number => {
+      const clamped = Math.min(chunk.maxDepth, Math.max(chunk.minDepth, depth));
+      return BODY_Y + ((clamped - chunk.minDepth) / PAGE_DEPTH_SPAN_M) * BODY_H;
     };
 
-    // Build N-value polyline coordinates
+    // Anti-collision vertical placement for SPT / sample rows inside 10m body
+    const rawRowYs = chunk.rows.map((r) => yForLinearDepth(r.depthM));
+    const safeRowYs = computeNonOverlappingRowY(rawRowYs, BODY_Y + 9, BODY_Y + BODY_H - 12, 13);
+
+    // Build N-value polyline coordinates using exact placed row Ys
     const polyPoints: string[] = [];
     chunk.rows.forEach((row, idx) => {
       if (row.category !== 'CR' && !row.isRefusal && typeof row.nValue === 'number' && Number.isFinite(row.nValue)) {
         const gx = colX[12] + (Math.min(100, Math.max(0, row.nValue)) / 100) * widths[12];
-        const gy = yForRowIdx(idx);
+        const gy = safeRowYs[idx];
         polyPoints.push(`${gx.toFixed(1)},${gy.toFixed(1)}`);
       }
     });
@@ -1144,56 +1372,95 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
     const terminationText =
       borehole.terminationNote?.trim() || `Bore Hole terminated at ${summary.totalDrilledDepth.toFixed(2)}m`;
 
+    // Precompute non-overlapping strata label positions
+    let lastStrataLabelY = BODY_Y;
+    const strataRenderItems = effectiveStrata
+      .filter((st) => st.depthTo > chunk.minDepth && st.depthFrom < chunk.maxDepth)
+      .map((st) => {
+        const d1 = Math.max(st.depthFrom, chunk.minDepth);
+        const d2 = Math.min(st.depthTo, chunk.maxDepth);
+        const y1 = yForLinearDepth(d1);
+        const y2 = yForLinearDepth(d2);
+        const h = Math.max(3, y2 - y1);
+        const showDepthLabels = y2 - lastStrataLabelY >= 10;
+        if (showDepthLabels) lastStrataLabelY = y2;
+        const maxLines = h >= 11 ? Math.max(1, Math.min(4, Math.floor((h - 3) / 9))) : 0;
+        const descLines = wrapTextLines(st.visualDescription || st.soilOrRockName, 17, maxLines);
+        return { st, d1, d2, y1, y2, h, showDepthLabels, descLines };
+      });
+
+    // Precompute non-overlapping core run center Ys
+    let lastRunMidY = BODY_Y - 12;
+    const runRenderItems = chunk.runs.map((run) => {
+      const rFrom = Math.max(run.depthFrom, chunk.minDepth);
+      const rTo = Math.min(run.depthTo, chunk.maxDepth);
+      const y1 = yForLinearDepth(rFrom);
+      const y2 = yForLinearDepth(rTo);
+      const midY = Math.max((y1 + y2) / 2 + 2.5, lastRunMidY + 10);
+      const showNums = midY <= y2 + 3 && midY <= BODY_Y + BODY_H - 4;
+      if (showNums) lastRunMidY = midY;
+      return { run, rFrom, rTo, y1, y2, midY, showNums };
+    });
+
+    const uid = `fb-${chunk.sheetNumber}`;
+
     return (
       <svg
         viewBox={`0 0 ${VW} ${VH}`}
         className="w-full h-auto block border-x border-b border-slate-950 bg-white"
       >
-        <StrataSvgPatternDefs prefix={`report-fb-${chunk.sheetNumber}`} />
+        <defs>
+          <StrataSvgPatternDefs prefix={`report-${uid}`} />
+          {strataRenderItems.map((item) => (
+            <clipPath key={`clip-st-${uid}-${item.st.id}`} id={`clip-st-${uid}-${item.st.id}`}>
+              <rect x={colX[3] + 1.5} y={item.y1 + 0.5} width={widths[3] - 3} height={Math.max(1, item.h - 1)} />
+            </clipPath>
+          ))}
+          {chunk.rows.map((_, rIdx) => (
+            <clipPath key={`clip-spt-${uid}-${rIdx}`} id={`clip-spt-${uid}-${rIdx}`}>
+              <rect x={colX[8] + 1.5} y={safeRowYs[rIdx] - 6} width={colX[12] - colX[8] - 3} height={12} />
+            </clipPath>
+          ))}
+        </defs>
 
         {/* HEADER GRID */}
-        <g fill="#0f172a" fontFamily="Arial, Helvetica, sans-serif" fontWeight="700" fontSize="7.8">
+        <g fill="#0f172a" fontFamily="Arial, Helvetica, sans-serif" fontWeight="700" fontSize="7.6">
           <rect x={0} y={0} width={VW} height={HDR_H} fill="#ffffff" stroke="#0f172a" strokeWidth="1" />
 
-          {/* Vertical dividers for top level */}
           {[1, 2, 3, 4, 6, 7, 12, 13].map((ci) => (
             <line key={`hv-${ci}`} x1={colX[ci]} y1={0} x2={colX[ci]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
           ))}
 
-          {/* Col 0..3 labels */}
-          <text x={colX[0] + widths[0] / 2} y={28} textAnchor="middle">Depth</text>
-          <text x={colX[0] + widths[0] / 2} y={39} textAnchor="middle">from</text>
-          <text x={colX[0] + widths[0] / 2} y={50} textAnchor="middle">GL (m)</text>
+          <text x={colX[0] + widths[0] / 2} y={26} textAnchor="middle">Depth</text>
+          <text x={colX[0] + widths[0] / 2} y={37} textAnchor="middle">from</text>
+          <text x={colX[0] + widths[0] / 2} y={48} textAnchor="middle">GL (m)</text>
 
-          <text x={colX[1] + widths[1] / 2} y={24} textAnchor="middle">Thickness</text>
-          <text x={colX[1] + widths[1] / 2} y={35} textAnchor="middle">of Layer</text>
-          <text x={colX[1] + widths[1] / 2} y={46} textAnchor="middle">(m)</text>
+          <text x={colX[1] + widths[1] / 2} y={23} textAnchor="middle">Thickness</text>
+          <text x={colX[1] + widths[1] / 2} y={34} textAnchor="middle">of Layer</text>
+          <text x={colX[1] + widths[1] / 2} y={45} textAnchor="middle">(m)</text>
 
-          <text x={colX[2] + widths[2] / 2} y={33} textAnchor="middle">Soil</text>
-          <text x={colX[2] + widths[2] / 2} y={44} textAnchor="middle">Profile</text>
+          <text x={colX[2] + widths[2] / 2} y={32} textAnchor="middle">Soil</text>
+          <text x={colX[2] + widths[2] / 2} y={43} textAnchor="middle">Profile</text>
 
-          <text x={colX[3] + widths[3] / 2} y={33} textAnchor="middle">Visual description</text>
-          <text x={colX[3] + widths[3] / 2} y={44} textAnchor="middle">of strata</text>
+          <text x={colX[3] + widths[3] / 2} y={32} textAnchor="middle">Visual description</text>
+          <text x={colX[3] + widths[3] / 2} y={43} textAnchor="middle">of strata</text>
 
-          {/* Sample details */}
           <line x1={colX[4]} y1={22} x2={colX[6]} y2={22} stroke="#0f172a" strokeWidth="0.9" />
           <line x1={colX[5]} y1={22} x2={colX[5]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
-          <text x={colX[4] + (widths[4] + widths[5]) / 2} y={14} textAnchor="middle" fontSize="7.2">Sample details</text>
-          <text x={colX[4] + widths[4] / 2} y={48} textAnchor="middle">UDS</text>
-          <text x={colX[5] + widths[5] / 2} y={48} textAnchor="middle">DS</text>
+          <text x={colX[4] + (widths[4] + widths[5]) / 2} y={14} textAnchor="middle" fontSize="7.1">Sample details</text>
+          <text x={colX[4] + widths[4] / 2} y={47} textAnchor="middle">UDS</text>
+          <text x={colX[5] + widths[5] / 2} y={47} textAnchor="middle">DS</text>
 
-          {/* Wt of sample in Kgm */}
           <text
             x={colX[6] + widths[6] / 2 + 2}
             y={HDR_H / 2}
             textAnchor="middle"
             transform={`rotate(-90 ${colX[6] + widths[6] / 2 + 2} ${HDR_H / 2})`}
-            fontSize="7.2"
+            fontSize="7"
           >
             Wt of sample in Kgm
           </text>
 
-          {/* SPT-Details */}
           <line x1={colX[7]} y1={22} x2={colX[12]} y2={22} stroke="#0f172a" strokeWidth="0.9" />
           {[8, 9, 10, 11].map((ci) => (
             <line key={`spt-v-${ci}`} x1={colX[ci]} y1={22} x2={colX[ci]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
@@ -1209,60 +1476,68 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
             const cx = colX[ci] + widths[ci] / 2 + 2;
             const cy = 22 + (HDR_H - 22) / 2;
             return (
-              <text key={lbl} x={cx} y={cy} textAnchor="middle" transform={`rotate(-90 ${cx} ${cy})`} fontSize="7.5">
+              <text key={lbl} x={cx} y={cy} textAnchor="middle" transform={`rotate(-90 ${cx} ${cy})`} fontSize="7.3">
                 {lbl}
               </text>
             );
           })}
 
-          {/* Graphical Representation of N value */}
-          <line x1={colX[12]} y1={30} x2={colX[13]} y2={30} stroke="#0f172a" strokeWidth="0.9" />
-          <text x={colX[12] + widths[12] / 2} y={13} textAnchor="middle" fontSize="7.8">Graphical Representation</text>
-          <text x={colX[12] + widths[12] / 2} y={23} textAnchor="middle" fontSize="7.8">of N value</text>
+          <line x1={colX[12]} y1={28} x2={colX[13]} y2={28} stroke="#0f172a" strokeWidth="0.9" />
+          <text x={colX[12] + widths[12] / 2} y={12} textAnchor="middle" fontSize="7.6">Graphical Representation</text>
+          <text x={colX[12] + widths[12] / 2} y={22} textAnchor="middle" fontSize="7.6">of N value</text>
           {[20, 40, 60, 80, 100].map((val, tIdx) => {
             const tw = widths[12] / 5;
             const tx = colX[12] + tIdx * tw;
             return (
               <g key={`ng-${val}`}>
-                {tIdx > 0 && <line x1={tx} y1={30} x2={tx} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />}
-                <text x={tx + tw / 2} y={54} textAnchor="middle" fontSize="8">
+                {tIdx > 0 && <line x1={tx} y1={28} x2={tx} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />}
+                <text x={tx + tw / 2} y={53} textAnchor="middle" fontSize="7.8">
                   {val}
                 </text>
               </g>
             );
           })}
 
-          {/* Core Drilling */}
-          <line x1={colX[13]} y1={30} x2={colX[17]} y2={30} stroke="#0f172a" strokeWidth="0.9" />
-          <line x1={colX[15]} y1={30} x2={colX[15]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
-          <line x1={colX[13]} y1={48} x2={colX[17]} y2={48} stroke="#0f172a" strokeWidth="0.9" />
-          <line x1={colX[14]} y1={48} x2={colX[14]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
-          <line x1={colX[16]} y1={48} x2={colX[16]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
+          <line x1={colX[13]} y1={28} x2={colX[17]} y2={28} stroke="#0f172a" strokeWidth="0.9" />
+          <line x1={colX[15]} y1={28} x2={colX[15]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
+          <line x1={colX[13]} y1={46} x2={colX[17]} y2={46} stroke="#0f172a" strokeWidth="0.9" />
+          <line x1={colX[14]} y1={46} x2={colX[14]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
+          <line x1={colX[16]} y1={46} x2={colX[16]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
 
-          <text x={colX[13] + (colX[17] - colX[13]) / 2} y={18} textAnchor="middle" fontSize="8">Core Drilling</text>
-          <text x={colX[13] + (widths[13] + widths[14]) / 2} y={42} textAnchor="middle">Run</text>
-          <text x={colX[15] + (widths[15] + widths[16]) / 2} y={42} textAnchor="middle">%</text>
-          <text x={colX[13] + widths[13] / 2} y={64} textAnchor="middle">From</text>
-          <text x={colX[14] + widths[14] / 2} y={64} textAnchor="middle">To</text>
-          <text x={colX[15] + widths[15] / 2} y={58} textAnchor="middle" fontSize="7.2">CRR</text>
-          <text x={colX[15] + widths[15] / 2} y={68} textAnchor="middle" fontSize="7.2">(%)</text>
-          <text x={colX[16] + widths[16] / 2} y={58} textAnchor="middle" fontSize="7.2">R.Q.D</text>
-          <text x={colX[16] + widths[16] / 2} y={68} textAnchor="middle" fontSize="7.2">(%)</text>
+          <text x={colX[13] + (colX[17] - colX[13]) / 2} y={17} textAnchor="middle" fontSize="7.8">Core Drilling</text>
+          <text x={colX[13] + (widths[13] + widths[14]) / 2} y={40} textAnchor="middle">Run</text>
+          <text x={colX[15] + (widths[15] + widths[16]) / 2} y={40} textAnchor="middle">%</text>
+          <text x={colX[13] + widths[13] / 2} y={62} textAnchor="middle">From</text>
+          <text x={colX[14] + widths[14] / 2} y={62} textAnchor="middle">To</text>
+          <text x={colX[15] + widths[15] / 2} y={57} textAnchor="middle" fontSize="7">CRR</text>
+          <text x={colX[15] + widths[15] / 2} y={66} textAnchor="middle" fontSize="7">(%)</text>
+          <text x={colX[16] + widths[16] / 2} y={57} textAnchor="middle" fontSize="7">R.Q.D</text>
+          <text x={colX[16] + widths[16] / 2} y={66} textAnchor="middle" fontSize="7">(%)</text>
         </g>
+
+        {/* SUBTLE 1m HORIZONTAL GUIDE LINES ACROSS 10m WINDOW */}
+        {Array.from({ length: PAGE_DEPTH_SPAN_M - 1 }, (_, i) => i + 1).map((m) => {
+          const gy = yForLinearDepth(chunk.minDepth + m);
+          return (
+            <g key={`gm-${uid}-${m}`}>
+              <line x1={0} y1={gy} x2={VW} y2={gy} stroke="#e2e8f0" strokeWidth="0.6" />
+              <text x={2} y={gy - 2} fontSize="5.8" fontFamily="monospace" fill="#94a3b8">
+                {(chunk.minDepth + m).toFixed(0)}m
+              </text>
+            </g>
+          );
+        })}
 
         {/* BODY COLUMN DIVIDERS */}
         {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map((ci) => (
           <line key={`bv-${ci}`} x1={colX[ci]} y1={BODY_Y} x2={colX[ci]} y2={VH} stroke="#0f172a" strokeWidth="0.9" />
         ))}
 
-        {/* STRATA SOIL PROFILE & VISUAL DESCRIPTION */}
-        {effectiveStrata.map((st) => {
-          if (st.depthTo <= chunk.minDepth || st.depthFrom >= chunk.maxDepth) return null;
-          const d1 = Math.max(st.depthFrom, chunk.minDepth);
-          const d2 = Math.min(st.depthTo, chunk.maxDepth);
-          const y1 = yForDepthInChunk(d1);
-          const y2 = yForDepthInChunk(d2);
-          const h = Math.max(3, y2 - y1);
+        {/* STRATA SOIL PROFILE & VISUAL DESCRIPTION (WRAPPED + CLIPPED + ANTI-OVERLAP) */}
+        {strataRenderItems.map(({ st, d1, d2, y1, y2, h, showDepthLabels, descLines }) => {
+          const lineH = 8.5;
+          const blockH = descLines.length * lineH;
+          const startTy = y1 + (h - blockH) / 2 + 6.5;
           return (
             <g key={st.id}>
               <rect x={colX[2] + 0.5} y={y1} width={widths[2] - 1} height={h} fill={st.profileColor || '#94a3b8'} />
@@ -1271,90 +1546,102 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
                 y={y1}
                 width={widths[2] - 1}
                 height={h}
-                fill={getPatternFillId(st.patternType, `report-fb-${chunk.sheetNumber}`)}
+                fill={getPatternFillId(st.patternType, `report-${uid}`)}
               />
               <line x1={colX[0]} y1={y2} x2={colX[4]} y2={y2} stroke="#0f172a" strokeWidth="0.9" />
-              <text
-                x={colX[1] - 3}
-                y={y2 - 3}
-                textAnchor="end"
-                fill="#0f172a"
-                fontSize="8"
-                fontWeight="700"
-                fontFamily="monospace"
-              >
-                {st.depthTo.toFixed(2)}
-              </text>
-              <text
-                x={colX[2] - 3}
-                y={y2 - 3}
-                textAnchor="end"
-                fill="#0f172a"
-                fontSize="8"
-                fontWeight="700"
-                fontFamily="monospace"
-              >
-                {st.thickness.toFixed(2)}
-              </text>
-              <text
-                x={colX[3] + widths[3] / 2}
-                y={y1 + h / 2 + 3}
-                textAnchor="middle"
-                fill="#0f172a"
-                fontSize="8"
-                fontWeight="700"
-              >
-                {(st.visualDescription || st.soilOrRockName).slice(0, 22)}
-              </text>
+              {showDepthLabels && (
+                <>
+                  <text
+                    x={colX[1] - 3}
+                    y={y2 - 2.5}
+                    textAnchor="end"
+                    fill="#0f172a"
+                    fontSize="7.2"
+                    fontWeight="700"
+                    fontFamily="monospace"
+                  >
+                    {d2.toFixed(2)}
+                  </text>
+                  <text
+                    x={colX[2] - 3}
+                    y={y2 - 2.5}
+                    textAnchor="end"
+                    fill="#0f172a"
+                    fontSize="7.2"
+                    fontWeight="700"
+                    fontFamily="monospace"
+                  >
+                    {(d2 - d1).toFixed(2)}
+                  </text>
+                </>
+              )}
+              {descLines.length > 0 && (
+                <g clipPath={`url(#clip-st-${uid}-${st.id})`}>
+                  {descLines.map((ln, li) => (
+                    <text
+                      key={`dl-${li}`}
+                      x={colX[3] + widths[3] / 2}
+                      y={startTy + li * lineH}
+                      textAnchor="middle"
+                      fill="#0f172a"
+                      fontSize="7.1"
+                      fontWeight="700"
+                      fontFamily="Arial, sans-serif"
+                    >
+                      {ln}
+                    </text>
+                  ))}
+                </g>
+              )}
             </g>
           );
         })}
 
-        {/* SAMPLES & SPT ROWS */}
+        {/* SAMPLES & SPT ROWS (ANTI-COLLISION Y + CLIPPED NOTES) */}
         {chunk.rows.map((row, rIdx) => {
-          const cy = yForRowIdx(rIdx);
+          const cy = safeRowYs[rIdx];
           return (
-            <g key={`row-${chunk.sheetNumber}-${rIdx}`} fill="#0f172a" fontFamily="monospace" fontWeight="700" fontSize="8">
+            <g key={`row-${uid}-${rIdx}`} fill="#0f172a" fontFamily="monospace" fontWeight="700" fontSize="7.4">
               {row.category === 'UDS' ? (
-                <text x={colX[4] + widths[4] / 2} y={cy + 3} textAnchor="middle">
+                <text x={colX[4] + widths[4] / 2} y={cy + 2.5} textAnchor="middle">
                   {row.sampleNumber}
                 </text>
               ) : (
-                <text x={colX[5] + widths[5] / 2} y={cy + 3} textAnchor="middle">
+                <text x={colX[5] + widths[5] / 2} y={cy + 2.5} textAnchor="middle">
                   {row.sampleNumber}
                 </text>
               )}
 
               {row.sampleWeightKg !== null && row.sampleWeightKg !== undefined && (
-                <text x={colX[6] + widths[6] / 2} y={cy + 3} textAnchor="middle">
-                  {row.sampleWeightKg.toFixed(3)}
+                <text x={colX[6] + widths[6] / 2} y={cy + 2.5} textAnchor="middle">
+                  {row.sampleWeightKg.toFixed(2)}
                 </text>
               )}
 
-              <text x={colX[7] + widths[7] / 2} y={cy + 3} textAnchor="middle">
+              <text x={colX[7] + widths[7] / 2} y={cy + 2.5} textAnchor="middle">
                 {row.depthM.toFixed(2)}
               </text>
 
-              {row.category === 'CR' ? (
-                <text x={colX[8] + 3} y={cy + 3} textAnchor="start" fontFamily="Arial, sans-serif" fontSize="7.4">
-                  {(row.corePiecesNote || '').slice(0, 32)}
-                </text>
-              ) : row.isRefusal ? (
-                <text x={colX[8] + 3} y={cy + 3} textAnchor="start" fontFamily="Arial, sans-serif" fontSize="7.8">
-                  {row.refusalNotation || '55/6.5cm rebound'}
-                </text>
+              {row.category === 'CR' || row.isRefusal ? (
+                <g clipPath={`url(#clip-spt-${uid}-${rIdx})`}>
+                  <text x={colX[8] + 2.5} y={cy + 2.5} textAnchor="start" fontFamily="Arial, sans-serif" fontSize="6.9">
+                    {row.category === 'CR'
+                      ? row.corePiecesNote || ''
+                      : row.refusalNotation || '55/6.5cm rebound'}
+                  </text>
+                </g>
               ) : (
                 <>
-                  <text x={colX[8] + widths[8] / 2} y={cy + 3} textAnchor="middle">
+                  <text x={colX[8] + widths[8] / 2} y={cy + 2.5} textAnchor="middle">
                     {row.blows0to15 !== null && row.blows0to15 !== undefined ? row.blows0to15 : '-'}
                   </text>
-                  <text x={colX[9] + widths[9] / 2} y={cy + 3} textAnchor="middle">
+                  <text x={colX[9] + widths[9] / 2} y={cy + 2.5} textAnchor="middle">
                     {row.blows15to30 !== null && row.blows15to30 !== undefined ? row.blows15to30 : '-'}
                   </text>
-                  <text x={colX[10] + widths[10] / 2} y={cy + 3} textAnchor="middle">
+                  <text x={colX[10] + widths[10] / 2} y={cy + 2.5} textAnchor="middle">
                     {row.blows30to45 !== null && row.blows30to45 !== undefined ? row.blows30to45 : '-'}
                   </text>
-                  <text x={colX[11] + widths[11] / 2} y={cy + 3} textAnchor="middle">
+                  <text x={colX[11] + widths[11] / 2} y={cy + 2.5} textAnchor="middle">
                     {row.nValue !== null && row.nValue !== undefined ? row.nValue : '-'}
                   </text>
                 </>
@@ -1376,43 +1663,42 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
         )}
 
         {/* CORE DRILLING RUNS */}
-        {sortedRuns.map((run: CoreRunRecord) => {
-          if (run.depthTo <= chunk.minDepth || run.depthFrom >= chunk.maxDepth) return null;
-          const y1 = yForDepthInChunk(Math.max(run.depthFrom, chunk.minDepth));
-          const y2 = yForDepthInChunk(Math.min(run.depthTo, chunk.maxDepth));
-          const midY = (y1 + y2) / 2 + 3;
-          return (
-            <g key={run.id} fill="#0f172a" fontFamily="monospace" fontWeight="700" fontSize="8">
-              <text x={colX[13] + widths[13] / 2} y={midY} textAnchor="middle">
-                {run.depthFrom.toFixed(2)}
-              </text>
-              <text x={colX[14] + widths[14] / 2} y={midY} textAnchor="middle">
-                {run.depthTo.toFixed(2)}
-              </text>
-              {run.tcrPercent > 0 && (
-                <text x={colX[15] + widths[15] / 2} y={midY} textAnchor="middle">
-                  {Number(run.tcrPercent.toFixed(2))}
+        {runRenderItems.map(({ run, rFrom, rTo, y2, midY, showNums }) => (
+          <g key={run.id} fill="#0f172a" fontFamily="monospace" fontWeight="700" fontSize="7.4">
+            <line x1={colX[13]} y1={y2} x2={VW} y2={y2} stroke="#cbd5e1" strokeWidth="0.7" />
+            {showNums && (
+              <>
+                <text x={colX[13] + widths[13] / 2} y={midY} textAnchor="middle">
+                  {rFrom.toFixed(2)}
                 </text>
-              )}
-              {run.rqdPercent > 0 && (
-                <text x={colX[16] + widths[16] / 2} y={midY} textAnchor="middle">
-                  {Number(run.rqdPercent.toFixed(2))}
+                <text x={colX[14] + widths[14] / 2} y={midY} textAnchor="middle">
+                  {rTo.toFixed(2)}
                 </text>
-              )}
-            </g>
-          );
-        })}
+                {run.tcrPercent > 0 && (
+                  <text x={colX[15] + widths[15] / 2} y={midY} textAnchor="middle">
+                    {run.tcrPercent.toFixed(1)}
+                  </text>
+                )}
+                {run.rqdPercent > 0 && (
+                  <text x={colX[16] + widths[16] / 2} y={midY} textAnchor="middle">
+                    {run.rqdPercent.toFixed(1)}
+                  </text>
+                )}
+              </>
+            )}
+          </g>
+        ))}
 
         {/* TERMINATION CALLOUT INSIDE N-VALUE GRAPH */}
         {chunk.isLastDataSheet && (
           <text
             x={colX[12] + widths[12] / 2}
-            y={VH - 10}
+            y={VH - 8}
             textAnchor="middle"
             fill="#0f172a"
             fontFamily="Arial, Helvetica, sans-serif"
             fontWeight="700"
-            fontSize="8.2"
+            fontSize="7.6"
           >
             {terminationText}
           </text>
@@ -1422,12 +1708,12 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
   };
 
   /**
-   * Renders one crisp Core-Only Borelog sheet body as a synchronized vector SVG (when SPT is not required)
+   * Renders one crisp Core-Only Borelog sheet body (strictly 10m per page) as a synchronized vector SVG
    */
   const renderCoreOnlyVectorGrid = (chunk: CoreLogPageChunk) => {
     const VW = 740;
-    const VH = 740;
-    const HDR_H = 68;
+    const VH = 640;
+    const HDR_H = 66;
     const BODY_Y = HDR_H;
     const BODY_H = VH - BODY_Y;
 
@@ -1435,25 +1721,69 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
     const colX: number[] = [0];
     for (let i = 0; i < widths.length; i++) colX.push(colX[i] + widths[i]);
 
-    const nRows = Math.max(chunk.runs.length, 16);
-    const stepH = BODY_H / nRows;
-    const depthSpan = Math.max(0.1, chunk.maxDepth - chunk.minDepth);
-    const usableH = chunk.runs.length > 0 ? chunk.runs.length * stepH : BODY_H;
-    const yForCoreDepth = (d: number) =>
-      BODY_Y + Math.min(1, Math.max(0, (d - chunk.minDepth) / depthSpan)) * usableH;
+    const yForCoreDepth = (d: number) => {
+      const clamped = Math.min(chunk.maxDepth, Math.max(chunk.minDepth, d));
+      return BODY_Y + ((clamped - chunk.minDepth) / PAGE_DEPTH_SPAN_M) * BODY_H;
+    };
 
     const terminationText =
       borehole.terminationNote?.trim() || `Bore Hole terminated at ${summary.totalDrilledDepth.toFixed(2)}m`;
+
+    const uid = `core-${chunk.sheetNumber}`;
+
+    let lastStrataLabelY = BODY_Y;
+    const strataRenderItems = effectiveStrata
+      .filter((st) => st.depthTo > chunk.minDepth && st.depthFrom < chunk.maxDepth)
+      .map((st) => {
+        const d1 = Math.max(st.depthFrom, chunk.minDepth);
+        const d2 = Math.min(st.depthTo, chunk.maxDepth);
+        const y1 = yForCoreDepth(d1);
+        const y2 = yForCoreDepth(d2);
+        const h = Math.max(4, y2 - y1);
+        const showDepthLabels = y2 - lastStrataLabelY >= 10;
+        if (showDepthLabels) lastStrataLabelY = y2;
+        const maxLines = h >= 11 ? Math.max(1, Math.min(5, Math.floor((h - 3) / 9))) : 0;
+        const descLines = wrapTextLines(st.visualDescription || st.soilOrRockName, 26, maxLines);
+        return { st, d1, d2, y1, y2, h, showDepthLabels, descLines };
+      });
+
+    let lastRunCenterY = BODY_Y - 12;
+    const runRenderItems = chunk.runs.map((run) => {
+      const rFrom = Math.max(run.depthFrom, chunk.minDepth);
+      const rTo = Math.min(run.depthTo, chunk.maxDepth);
+      const ry1 = yForCoreDepth(rFrom);
+      const ry2 = yForCoreDepth(rTo);
+      const rh = Math.max(4, ry2 - ry1);
+      const cy = Math.max(ry1 + rh / 2 + 2.5, lastRunCenterY + 10);
+      const showNums = cy <= ry2 + 3 && cy <= BODY_Y + BODY_H - 4;
+      if (showNums) lastRunCenterY = cy;
+      const noteText = run.discontinuitiesDescription || run.remarks || run.lithology || '—';
+      const maxNoteLines = rh >= 10 ? Math.max(1, Math.min(4, Math.floor((rh - 3) / 8.5))) : 0;
+      const noteLines = wrapTextLines(noteText, 35, maxNoteLines);
+      return { run, rFrom, rTo, ry1, ry2, rh, cy, showNums, noteLines };
+    });
 
     return (
       <svg
         viewBox={`0 0 ${VW} ${VH}`}
         className="w-full h-auto block border-x border-b border-slate-950 bg-white"
       >
-        <StrataSvgPatternDefs prefix={`report-core-${chunk.sheetNumber}`} />
+        <defs>
+          <StrataSvgPatternDefs prefix={`report-${uid}`} />
+          {strataRenderItems.map((item) => (
+            <clipPath key={`clip-st-${uid}-${item.st.id}`} id={`clip-st-${uid}-${item.st.id}`}>
+              <rect x={colX[3] + 2} y={item.y1 + 0.5} width={widths[3] - 4} height={Math.max(1, item.h - 1)} />
+            </clipPath>
+          ))}
+          {runRenderItems.map((item) => (
+            <clipPath key={`clip-rm-${uid}-${item.run.id}`} id={`clip-rm-${uid}-${item.run.id}`}>
+              <rect x={colX[10] + 2} y={item.ry1 + 0.5} width={widths[10] - 4} height={Math.max(1, item.rh - 1)} />
+            </clipPath>
+          ))}
+        </defs>
 
         {/* HEADER GRID */}
-        <g fill="#0f172a" fontFamily="Arial, Helvetica, sans-serif" fontWeight="700" fontSize="7.8">
+        <g fill="#0f172a" fontFamily="Arial, Helvetica, sans-serif" fontWeight="700" fontSize="7.6">
           <rect x={0} y={0} width={VW} height={HDR_H} fill="#ffffff" stroke="#0f172a" strokeWidth="1" />
           {[1, 2, 3, 4, 9, 10].map((ci) => (
             <line key={`chv-${ci}`} x1={colX[ci]} y1={0} x2={colX[ci]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
@@ -1472,22 +1802,21 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
           <text x={colX[3] + widths[3] / 2} y={29} textAnchor="middle">Visual Description /</text>
           <text x={colX[3] + widths[3] / 2} y={40} textAnchor="middle">Rock Classification</text>
 
-          {/* Core Drilling Header Group */}
           <line x1={colX[4]} y1={22} x2={colX[9]} y2={22} stroke="#0f172a" strokeWidth="0.9" />
-          <line x1={colX[4]} y1={42} x2={colX[9]} y2={42} stroke="#0f172a" strokeWidth="0.9" />
+          <line x1={colX[4]} y1={41} x2={colX[9]} y2={41} stroke="#0f172a" strokeWidth="0.9" />
           <line x1={colX[7]} y1={22} x2={colX[7]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
-          <line x1={colX[5]} y1={42} x2={colX[5]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
-          <line x1={colX[6]} y1={42} x2={colX[6]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
-          <line x1={colX[8]} y1={42} x2={colX[8]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
+          <line x1={colX[5]} y1={41} x2={colX[5]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
+          <line x1={colX[6]} y1={41} x2={colX[6]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
+          <line x1={colX[8]} y1={41} x2={colX[8]} y2={HDR_H} stroke="#0f172a" strokeWidth="0.9" />
 
           <text x={colX[4] + (colX[9] - colX[4]) / 2} y={14} textAnchor="middle">Core Drilling</text>
-          <text x={colX[4] + (colX[7] - colX[4]) / 2} y={35} textAnchor="middle" fontSize="7.4">Run (m)</text>
-          <text x={colX[7] + (colX[9] - colX[7]) / 2} y={35} textAnchor="middle" fontSize="7.4">Recovery (%)</text>
-          <text x={colX[4] + widths[4] / 2} y={58} textAnchor="middle">From</text>
-          <text x={colX[5] + widths[5] / 2} y={58} textAnchor="middle">To</text>
-          <text x={colX[6] + widths[6] / 2} y={58} textAnchor="middle">Len</text>
-          <text x={colX[7] + widths[7] / 2} y={58} textAnchor="middle">CRR %</text>
-          <text x={colX[8] + widths[8] / 2} y={58} textAnchor="middle">RQD %</text>
+          <text x={colX[4] + (colX[7] - colX[4]) / 2} y={34} textAnchor="middle" fontSize="7.3">Run (m)</text>
+          <text x={colX[7] + (colX[9] - colX[7]) / 2} y={34} textAnchor="middle" fontSize="7.3">Recovery (%)</text>
+          <text x={colX[4] + widths[4] / 2} y={56} textAnchor="middle">From</text>
+          <text x={colX[5] + widths[5] / 2} y={56} textAnchor="middle">To</text>
+          <text x={colX[6] + widths[6] / 2} y={56} textAnchor="middle">Len</text>
+          <text x={colX[7] + widths[7] / 2} y={56} textAnchor="middle">CRR %</text>
+          <text x={colX[8] + widths[8] / 2} y={56} textAnchor="middle">RQD %</text>
 
           <text x={colX[9] + widths[9] / 2} y={29} textAnchor="middle">Wth /</text>
           <text x={colX[9] + widths[9] / 2} y={40} textAnchor="middle">Strength</text>
@@ -1496,17 +1825,29 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
           <text x={colX[10] + widths[10] / 2} y={40} textAnchor="middle">Geological Remarks</text>
         </g>
 
+        {/* SUBTLE 1m HORIZONTAL GUIDE LINES ACROSS 10m WINDOW */}
+        {Array.from({ length: PAGE_DEPTH_SPAN_M - 1 }, (_, i) => i + 1).map((m) => {
+          const gy = yForCoreDepth(chunk.minDepth + m);
+          return (
+            <g key={`cgm-${uid}-${m}`}>
+              <line x1={0} y1={gy} x2={VW} y2={gy} stroke="#e2e8f0" strokeWidth="0.6" />
+              <text x={2.5} y={gy - 2} fontSize="6" fontFamily="monospace" fill="#94a3b8">
+                {(chunk.minDepth + m).toFixed(0)}m
+              </text>
+            </g>
+          );
+        })}
+
         {/* BODY COLUMN DIVIDERS */}
         {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((ci) => (
           <line key={`cbv-${ci}`} x1={colX[ci]} y1={BODY_Y} x2={colX[ci]} y2={VH} stroke="#0f172a" strokeWidth="0.9" />
         ))}
 
         {/* LITHOLOGY / STRATA PROFILE */}
-        {effectiveStrata.map((st) => {
-          if (st.depthTo <= chunk.minDepth || st.depthFrom >= chunk.maxDepth) return null;
-          const y1 = yForCoreDepth(Math.max(st.depthFrom, chunk.minDepth));
-          const y2 = yForCoreDepth(Math.min(st.depthTo, chunk.maxDepth));
-          const h = Math.max(6, y2 - y1);
+        {strataRenderItems.map(({ st, d1, d2, y1, y2, h, showDepthLabels, descLines }) => {
+          const lineH = 8.5;
+          const blockH = descLines.length * lineH;
+          const startTy = y1 + (h - blockH) / 2 + 6.5;
           return (
             <g key={st.id}>
               <rect x={colX[2] + 0.5} y={y1} width={widths[2] - 1} height={h} fill={st.profileColor || '#94a3b8'} />
@@ -1515,40 +1856,76 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
                 y={y1}
                 width={widths[2] - 1}
                 height={h}
-                fill={getPatternFillId(st.patternType, `report-core-${chunk.sheetNumber}`)}
+                fill={getPatternFillId(st.patternType, `report-${uid}`)}
               />
               <line x1={colX[0]} y1={y2} x2={colX[4]} y2={y2} stroke="#0f172a" strokeWidth="0.9" />
-              <text x={colX[1] - 3} y={y2 - 3} textAnchor="end" fill="#0f172a" fontSize="8" fontWeight="700" fontFamily="monospace">
-                {st.depthTo.toFixed(2)}
-              </text>
-              <text x={colX[2] - 3} y={y2 - 3} textAnchor="end" fill="#0f172a" fontSize="8" fontWeight="700" fontFamily="monospace">
-                {st.thickness.toFixed(2)}
-              </text>
-              <text x={colX[3] + widths[3] / 2} y={y1 + h / 2 + 3} textAnchor="middle" fill="#0f172a" fontSize="8" fontWeight="700">
-                {(st.visualDescription || st.soilOrRockName).slice(0, 26)}
-              </text>
+              {showDepthLabels && (
+                <>
+                  <text x={colX[1] - 3} y={y2 - 2.5} textAnchor="end" fill="#0f172a" fontSize="7.4" fontWeight="700" fontFamily="monospace">
+                    {d2.toFixed(2)}
+                  </text>
+                  <text x={colX[2] - 3} y={y2 - 2.5} textAnchor="end" fill="#0f172a" fontSize="7.4" fontWeight="700" fontFamily="monospace">
+                    {(d2 - d1).toFixed(2)}
+                  </text>
+                </>
+              )}
+              {descLines.length > 0 && (
+                <g clipPath={`url(#clip-st-${uid}-${st.id})`}>
+                  {descLines.map((ln, li) => (
+                    <text
+                      key={`cdl-${li}`}
+                      x={colX[3] + widths[3] / 2}
+                      y={startTy + li * lineH}
+                      textAnchor="middle"
+                      fill="#0f172a"
+                      fontSize="7.2"
+                      fontWeight="700"
+                      fontFamily="Arial, sans-serif"
+                    >
+                      {ln}
+                    </text>
+                  ))}
+                </g>
+              )}
             </g>
           );
         })}
 
-        {/* CORE RUN ROWS */}
-        {chunk.runs.map((run, idx) => {
-          const ry = BODY_Y + idx * stepH;
-          const cy = ry + stepH / 2 + 3;
+        {/* CORE RUN ROWS — LINEAR DEPTH ALIGNMENT + WRAPPED CLIPPED REMARKS */}
+        {runRenderItems.map(({ run, rFrom, rTo, ry1, ry2, rh, cy, showNums, noteLines }) => {
+          const lineH = 8.2;
+          const blockH = noteLines.length * lineH;
+          const startNy = ry1 + (rh - blockH) / 2 + 6.2;
           return (
             <g key={run.id}>
-              <line x1={colX[4]} y1={ry + stepH} x2={VW} y2={ry + stepH} stroke="#cbd5e1" strokeWidth="0.7" />
-              <g fill="#0f172a" fontFamily="monospace" fontWeight="700" fontSize="8">
-                <text x={colX[4] + widths[4] / 2} y={cy} textAnchor="middle">{run.depthFrom.toFixed(2)}</text>
-                <text x={colX[5] + widths[5] / 2} y={cy} textAnchor="middle">{run.depthTo.toFixed(2)}</text>
-                <text x={colX[6] + widths[6] / 2} y={cy} textAnchor="middle">{run.runLength.toFixed(2)}</text>
-                <text x={colX[7] + widths[7] / 2} y={cy} textAnchor="middle">{run.tcrPercent.toFixed(1)}</text>
-                <text x={colX[8] + widths[8] / 2} y={cy} textAnchor="middle">{run.rqdPercent.toFixed(1)}</text>
-                <text x={colX[9] + widths[9] / 2} y={cy} textAnchor="middle">{`${run.weathering}/${run.strengthGrade}`}</text>
-              </g>
-              <text x={colX[10] + 4} y={cy} textAnchor="start" fill="#0f172a" fontFamily="Arial, sans-serif" fontSize="7.4">
-                {(run.discontinuitiesDescription || run.remarks || run.lithology || '—').slice(0, 36)}
-              </text>
+              <line x1={colX[4]} y1={ry2} x2={VW} y2={ry2} stroke="#cbd5e1" strokeWidth="0.7" />
+              {showNums && (
+                <g fill="#0f172a" fontFamily="monospace" fontWeight="700" fontSize="7.5">
+                  <text x={colX[4] + widths[4] / 2} y={cy} textAnchor="middle">{rFrom.toFixed(2)}</text>
+                  <text x={colX[5] + widths[5] / 2} y={cy} textAnchor="middle">{rTo.toFixed(2)}</text>
+                  <text x={colX[6] + widths[6] / 2} y={cy} textAnchor="middle">{(rTo - rFrom).toFixed(2)}</text>
+                  <text x={colX[7] + widths[7] / 2} y={cy} textAnchor="middle">{run.tcrPercent.toFixed(1)}</text>
+                  <text x={colX[8] + widths[8] / 2} y={cy} textAnchor="middle">{run.rqdPercent.toFixed(1)}</text>
+                  <text x={colX[9] + widths[9] / 2} y={cy} textAnchor="middle">{`${run.weathering}/${run.strengthGrade}`}</text>
+                </g>
+              )}
+              {noteLines.length > 0 && (
+                <g clipPath={`url(#clip-rm-${uid}-${run.id})`}>
+                  {noteLines.map((ln, li) => (
+                    <text
+                      key={`nl-${li}`}
+                      x={colX[10] + 3.5}
+                      y={startNy + li * lineH}
+                      textAnchor="start"
+                      fill="#0f172a"
+                      fontFamily="Arial, sans-serif"
+                      fontSize="7"
+                    >
+                      {ln}
+                    </text>
+                  ))}
+                </g>
+              )}
             </g>
           );
         })}
@@ -1556,12 +1933,12 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
         {chunk.isLastDataSheet && (
           <text
             x={colX[4] + (VW - colX[4]) / 2}
-            y={VH - 10}
+            y={VH - 8}
             textAnchor="middle"
             fill="#0f172a"
             fontFamily="Arial, Helvetica, sans-serif"
             fontWeight="700"
-            fontSize="8.2"
+            fontSize="7.6"
           >
             {terminationText}
           </text>
@@ -1569,6 +1946,68 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
       </svg>
     );
   };
+
+  const loggedByDisplay = borehole.loggedBy?.trim() || borehole.signOff?.contractorName?.trim() || '—';
+  const verifiedByDisplay = borehole.reviewedBy?.trim() || borehole.signOff?.pmcName?.trim() || '—';
+  const acceptedByDisplay = borehole.signOff?.clientName?.trim() || '—';
+  const loggedDateDisplay = formatDateDmy(borehole.signOff?.contractorDate || borehole.completionDate);
+  const verifiedDateDisplay = formatDateDmy(borehole.signOff?.pmcDate || borehole.completionDate);
+  const acceptedDateDisplay = formatDateDmy(borehole.signOff?.clientDate || borehole.completionDate);
+
+  const renderPageSignOffFooter = () => (
+    <div className="border-x border-b border-slate-950 grid grid-cols-3 text-[9px] text-slate-950 bg-white">
+      <div className="border-r border-slate-950 px-2 py-1.5 flex flex-col justify-between min-h-[38px]">
+        <div className="flex items-center justify-between gap-1">
+          <span className="font-bold">
+            Logged by: <span className="font-semibold">{loggedByDisplay}</span>
+          </span>
+          {loggedDateDisplay !== '—' && <span className="font-mono text-[8px] text-slate-600">{loggedDateDisplay}</span>}
+        </div>
+        <div className="flex items-end gap-1.5 mt-1">
+          <span className="text-[8px] text-slate-600 shrink-0">Sign:</span>
+          {borehole.signOff?.contractorSignature ? (
+            <img src={borehole.signOff.contractorSignature} alt="Logged by signature" className="h-4 object-contain" />
+          ) : (
+            <span className="flex-1 border-b border-slate-500 h-2.5" />
+          )}
+        </div>
+      </div>
+
+      <div className="border-r border-slate-950 px-2 py-1.5 flex flex-col justify-between min-h-[38px]">
+        <div className="flex items-center justify-between gap-1">
+          <span className="font-bold">
+            Verified by: <span className="font-semibold">{verifiedByDisplay}</span>
+          </span>
+          {verifiedDateDisplay !== '—' && <span className="font-mono text-[8px] text-slate-600">{verifiedDateDisplay}</span>}
+        </div>
+        <div className="flex items-end gap-1.5 mt-1">
+          <span className="text-[8px] text-slate-600 shrink-0">Sign:</span>
+          {borehole.signOff?.pmcSignature ? (
+            <img src={borehole.signOff.pmcSignature} alt="Verified by signature" className="h-4 object-contain" />
+          ) : (
+            <span className="flex-1 border-b border-slate-500 h-2.5" />
+          )}
+        </div>
+      </div>
+
+      <div className="px-2 py-1.5 flex flex-col justify-between min-h-[38px]">
+        <div className="flex items-center justify-between gap-1">
+          <span className="font-bold">
+            Accepted by: <span className="font-semibold">{acceptedByDisplay}</span>
+          </span>
+          {acceptedDateDisplay !== '—' && <span className="font-mono text-[8px] text-slate-600">{acceptedDateDisplay}</span>}
+        </div>
+        <div className="flex items-end gap-1.5 mt-1">
+          <span className="text-[8px] text-slate-600 shrink-0">Sign:</span>
+          {borehole.signOff?.clientSignature ? (
+            <img src={borehole.signOff.clientSignature} alt="Accepted by signature" className="h-4 object-contain" />
+          ) : (
+            <span className="flex-1 border-b border-slate-500 h-2.5" />
+          )}
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-xs overflow-y-auto">
@@ -1586,13 +2025,13 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
                   Bore #{borehole.boreholeId}
                 </span>
                 <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                  {totalSheets} A4 Sheet{totalSheets !== 1 ? 's' : ''}
+                  {totalSheets} A4 Sheet{totalSheets !== 1 ? 's' : ''} (10m / page)
                 </span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {includeSptInReport
-                  ? 'Soil profile, DS/UDS weights, SPT blow counts & N-value graph, plus Core Drilling CRR / RQD'
-                  : 'Lithology profile, visual rock description, Core Drilling Run From–To, CRR %, R.Q.D %, Weathering & Strength'}
+                  ? '10m per A4 page: Soil profile, DS/UDS, SPT blow counts & N-value graph, Core CRR / RQD'
+                  : '10m per A4 page: Lithology profile, visual description, Run From–To, CRR %, R.Q.D %, Remarks'}
               </p>
             </div>
           </div>
@@ -1616,15 +2055,15 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
                 checked={includeSignOffSheet}
                 onChange={(e) => setIncludeSignOffSheet(e.target.checked)}
               />
-              <span>Sign-Off Sheet</span>
+              <span>Summary Sign-Off Sheet</span>
             </label>
 
             {totalSheets > 1 && (
-              <div className="hidden md:flex items-center gap-1 bg-slate-200 dark:bg-slate-800 p-1 rounded-lg text-xs border border-slate-300 dark:border-slate-700">
+              <div className="hidden md:flex items-center gap-1 bg-slate-200 dark:bg-slate-800 p-1 rounded-lg text-xs border border-slate-300 dark:border-slate-700 overflow-x-auto max-w-[340px]">
                 <button
                   type="button"
                   onClick={() => setSelectedSheetView('all')}
-                  className={`px-2 py-1 rounded font-bold cursor-pointer ${
+                  className={`px-2 py-1 rounded font-bold cursor-pointer shrink-0 ${
                     selectedSheetView === 'all'
                       ? 'bg-white dark:bg-slate-700 text-slate-950 dark:text-white'
                       : 'text-slate-700 dark:text-slate-300'
@@ -1637,7 +2076,7 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
                     key={sNum}
                     type="button"
                     onClick={() => setSelectedSheetView(sNum)}
-                    className={`px-2 py-1 rounded font-mono font-bold cursor-pointer ${
+                    className={`px-2 py-1 rounded font-mono font-bold cursor-pointer shrink-0 ${
                       selectedSheetView === sNum
                         ? 'bg-white dark:bg-slate-700 text-amber-600 dark:text-amber-400'
                         : 'text-slate-700 dark:text-slate-300'
@@ -1690,83 +2129,91 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
         {/* Scrollable Printable A4 Sheets */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-200 dark:bg-slate-950 flex flex-col items-center gap-6">
           <div ref={printContainerRef} className="w-full flex flex-col items-center">
-            {/* SECTION 1: FIELD BORELOG (WITH SPT) OR CORE LOG (WITHOUT SPT) SHEETS */}
+            {/* SECTION 1: FIELD BORELOG (WITH SPT) OR CORE LOG (WITHOUT SPT) SHEETS — STRICTLY 10m PER PAGE */}
             {(includeSptInReport ? dataChunks : coreChunks).map((chunk) => {
               if (selectedSheetView !== 'all' && selectedSheetView !== chunk.sheetNumber) return null;
               return (
                 <div
                   key={`fb-sheet-${includeSptInReport ? 'spt' : 'core'}-${chunk.sheetNumber}`}
-                  className="a4-page w-full max-w-[210mm] min-h-[297mm] bg-white text-slate-950 p-5 sm:p-7 shadow-xl border border-slate-400 mb-6 flex flex-col justify-between"
+                  className="a4-page w-full max-w-[210mm] min-h-[285mm] bg-white text-slate-950 p-4 sm:p-5 shadow-xl border border-slate-400 mb-6 flex flex-col justify-between"
                   style={{ boxSizing: 'border-box' }}
                 >
                   <div>
                     {/* Top Banner Box */}
-                    <div className="border border-slate-950 text-center py-1.5 font-bold text-sm tracking-wide uppercase mb-1.5 bg-white">
-                      {includeSptInReport ? 'FIELD BORELOG REPORT' : 'GEOTECHNICAL CORE LOG REPORT'}
+                    <div className="border border-slate-950 text-center py-1 font-bold text-xs tracking-wide uppercase mb-1 bg-white">
+                      {includeSptInReport ? 'FIELD BORELOG REPORT' : 'GEOTECHNICAL CORE LOG REPORT'} ({chunk.minDepth.toFixed(0)}–{chunk.maxDepth.toFixed(0)}m)
                     </div>
 
                     {/* 4-Row Borelog Header Table */}
-                    <table className="w-full border-collapse border border-slate-950 text-[10px] leading-tight text-center bg-white">
+                    <table className="w-full table-fixed border-collapse border border-slate-950 text-[9.5px] leading-tight text-center bg-white">
+                      <colgroup>
+                        <col className="w-[23%]" />
+                        <col className="w-[15%]" />
+                        <col className="w-[14%]" />
+                        <col className="w-[14%]" />
+                        <col className="w-[17%]" />
+                        <col className="w-[17%]" />
+                      </colgroup>
                       <tbody>
                         <tr>
-                          <td className="border border-slate-950 font-bold py-1 px-2 w-[23%]">Name of work</td>
-                          <td className="border border-slate-950 font-bold py-1 px-2" colSpan={5}>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5">Name of work</td>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5 truncate" colSpan={5}>
                             {borehole.projectName || '—'}
                           </td>
                         </tr>
                         <tr>
-                          <td className="border border-slate-950 font-bold py-1 px-2">Location</td>
-                          <td className="border border-slate-950 font-bold py-1 px-2 font-mono">
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5">Location</td>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5 font-mono truncate">
                             {borehole.chainageLabel || '—'}
                           </td>
-                          <td className="border border-slate-950 font-bold py-1 px-2 font-mono" colSpan={2}>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5 font-mono truncate" colSpan={2}>
                             {coordsLabel}
                           </td>
-                          <td className="border border-slate-950 font-bold py-1 px-1.5">
-                            Sheet <span className="font-mono ml-2">{chunk.sheetNumber}</span>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1">
+                            Sheet <span className="font-mono ml-1">{chunk.sheetNumber} ({chunk.minDepth.toFixed(0)}–{chunk.maxDepth.toFixed(0)}m)</span>
                           </td>
-                          <td className="border border-slate-950 font-bold py-1 px-1.5 w-[15%]">
+                          <td className="border border-slate-950 font-bold py-0.5 px-1">
                             Ground water level
                           </td>
                         </tr>
                         <tr>
-                          <td className="border border-slate-950 font-bold py-1 px-2">Bore Number</td>
-                          <td className="border border-slate-950 font-bold py-1 px-2">Location / G.L</td>
-                          <td className="border border-slate-950 font-bold py-1 px-2">Bore type</td>
-                          <td className="border border-slate-950 font-bold py-1 px-2">Bore dia</td>
-                          <td className="border border-slate-950 font-bold py-1 px-2">Ground water Table</td>
-                          <td className="border border-slate-950 font-bold py-1 px-2 font-mono" rowSpan={2}>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5">Bore Number</td>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5">Location / G.L</td>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5">Bore type</td>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5">Bore dia</td>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5">Ground water Table</td>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5 font-mono" rowSpan={2}>
                             {gwlDisplay}
                           </td>
                         </tr>
                         <tr>
-                          <td className="border border-slate-950 font-bold py-1 px-2 font-mono">
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5 font-mono truncate">
                             {borehole.boreholeId}
                           </td>
-                          <td className="border border-slate-950 font-bold py-1 px-2 font-mono">
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5 font-mono truncate">
                             {borehole.collarElevation !== undefined ? borehole.collarElevation.toFixed(3) : '—'}
                           </td>
-                          <td className="border border-slate-950 font-bold py-1 px-2">
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5 truncate">
                             {borehole.boreType || borehole.drillingMethod || 'Rotary Drilling'}
                           </td>
-                          <td className="border border-slate-950 font-bold py-1 px-2 font-mono">
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5 font-mono truncate">
                             {borehole.boreDiameterMm || borehole.coreDiameter || '150 mm'}
                           </td>
-                          <td className="border border-slate-950 font-bold py-1 px-2 font-mono">
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5 font-mono truncate">
                             {borehole.waterTableDepth !== undefined && borehole.waterTableDepth > 0
                               ? `${borehole.waterTableDepth.toFixed(2)}m`
                               : 'Nil'}
                           </td>
                         </tr>
                         <tr>
-                          <td className="border border-slate-950 font-bold py-1 px-2">Work commenced on:</td>
-                          <td className="border border-slate-950 font-bold py-1 px-2 font-mono">
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5">Work commenced on:</td>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5 font-mono">
                             {formatDateDmy(borehole.startDate)}
                           </td>
-                          <td className="border border-slate-950 font-bold py-1 px-2" colSpan={2}>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5" colSpan={2}>
                             Work completed on :
                           </td>
-                          <td className="border border-slate-950 font-bold py-1 px-2 font-mono" colSpan={2}>
+                          <td className="border border-slate-950 font-bold py-0.5 px-1.5 font-mono" colSpan={2}>
                             {formatDateDmy(borehole.completionDate)}
                           </td>
                         </tr>
@@ -1780,20 +2227,23 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
 
                     {/* Bottom Legend Bar */}
                     {includeSptInReport ? (
-                      <div className="border-x border-b border-slate-950 py-1 px-3 text-[9.5px] font-bold flex flex-wrap items-center justify-between text-slate-950 bg-white">
+                      <div className="border-x border-b border-slate-950 py-0.5 px-3 text-[9px] font-bold flex flex-wrap items-center justify-between text-slate-950 bg-white">
                         <span>UDS - Undisturbed Sample</span>
                         <span>DS - Disturbed Sample</span>
                         <span>CRR% - Core Recovery in %</span>
                         <span>RQD% - Rock Quality Designation</span>
                       </div>
                     ) : (
-                      <div className="border-x border-b border-slate-950 py-1 px-3 text-[9.5px] font-bold flex flex-wrap items-center justify-between text-slate-950 bg-white">
+                      <div className="border-x border-b border-slate-950 py-0.5 px-3 text-[9px] font-bold flex flex-wrap items-center justify-between text-slate-950 bg-white">
                         <span>CRR% - Core Recovery in %</span>
                         <span>RQD% - Rock Quality Designation</span>
                         <span>W1–W6 - Weathering Grade</span>
                         <span>R0–R6 - ISRM Strength</span>
                       </div>
                     )}
+
+                    {/* Simple Sign-Off Footer on Every Page */}
+                    {renderPageSignOffFooter()}
                   </div>
                 </div>
               );
@@ -1806,7 +2256,7 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
               return (
                 <div
                   key={`photo-sheet-${pIdx}`}
-                  className="a4-page w-full max-w-[210mm] min-h-[297mm] bg-white text-slate-900 p-6 sm:p-8 shadow-xl border border-slate-400 mb-6 flex flex-col justify-between"
+                  className="a4-page w-full max-w-[210mm] min-h-[285mm] bg-white text-slate-900 p-5 sm:p-6 shadow-xl border border-slate-400 mb-6 flex flex-col justify-between"
                   style={{ boxSizing: 'border-box' }}
                 >
                   <div>
@@ -1827,7 +2277,7 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
                             </span>
                             <span className="text-amber-300">{photo.condition}</span>
                           </div>
-                          <div className="h-60 bg-slate-100 flex items-center justify-center overflow-hidden border-b border-slate-300">
+                          <div className="h-56 bg-slate-100 flex items-center justify-center overflow-hidden border-b border-slate-300">
                             {photo.photoUrl ? (
                               <img src={photo.photoUrl} alt={`Box ${photo.boxNumber}`} className="w-full h-full object-cover" />
                             ) : (
@@ -1841,6 +2291,9 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
                         </div>
                       ))}
                     </div>
+                  </div>
+                  <div className="mt-4 border-t border-slate-950">
+                    {renderPageSignOffFooter()}
                   </div>
                 </div>
               );

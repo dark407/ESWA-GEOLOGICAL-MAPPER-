@@ -1171,7 +1171,11 @@ export function createBenchmarkCavernBorehole(): BoreholeRecord {
  * Returns the complete set of 3 standard benchmark geotechnical boreholes
  */
 export function getAllBenchmarkBoreholes(): BoreholeRecord[] {
-  return [];
+  return [
+    createFieldBorelogReferenceExample(),
+    createBenchmarkFaultZoneBorehole(),
+    createBenchmarkCavernBorehole(),
+  ];
 }
 
 /**

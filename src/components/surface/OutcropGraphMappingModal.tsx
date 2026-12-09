@@ -35,6 +35,10 @@ import {
   saveActiveOutcropDataset,
 } from '../../engine/outcropGraphMappingEngine';
 import {
+  createHimalayanOutcropSampleDataset,
+  seedHimalayanOutcropIfEmpty,
+} from '../../engine/himalayanSampleDataEngine';
+import {
   OutcropCanvasTool,
   OutcropGraphMappingCanvas,
 } from './OutcropGraphMappingCanvas';
@@ -54,6 +58,7 @@ export const OutcropGraphMappingModal: React.FC<OutcropGraphMappingModalProps> =
   initialMappingName = 'Cam Loch Geological Map',
 }) => {
   const [dataset, setDataset] = useState<OutcropGraphMapDataset>(() => {
+    seedHimalayanOutcropIfEmpty(false);
     return loadActiveOutcropDataset();
   });
 
@@ -71,6 +76,7 @@ export const OutcropGraphMappingModal: React.FC<OutcropGraphMappingModalProps> =
 
   useEffect(() => {
     if (isOpen) {
+      seedHimalayanOutcropIfEmpty(false);
       const active = loadActiveOutcropDataset();
       setDataset(active);
       setActiveLithologyUnit(active.lithologies[0] || null);
@@ -140,6 +146,14 @@ export const OutcropGraphMappingModal: React.FC<OutcropGraphMappingModalProps> =
     showToast('Loaded authentic Cam Loch Geological Map reference sheet.');
   };
 
+  const handleLoadHimalayanOutcrop = () => {
+    const sample = createHimalayanOutcropSampleDataset();
+    setDataset(sample);
+    setActiveLithologyUnit(sample.lithologies[0] || null);
+    saveActiveOutcropDataset(sample);
+    showToast('Loaded 80 m × 60 m Himalayan Thrust Outcrop geological sheet.');
+  };
+
   const handleCreateNewBlankSheet = () => {
     const fresh = createBlankOutcropDataset(customScaleMeters, 'New Outcrop Geological Sheet');
     setDataset(fresh);
@@ -199,6 +213,16 @@ export const OutcropGraphMappingModal: React.FC<OutcropGraphMappingModalProps> =
 
         {/* Right Header Actions */}
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleLoadHimalayanOutcrop}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-500/50 text-emerald-200 cursor-pointer transition-colors"
+            title="Load 80 m × 60 m Himalayan Thrust Outcrop Dataset"
+          >
+            <Layers className="w-3.5 h-3.5 text-emerald-300" />
+            <span className="hidden sm:inline">Himalayan Outcrop (80m)</span>
+          </button>
+
           <button
             type="button"
             onClick={handleLoadCamLochReference}

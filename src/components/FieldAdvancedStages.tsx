@@ -10175,12 +10175,19 @@ export const FieldSurveyOverbreakStage: React.FC<{
         };
       });
     }
-    const raw = [
-      ...(faceDetails.leftWallPoly || []),
-      ...(faceDetails.crownPoly || []),
-      ...(faceDetails.rightWallPoly || []).slice().reverse(),
-      ...(faceDetails.invertPoly || []).slice().reverse(),
-    ];
+    const raw =
+      activeLocation.shape === 'circular'
+        ? [
+            ...(faceDetails.leftWallPoly || []),
+            ...(faceDetails.crownPoly || []),
+            ...(faceDetails.rightWallPoly || []).slice().reverse(),
+          ]
+        : [
+            ...(faceDetails.leftWallPoly || []),
+            ...(faceDetails.crownPoly || []),
+            ...(faceDetails.rightWallPoly || []).slice().reverse(),
+            ...(faceDetails.invertPoly || []).slice().reverse(),
+          ];
     return raw.length >= 3
       ? raw
       : [
@@ -10190,7 +10197,7 @@ export const FieldSurveyOverbreakStage: React.FC<{
           { x: boxX + boxW, y: boxY + boxH * 0.45 },
           { x: boxX + boxW, y: boxY + boxH },
         ];
-  }, [isVertShaft, isShaftHalfFace, shaftHalfSide, faceDetails, boxX, boxY, boxW, boxH]);
+  }, [isVertShaft, isShaftHalfFace, shaftHalfSide, faceDetails, activeLocation.shape, boxX, boxY, boxW, boxH]);
 
   // Shoelace polygon area in square meters
   const computePolygonAreaM2 = (pts: { x: number; y: number }[]) => {
@@ -10226,9 +10233,12 @@ export const FieldSurveyOverbreakStage: React.FC<{
   const centroid = useMemo(
     () => ({
       x: boxX + boxW / 2,
-      y: isVertShaft ? boxY + boxH / 2 : boxY + boxH * 0.55,
+      y:
+        isVertShaft || activeLocation.shape === 'circular'
+          ? boxY + boxH / 2
+          : boxY + boxH * 0.55,
     }),
-    [isVertShaft, boxX, boxW, boxY, boxH]
+    [isVertShaft, activeLocation.shape, boxX, boxW, boxY, boxH]
   );
 
   const paylinePolyPts = useMemo(() => {
@@ -11054,7 +11064,7 @@ export const FieldSurveyOverbreakStage: React.FC<{
             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            FEM &amp; DEM Analysis
+            Support System
           </button>
           <button
             type="button"

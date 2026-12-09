@@ -10,6 +10,10 @@ import {
   UnifiedContinuousLocationItem,
   UnifiedContinuousProjectItem,
 } from '../engine/continuous3DStripEngine';
+import {
+  seedHimalayanShaftFieldSample,
+  seedHimalayanTunnelFieldSample,
+} from '../engine/himalayanSampleDataEngine';
 
 export interface ContinuousTunnelLogSetupModalProps {
   isOpen: boolean;
@@ -41,6 +45,11 @@ export const ContinuousTunnelLogSetupModal: React.FC<ContinuousTunnelLogSetupMod
 
   const projectList = useMemo<UnifiedContinuousProjectItem[]>(() => {
     if (!isOpen) return [];
+    if (excavationMode === 'SHAFT') {
+      seedHimalayanShaftFieldSample(false);
+    } else {
+      seedHimalayanTunnelFieldSample(false);
+    }
     return getUnifiedContinuousProjectsAndLocations(excavationMode, savedProjects);
   }, [isOpen, excavationMode, savedProjects]);
 

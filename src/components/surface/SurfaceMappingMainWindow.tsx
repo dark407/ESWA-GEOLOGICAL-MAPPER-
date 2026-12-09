@@ -30,6 +30,7 @@ import {
   loadFieldMappingStore,
   saveFieldMappingStoreImmediate,
 } from '../../engine/fieldMappingEngine';
+import { seedHimalayanSurfaceFieldSample } from '../../engine/himalayanSampleDataEngine';
 import type { FieldWorkflowStage } from '../FieldMappingModeWorkspace';
 import { DataStorageTabId } from '../OverbreakAndProjectMemoryPanel';
 import {
@@ -442,31 +443,50 @@ export const SurfaceMappingMainWindow: React.FC<SurfaceMappingMainWindowProps> =
             </div>
 
             {/* Domain Selector */}
-            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-stone-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-stone-200">
               <span className="text-[11px] font-semibold text-stone-600 whitespace-nowrap">
                 Surface Type
               </span>
-              <div className="flex items-center gap-1 p-0.5 bg-stone-100 rounded-lg border border-stone-200 overflow-x-auto no-scrollbar">
-                {SURFACE_DOMAINS.map((dom) => {
-                  const active = selectedSurfaceSubType === dom.id;
-                  return (
-                    <button
-                      key={dom.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedSurfaceSubType(dom.id);
-                        handleSwitchMappingDomain(dom.id);
-                      }}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-stone-900 text-white shadow-xs'
-                          : 'text-stone-700 hover:bg-stone-200'
-                      }`}
-                    >
-                      {dom.label}
-                    </button>
-                  );
-                })}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <div className="flex items-center gap-1 p-0.5 bg-stone-100 rounded-lg border border-stone-200 overflow-x-auto no-scrollbar">
+                  {SURFACE_DOMAINS.map((dom) => {
+                    const active = selectedSurfaceSubType === dom.id;
+                    return (
+                      <button
+                        key={dom.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSurfaceSubType(dom.id);
+                          seedHimalayanSurfaceFieldSample(dom.id, false);
+                          handleSwitchMappingDomain(dom.id);
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          active
+                            ? 'bg-stone-900 text-white shadow-xs'
+                            : 'text-stone-700 hover:bg-stone-200'
+                        }`}
+                      >
+                        {dom.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    seedHimalayanSurfaceFieldSample(selectedSurfaceSubType, true);
+                    handleSwitchMappingDomain(selectedSurfaceSubType);
+                    onWorkspaceDataImported?.();
+                    setStorageNotice({
+                      text: `Loaded 60–75 m Himalayan ${SURFACE_DOMAINS.find((d) => d.id === selectedSurfaceSubType)?.label || selectedSurfaceSubType} sample dataset.`,
+                      kind: 'success',
+                    });
+                  }}
+                  className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  title="Load 60–75 m Himalayan multi-station sample dataset for this surface type"
+                >
+                  Load 60–75m Sample
+                </button>
               </div>
             </div>
           </div>

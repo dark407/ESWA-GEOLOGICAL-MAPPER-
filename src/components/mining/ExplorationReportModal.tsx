@@ -95,7 +95,7 @@ export const ExplorationReportModal: React.FC<ExplorationReportModalProps> = ({
             </h2>
             <p className="text-xs text-slate-400">
               {hole.projectName || hole.targetOreZone || 'Project Unassigned'} · {sheets.length}{' '}
-              {sheets.length === 1 ? 'Sheet' : 'Sheets'} (20m per A4 Page)
+              {sheets.length === 1 ? 'Sheet' : 'Sheets'} (10m per A4 Page)
             </p>
           </div>
 

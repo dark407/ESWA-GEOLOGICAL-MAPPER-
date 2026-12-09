@@ -245,6 +245,7 @@ import {
   setBackToastListener,
   triggerStepBack,
 } from './engine/stepBackNavigationEngine';
+import { autoSeedAllModulesIfFirstLaunch } from './engine/himalayanSampleDataEngine';
 type ScreenStep =
   | 'welcome'
   | 'start'
@@ -331,7 +332,10 @@ export default function App({
   const { theme, toggleTheme, palette, themeColor, setThemeColor } = useTheme();
   const isLight = theme === 'light';
   const responsive = useResponsiveLayout();
-  const initialDraft = useMemo(() => loadSavedOfflineDraftSync(), []);
+  const initialDraft = useMemo(() => {
+    autoSeedAllModulesIfFirstLaunch();
+    return loadSavedOfflineDraftSync();
+  }, []);
   const [screen, setScreen] = useState<ScreenStep>('welcome');
   const navigateScreen = useCallback((target: ScreenStep) => {
     startTransition(() => {

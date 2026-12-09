@@ -22,6 +22,10 @@ import {
   createFieldBorelogReferenceExample,
   setActiveBoreholeId,
 } from '../engine/coreLoggingEngine';
+import {
+  buildHimalayanCoreBoreholes,
+  seedHimalayanCoreLogsIfEmpty,
+} from '../engine/himalayanSampleDataEngine';
 import { IndustryMode } from '../types/tunnel';
 import {
   GeologistUserProfile,
@@ -727,6 +731,12 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
   // Load boreholes on mount and when industry mode changes
   useEffect(() => {
     let list = loadBoreholesForMode(activeIndustryMode);
+    if (list.length === 0 || (list.length === 1 && (list[0].runs?.length ?? 0) === 0)) {
+      const seeded = seedHimalayanCoreLogsIfEmpty(activeIndustryMode, false);
+      if (seeded.length > 0) {
+        list = seeded;
+      }
+    }
     if (list.length === 0) {
       const initialBh = createEmptyBorehole(
         activeIndustryMode === 'MINING'
@@ -789,21 +799,19 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
     } catch {}
   };
 
-  // Load Sample Log (adapts to current SPT mode: Rock Core Only vs Field Borelog + SPT)
+  // Load Sample Log (loads 60–80m Himalayan multi-strata dataset matching current industry mode & SPT toggle)
   const handleLoadFieldBorelogSample = (forceSptSample?: boolean) => {
     const useSptSample = typeof forceSptSample === 'boolean' ? forceSptSample : isSptEnabled;
-    const sample =
-      activeIndustryMode === 'MINING'
-        ? createMiningExampleBorehole()
-        : activeIndustryMode === 'TBM'
-        ? createTbmExampleBorehole()
-        : useSptSample
-        ? createFieldBorelogReferenceExample()
-        : createNatmExampleBorehole();
-    const filtered = boreholes.filter((b) => b.id !== sample.id);
-    const nextList = [sample, ...filtered];
-    persistBoreholesForMode(nextList, sample.id);
-    setActiveBoreholeIdState(sample.id);
+    const himalayanHoles = buildHimalayanCoreBoreholes(activeIndustryMode);
+    const primarySample =
+      activeIndustryMode === 'NATM' && useSptSample
+        ? himalayanHoles[1] || createFieldBorelogReferenceExample()
+        : himalayanHoles[0] || createNatmExampleBorehole();
+    const himIds = new Set(himalayanHoles.map((h) => h.id));
+    const filtered = boreholes.filter((b) => !himIds.has(b.id));
+    const nextList = [...himalayanHoles, ...filtered];
+    persistBoreholesForMode(nextList, primarySample.id);
+    setActiveBoreholeIdState(primarySample.id);
     setActiveTab('runs');
   };
 
@@ -1594,10 +1602,10 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                   type="button"
                   onClick={() => handleLoadFieldBorelogSample()}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
-                  title={isSptEnabled ? 'Load standard 40.30m Bore #2 SPT + Core sample' : 'Load diamond rock core sample'}
+                  title={isSptEnabled ? 'Load 65m Himalayan SPT + Core sample (BH-HIM-65-SPT)' : 'Load 60–80m Himalayan multi-strata diamond core sample'}
                 >
                   <Layers className="w-3.5 h-3.5 text-amber-400" />
-                  <span>{isSptEnabled ? 'Load 40.3m SPT Sample' : 'Load Core Sample'}</span>
+                  <span>{isSptEnabled ? 'Load 65m SPT Sample' : 'Load 60–80m Sample'}</span>
                 </button>
 
                 <button
@@ -2443,7 +2451,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                   className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  <span>{isSptEnabled ? 'Load 40.3m SPT Sample' : 'Load Core Sample'}</span>
+                  <span>{isSptEnabled ? 'Load 65m SPT Sample' : 'Load 60–80m Sample'}</span>
                 </button>
 
                 <button

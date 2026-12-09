@@ -49,6 +49,7 @@ export interface FieldFemDemAnalysisStageProps {
   surfaceParams?: SurfaceGeometryParameters;
   onUpdateRound: (updater: (prev: FieldExcavationRound) => FieldExcavationRound) => void;
   onBackToSupport?: () => void;
+  backStageLabel?: string;
   onContinueToNextStage?: () => void;
   nextStageLabel?: string;
 }
@@ -139,6 +140,7 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
   surfaceParams,
   onUpdateRound,
   onBackToSupport,
+  backStageLabel,
   onContinueToNextStage,
   nextStageLabel = 'Next: Survey Overbreak',
 }) => {
@@ -1255,7 +1257,7 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
               className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Support</span>
+              <span>{backStageLabel || 'Back'}</span>
             </button>
           )}
 

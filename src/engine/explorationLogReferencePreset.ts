@@ -378,24 +378,31 @@ export function computeExplorationSheetWindows(hole: MiningDrillHoleRecord): Exp
         sheetNumber: hole.sheetNumberOverride || 1,
         totalSheets: hole.totalSheetsOverride || 1,
         startDepthM: start,
-        endDepthM: start + 20,
+        endDepthM: start + 10,
         splits: [],
         noteBlocks: [],
       },
     ];
   }
 
+  const SHEET_SPAN_M = 10;
   const minD = Math.min(...allDepths);
   const maxD = Math.max(...allDepths);
-  const firstSheetStart = Math.floor(minD / 20) * 20;
-  const lastSheetEnd = Math.max(firstSheetStart + 20, Math.ceil(maxD / 20) * 20);
+  const firstSheetStart = Math.floor(minD / SHEET_SPAN_M) * SHEET_SPAN_M;
+  const lastSheetEnd = Math.max(
+    firstSheetStart + SHEET_SPAN_M,
+    Math.ceil(maxD / SHEET_SPAN_M) * SHEET_SPAN_M
+  );
 
   const windows: ExplorationSheetWindow[] = [];
-  const computedTotal = Math.max(1, Math.round((lastSheetEnd - firstSheetStart) / 20));
+  const computedTotal = Math.max(
+    1,
+    Math.round((lastSheetEnd - firstSheetStart) / SHEET_SPAN_M)
+  );
   const useSingleOverride = computedTotal === 1 && hole.sheetNumberOverride;
 
-  for (let s = firstSheetStart, idx = 1; s < lastSheetEnd; s += 20, idx += 1) {
-    const e = s + 20;
+  for (let s = firstSheetStart, idx = 1; s < lastSheetEnd; s += SHEET_SPAN_M, idx += 1) {
+    const e = s + SHEET_SPAN_M;
     const sheetSplits = splits.filter(
       (sp) => sp.toDepthM > s && sp.fromDepthM < e
     );

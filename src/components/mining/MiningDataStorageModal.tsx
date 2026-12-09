@@ -36,6 +36,7 @@ import {
   exportMiningVaultToJson,
   seedInitialMiningData,
 } from '../../engine/miningStorageEngine';
+import { seedHimalayanMiningSample } from '../../engine/himalayanSampleDataEngine';
 import {
   detectPayloadApplicationMode,
   routeToIsolatedMiningVault,
@@ -274,6 +275,13 @@ export const MiningDataStorageModal: React.FC<MiningDataStorageModalProps> = ({
     showNotification('Mining vault reset to clean slate');
   };
 
+  const handleLoadHimalayanMiningSample = () => {
+    seedHimalayanMiningSample(true);
+    setRefreshKey((k) => k + 1);
+    if (onDataChanged) onDataChanged();
+    showNotification('Loaded 70.0 m Himalayan Ore Drive (20 cut faces) & 75.0 m Exploration Hole (DDH-HIM-075).');
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 select-none font-sans text-slate-100">
       <div className="bg-slate-900 border border-amber-500/50 rounded-2xl w-full max-w-5xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
@@ -380,14 +388,25 @@ export const MiningDataStorageModal: React.FC<MiningDataStorageModalProps> = ({
                   <h3 className="font-bold text-sm text-slate-200">Mining Projects Repository</h3>
                   <p className="text-slate-400 text-xs">Switch active project or initialize new mine sites</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowNewProjectModal(true)}
-                  className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5 cursor-pointer shadow"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>New Project</span>
-                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleLoadHimalayanMiningSample}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-600/60 font-bold flex items-center gap-1.5 cursor-pointer shadow"
+                    title="Populate 70m Ore Drive (20 cut faces) and 75m Diamond Drillhole (DDH-HIM-075)"
+                  >
+                    <Layers className="w-4 h-4" />
+                    <span>Load 70m Drive &amp; 75m DDH Sample</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewProjectModal(true)}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5 cursor-pointer shadow"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>New Project</span>
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -769,6 +788,15 @@ export const MiningDataStorageModal: React.FC<MiningDataStorageModalProps> = ({
                     <span>Smart Import Any JSON (Mining / TBM / NATM)</span>
                     <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
                   </label>
+
+                  <button
+                    type="button"
+                    onClick={handleLoadHimalayanMiningSample}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-600/60 font-bold cursor-pointer"
+                  >
+                    <Layers className="w-4 h-4" />
+                    <span>Load 70m Drive &amp; 75m DDH Sample</span>
+                  </button>
 
                   {!confirmResetVault ? (
                     <button

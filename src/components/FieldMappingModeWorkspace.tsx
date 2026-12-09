@@ -62,6 +62,11 @@ import {
   TunnelSpatialGeometry,
 } from '../engine/joint3DInspectorEngine';
 import {
+  seedHimalayanTunnelFieldSample,
+  seedHimalayanShaftFieldSample,
+  seedHimalayanSurfaceFieldSample,
+} from '../engine/himalayanSampleDataEngine';
+import {
   computeVerticalShaftCircumferenceBreakdown,
   getActiveVerticalShaftPanels,
   isVerticalShaftCenterMedianPanel,
@@ -469,7 +474,16 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
 
   // 100% Automatic Persistent Store - strictly isolated by mapping domain AND underground sub-mode (Tunnel vs Vertical Shaft)
   const [store, setStore] = useState<FieldMappingStoreState>(() => {
-    const loaded = loadFieldMappingStore(initialMappingDomain, undergroundSubMode);
+    let loaded = loadFieldMappingStore(initialMappingDomain, undergroundSubMode);
+    if (loaded.projects.length === 0) {
+      if (initialMappingDomain === 'TUNNEL' && undergroundSubMode === 'vertical_shaft') {
+        loaded = seedHimalayanShaftFieldSample(false);
+      } else if (initialMappingDomain === 'TUNNEL') {
+        loaded = seedHimalayanTunnelFieldSample(false);
+      } else {
+        loaded = seedHimalayanSurfaceFieldSample(initialMappingDomain, false);
+      }
+    }
     const initialResume = loadFieldMappingResumeState(initialMappingDomain, undergroundSubMode);
     if (resumeAtLastStage && initialResume) {
       return {
@@ -604,7 +618,17 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     if (onChangeMappingDomain) onChangeMappingDomain(nextDomain);
 
     // 3. Load target domain's independent store
-    const nextStore = loadFieldMappingStore(nextDomain, undergroundSubModeRef.current);
+    let nextStore = loadFieldMappingStore(nextDomain, undergroundSubModeRef.current);
+    if (nextStore.projects.length === 0) {
+      if (nextDomain === 'TUNNEL') {
+        nextStore =
+          undergroundSubModeRef.current === 'vertical_shaft'
+            ? seedHimalayanShaftFieldSample(false)
+            : seedHimalayanTunnelFieldSample(false);
+      } else {
+        nextStore = seedHimalayanSurfaceFieldSample(nextDomain, false);
+      }
+    }
     setStore(nextStore);
     latestStoreRef.current = nextStore;
 
@@ -652,7 +676,13 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     }
 
     // 3. Load the target sub-mode's completely independent store (zero data intersection)
-    const nextStore = loadFieldMappingStore(mappingDomainRef.current, mode);
+    let nextStore = loadFieldMappingStore(mappingDomainRef.current, mode);
+    if (nextStore.projects.length === 0 && mappingDomainRef.current === 'TUNNEL') {
+      nextStore =
+        mode === 'vertical_shaft'
+          ? seedHimalayanShaftFieldSample(false)
+          : seedHimalayanTunnelFieldSample(false);
+    }
     setStore(nextStore);
     latestStoreRef.current = nextStore;
 
@@ -990,6 +1020,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     } else if (
       stage === 'word_template_export' ||
       stage === 'photo_2d_report' ||
+      stage === 'fem_dem_analysis' ||
       stage === 'advance_analysis' ||
       stage === 'geology_3d_report'
     ) {
@@ -7371,7 +7402,8 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           stage !== 'field_canvas' &&
           stage !== 'joint_grouping' &&
           stage !== 'photo_fit' &&
-          stage !== 'digital_twin_3d'
+          stage !== 'digital_twin_3d' &&
+          stage !== 'fem_dem_analysis'
         }
       />
 
@@ -7562,6 +7594,14 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               `${stepNum++}. 2D Photo Report`,
             ]);
 
+            // FEM & DEM Analysis: strictly for underground tunnel face mapping (TUNNEL) before Advance Analysis
+            if (!isSurface) {
+              rawStages.push([
+                'fem_dem_analysis',
+                `${stepNum++}. FEM & DEM Analysis`,
+              ]);
+            }
+
             // Advance Analysis: strictly for underground tunnel face mapping (TUNNEL)
             if (!isSurface) {
               rawStages.push([
@@ -7573,6 +7613,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
             return rawStages;
           })().map(([stKey, label]) => {
             const isAdv = stKey === 'advance_analysis';
+            const isFemDem = stKey === 'fem_dem_analysis';
             const isActive = stage === stKey;
             return (
               <button
@@ -7618,18 +7659,25 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                   isActive
                     ? isAdv
                       ? 'bg-amber-500 text-slate-950 font-black shadow-[0_2px_12px_rgba(245,158,11,0.55)] ring-2 ring-amber-300'
+                      : isFemDem
+                      ? 'bg-cyan-500 text-slate-950 font-black shadow-[0_2px_12px_rgba(6,182,212,0.55)] ring-2 ring-cyan-300'
                       : 'bg-orange-500 text-white shadow-[0_2px_10px_rgba(234,88,12,0.38)]'
                     : isAdv
                     ? 'bg-amber-950/60 text-amber-300 border border-amber-500/40 hover:bg-amber-900/80 hover:text-amber-200'
+                    : isFemDem
+                    ? 'bg-cyan-950/60 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-900/80 hover:text-cyan-200'
                     : 'bg-slate-800/80 text-slate-400 hover:text-white'
                 }`}
                 title={
                   isAdv
-                    ? 'Advance Geological Analysis: FEM & DEM, Wedge FoS, 4-Surface Apparent Dip, Face Look-Ahead & Inflow'
+                    ? 'Advance Geological Analysis: Wedge FoS, 4-Surface Apparent Dip, Face Look-Ahead & Inflow'
+                    : isFemDem
+                    ? 'FEM & DEM Numerical Analysis: Continuum Plasticity & Distinct Element Joint Discontinuities'
                     : label
                 }
               >
                 {isAdv && <Zap className="w-3.5 h-3.5 fill-current" />}
+                {isFemDem && <Layers className="w-3.5 h-3.5" />}
                 <span>{label}</span>
               </button>
             );
@@ -7882,7 +7930,32 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                   </div>
                 )}
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const seeded =
+                      mappingDomain === 'TUNNEL'
+                        ? undergroundSubMode === 'vertical_shaft'
+                          ? seedHimalayanShaftFieldSample(true)
+                          : seedHimalayanTunnelFieldSample(true)
+                        : seedHimalayanSurfaceFieldSample(mappingDomain, true);
+                    setStore(seeded);
+                    latestStoreRef.current = seeded;
+                    setSetupWizardToast(
+                      mappingDomain === 'TUNNEL'
+                        ? undergroundSubMode === 'vertical_shaft'
+                          ? 'Loaded 64 m Himalayan Surge Shaft sample (20 lifts, all geology zones).'
+                          : 'Loaded 105 m Himalayan HRT Tunnel sample (28 pulls, 5 rock zones + full Q/RMR/I-System/GSI).'
+                        : `Loaded ${mappingDomain} Himalayan multi-station sample (60–75 m exposure).`
+                    );
+                  }}
+                  className="px-2 py-1 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-500/40 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                  title="Load multi-geology Himalayan sample dataset (50m–105m)"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  Load Sample
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -18651,12 +18724,13 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           mappingDomain={mappingDomain}
           surfaceParams={surfaceParams}
           onUpdateRound={updateActiveRound}
-          onBackToSupport={() => setStage('support_system')}
+          onBackToSupport={() => setStage('photo_2d_report')}
+          backStageLabel="2D Photo Report"
           onContinueToNextStage={() =>
-            setStage(mappingDomain === 'TUNNEL' ? 'survey_overbreak' : 'word_template_export')
+            setStage(mappingDomain === 'TUNNEL' ? 'advance_analysis' : 'word_template_export')
           }
           nextStageLabel={
-            mappingDomain === 'TUNNEL' ? 'Next: Survey Overbreak' : 'Next: Clean Report'
+            mappingDomain === 'TUNNEL' ? 'Next: Advance Analysis' : 'Next: Clean Report'
           }
         />
       )}
@@ -18741,11 +18815,12 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               onBackToCleanReport={() => setStage('word_template_export')}
               onProceedTo3DReport={() => {
                 if (mappingDomain === 'TUNNEL') {
-                  setStage('advance_analysis');
+                  setStage('fem_dem_analysis');
                 } else {
                   setStage('word_template_export');
                 }
               }}
+              nextButtonLabel={mappingDomain === 'TUNNEL' ? 'Next: FEM & DEM Analysis' : undefined}
             />
           </div>
         </div>
@@ -18773,7 +18848,8 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
             <AdvancedGeologicalAnalysisModal
               fullPage
               isOpen={true}
-              onClose={() => setStage('photo_2d_report')}
+              onClose={() => setStage('fem_dem_analysis')}
+              backLabel="Back to FEM & DEM"
               activeProject={activeProject}
               activeLocation={activeLocation}
               activeRound={activeRound}
