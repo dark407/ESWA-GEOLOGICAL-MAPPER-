@@ -815,6 +815,17 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
     setActiveTab('runs');
   };
 
+  // Load exact 40.3m Field Borelog #2 from reference photo with 19 SPT tests, N-value graph & Core CRR/RQD
+  const handleLoadPhotoBorelog2 = () => {
+    const refHole = createFieldBorelogReferenceExample();
+    const filtered = boreholes.filter((b) => b.id !== refHole.id);
+    const nextList = [refHole, ...filtered];
+    setBoreholes(nextList);
+    setActiveBoreholeIdState(refHole.id);
+    persistBoreholesForMode(nextList, refHole.id);
+    setActiveTab('runs');
+  };
+
   // Live length-weighted ore intercept compositor for underground mining
   const oreComposite = useMemo(() => {
     if (activeIndustryMode !== 'MINING') return null;
@@ -883,7 +894,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
       loggedBy: activeGeologistProfile?.name || currentBorehole.loggedBy || '',
       startDate: new Date().toISOString().split('T')[0],
       waterTableDepth: '',
-      includeSpt: isSptEnabled,
+      includeSpt: true,
     });
     setIsCreateBoreholeModalOpen(true);
   };
@@ -1105,6 +1116,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
 
     updateBorehole({
       ...currentBorehole,
+      includeSpt: true,
       sptTests: [...existing, nextTest].sort((a, b) => a.depthM - b.depthM),
     });
   };
@@ -1349,6 +1361,14 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
               <span className="font-extrabold">Create Hole</span>
             </button>
 
+            <button
+              type="button"
+              onClick={handleLoadPhotoBorelog2}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-black bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-400 shadow-xs transition-all cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
+              title="Load exact 40.3m Field Borelog #2 from reference photo with 19 SPT tests, N-value graph & Core CRR/RQD"
+            >
+              <span>⭐️ Photo Borelog #2 (SPT)</span>
+            </button>
 
             <button
               type="button"
@@ -1425,10 +1445,10 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
             type="button"
             onClick={() => setIsReportOpen(true)}
             className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-sm transition-all cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
-            title={isSptEnabled ? 'Preview & Export Field Borelog Report (A4)' : 'Preview & Export Core Log Report (A4)'}
+            title="Preview & Export 17-Column Field Borelog Report (IS 1892 Standard with SPT & Core Runs)"
           >
             <Printer className="w-4 h-4 text-slate-950" />
-            <span className="font-extrabold">{isSptEnabled ? 'Field Borelog (A4)' : 'Core Log Report (A4)'}</span>
+            <span className="font-extrabold">{isSptEnabled ? 'Field Borelog Report (17-Col SPT)' : 'Field Borelog / Core Report'}</span>
           </button>
         </div>
       </header>
@@ -1589,13 +1609,22 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                   onClick={() => handleToggleSptMode(!isSptEnabled)}
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                     isSptEnabled
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/60 hover:bg-amber-500/30'
-                      : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700 hover:text-white'
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/60 hover:bg-amber-500/30 ring-1 ring-amber-400/40'
+                      : 'bg-amber-950/30 text-amber-300 border-amber-500/50 hover:bg-amber-900/40'
                   }`}
-                  title="SPT is optional per borehole. Toggle ON to log SPT blow counts, DS/UDS samples, and export the 17-column Field Borelog."
+                  title="SPT (IS 1892 Standard): Toggle ON to log SPT blow counts (0-15/15-30/30-45cm), DS/UDS samples, and export the 17-column Field Borelog."
                 >
-                  <span className={`w-2 h-2 rounded-full ${isSptEnabled ? 'bg-amber-400' : 'bg-slate-500'}`} />
-                  <span>{isSptEnabled ? 'SPT Enabled (Optional ✓)' : '+ Enable SPT Logging'}</span>
+                  <span className={`w-2 h-2 rounded-full ${isSptEnabled ? 'bg-amber-400 animate-pulse' : 'bg-slate-500'}`} />
+                  <span>{isSptEnabled ? 'SPT Active (IS 1892 ✓)' : '+ Enable SPT Logging'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleLoadPhotoBorelog2}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 border border-amber-300 shadow-xs cursor-pointer whitespace-nowrap shrink-0 active:scale-95"
+                  title="Load exact 40.3m Field Borelog #2 from reference photo (19 SPT tests, N-value curve, Core runs)"
+                >
+                  <span>⭐️ Photo Borelog #2 (SPT)</span>
                 </button>
 
                 <button
@@ -1839,16 +1868,22 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                   )}
                 </div>
 
-                {/* SECTION B: SPT DETAILS, SAMPLES (DS/UDS/CR) & WEIGHT (ONLY WHEN SPT ENABLED) */}
-                {isSptEnabled && (
+                {/* SECTION B: SPT DETAILS, SAMPLES (DS/UDS/CR) & WEIGHT */}
                 <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden order-2">
                   <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h3 className="text-xs font-black uppercase tracking-wider text-slate-100">
-                        B. Sample Details &amp; SPT Schedule ({(currentBorehole.sptTests || []).length})
+                      <h3 className="text-xs font-black uppercase tracking-wider text-slate-100 flex items-center gap-2">
+                        <span>B. Sample Details &amp; SPT Schedule {isSptEnabled ? `(${(currentBorehole.sptTests || []).length})` : '(Disabled)'}</span>
+                        {!isSptEnabled && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-400 text-slate-950 font-black">
+                            Optional (IS 1892)
+                          </span>
+                        )}
                       </h3>
                       <p className="text-[11px] text-slate-400">
-                        Enter Sample No., Weight (Kgm), Blows (0-15 / 15-30 / 30-45 Cm). N-Value auto-sums (15-30 + 30-45).
+                        {isSptEnabled
+                          ? 'Enter Sample No., Weight (Kgm), Blows (0-15 / 15-30 / 30-45 Cm). N-Value auto-sums (15-30 + 30-45).'
+                          : 'SPT blow counts, N-value calculations and UDS/DS sample details for the 17-column Field Borelog Report.'}
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -1856,6 +1891,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                         type="button"
                         onClick={() => handleAddSptRecord('DS')}
                         className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                        title="Add Disturbed Sample & SPT Blow Counts"
                       >
                         <Plus className="w-3 h-3" />
                         <span>+DS</span>
@@ -1864,6 +1900,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                         type="button"
                         onClick={() => handleAddSptRecord('UDS')}
                         className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                        title="Add Undisturbed Sample (Shelby Tube)"
                       >
                         <Plus className="w-3 h-3" />
                         <span>+UDS</span>
@@ -1872,6 +1909,7 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                         type="button"
                         onClick={() => handleAddSptRecord('CR')}
                         className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                        title="Add Core Recovery Note"
                       >
                         <Plus className="w-3 h-3" />
                         <span>+CR</span>
@@ -1879,7 +1917,30 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                     </div>
                   </div>
 
-                  {(currentBorehole.sptTests || []).length === 0 ? (
+                  {!isSptEnabled ? (
+                    <div className="p-6 text-center bg-slate-950/40 space-y-3">
+                      <p className="text-xs text-slate-300 max-w-lg mx-auto">
+                        Looking for <strong>SPT (Standard Penetration Test)</strong>?
+                        Enable SPT on this borehole to enter blow counts (0–15 cm, 15–30 cm, 30–45 cm), auto-sum N-values, and generate the <strong>17-column IS 1892 Field Borelog Report</strong>.
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSptMode(true)}
+                          className="px-3.5 py-1.5 rounded-lg text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 transition-all cursor-pointer shadow-xs active:scale-95"
+                        >
+                          ✓ Enable SPT on This Borehole
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleLoadPhotoBorelog2}
+                          className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition-all cursor-pointer active:scale-95"
+                        >
+                          ⭐️ Load Photo Borehole #2 (19 SPT Tests)
+                        </button>
+                      </div>
+                    </div>
+                  ) : (currentBorehole.sptTests || []).length === 0 ? (
                     <div className="p-5 text-center text-xs text-slate-400">
                       No SPT tests or samples recorded yet. Click <strong className="text-amber-300">+DS</strong>,{' '}
                       <strong className="text-emerald-300">+UDS</strong>, or <strong className="text-slate-200">+CR</strong> above.
@@ -2097,7 +2158,6 @@ export const CoreLoggingWorkspace: React.FC<CoreLoggingWorkspaceProps> = React.m
                     </div>
                   )}
                 </div>
-                )}
 
                 {/* SECTION C: CORE DRILLING RUNS (RUN FROM-TO, CRR %, R.Q.D %) */}
                 <div className={`bg-slate-900 border border-slate-800 rounded-xl overflow-hidden ${isSptEnabled ? 'order-3' : 'order-1'}`}>

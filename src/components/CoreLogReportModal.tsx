@@ -189,12 +189,13 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
   const printContainerRef = useRef<HTMLDivElement>(null);
   const [selectedSheetView, setSelectedSheetView] = useState<number | 'all'>('all');
   const [borehole, setBorehole] = useState<BoreholeRecord>(initialBorehole);
-  const [includeSptInReport, setIncludeSptInReport] = useState<boolean>(hasSptEnabled(initialBorehole));
+  // Default to 17-column Field Borelog Report format (IS 1892 standard with SPT) as requested
+  const [includeSptInReport, setIncludeSptInReport] = useState<boolean>(initialBorehole.includeSpt ?? true);
   const [includeSignOffSheet, setIncludeSignOffSheet] = useState<boolean>(false);
 
   useEffect(() => {
     setBorehole(initialBorehole);
-    setIncludeSptInReport(hasSptEnabled(initialBorehole));
+    setIncludeSptInReport(initialBorehole.includeSpt ?? true);
   }, [initialBorehole]);
 
   const handleUpdateReportBorehole = (updater: (prev: BoreholeRecord) => BoreholeRecord) => {
@@ -2037,17 +2038,40 @@ export const CoreLogReportModal: React.FC<CoreLogReportModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeSptInReport}
-                onChange={(e) => {
-                  setIncludeSptInReport(e.target.checked);
+            {/* Prominent Report Format Switcher */}
+            <div className="flex items-center p-0.5 rounded-lg bg-slate-200 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-bold shadow-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setIncludeSptInReport(true);
                   setSelectedSheetView('all');
                 }}
-              />
-              <span>Include SPT</span>
-            </label>
+                className={`px-3 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5 ${
+                  includeSptInReport
+                    ? 'bg-amber-400 text-slate-950 font-black shadow-xs'
+                    : 'text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                }`}
+                title="17-Column IS 1892 Standard Field Borelog (Soil Profile, SPT blow counts 0-15/15-30/30-45cm, N-value graph & Core CRR/RQD)"
+              >
+                <span>Field Borelog (17-Col SPT)</span>
+                <span className="text-[10px] uppercase font-mono px-1 rounded bg-slate-950/15 text-slate-950 font-extrabold">IS 1892</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIncludeSptInReport(false);
+                  setSelectedSheetView('all');
+                }}
+                className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                  !includeSptInReport
+                    ? 'bg-amber-400 text-slate-950 font-black shadow-xs'
+                    : 'text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                }`}
+                title="Core-Only Drill Log (Lithology, Run From-To, CRR%, RQD%, Discontinuities)"
+              >
+                Core-Only Log
+              </button>
+            </div>
 
             <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer">
               <input

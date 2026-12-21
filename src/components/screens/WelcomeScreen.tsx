@@ -422,7 +422,75 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             </div>
           </div>
 
-          {/* 3. Tunnel Monitoring & Geotechnical Instrumentation */}
+          {/* 3. Core Logging & Field Borelog (with SPT - IS 1892) */}
+          <div
+            className="w-full bg-white/95 rounded-xl border-2 shadow-[0_8px_20px_-4px_rgba(0,0,0,0.18)] p-2.5 transition-colors"
+            style={{
+              borderColor: palette.primaryHex,
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2.5 text-left min-w-0">
+                <span
+                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors"
+                  style={{
+                    backgroundColor: palette.primaryHex + '20',
+                    color: palette.accentIconColor,
+                  }}
+                >
+                  <BookOpen className="w-4 h-4 shrink-0" />
+                </span>
+                <span className="flex flex-col text-left min-w-0">
+                  <span className="text-black font-extrabold text-sm sm:text-base truncate">
+                    Core Logging &amp; Field Borelog (SPT)
+                  </span>
+                  <span className="text-[11px] text-stone-600 font-semibold truncate hidden sm:inline">
+                    17-Column IS 1892 Standard · SPT Blows &amp; N-Value Graph · Core Run CRR/RQD
+                  </span>
+                </span>
+              </span>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsFirstOpening(false);
+                    setIsCoreLoggingOpen(true);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg font-bold text-xs flex items-center justify-center gap-1 bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-300 transition-all cursor-pointer active:scale-95"
+                  title="Open Core Logging & Field Borelog Workspace (SPT & Core Runs)"
+                >
+                  <span>Open</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsFirstOpening(false);
+                    setIsCoreLoggingOpen(true);
+                  }}
+                  className="px-3 py-1.5 rounded-lg font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-[0_8px_24px_-4px_rgba(0,0,0,0.28)] transition-all cursor-pointer border-2 shrink-0 active:scale-95"
+                  style={{
+                    backgroundColor: palette.isLightBg ? '#0F172A' : '#FFFFFF',
+                    borderColor: palette.accentHex,
+                    color: palette.isLightBg ? '#FFFFFF' : '#000000',
+                  }}
+                  title="Resume Active Core Logging & Field Borelog Session"
+                >
+                  <Play
+                    className="w-3.5 h-3.5 shrink-0"
+                    style={{
+                      color: palette.isLightBg ? palette.accentHex : palette.primaryHex,
+                      fill: palette.isLightBg ? palette.accentHex : palette.primaryHex,
+                    }}
+                  />
+                  <span>Resume</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 4. Tunnel Monitoring & Geotechnical Instrumentation */}
           <div
             className="w-full bg-white/95 rounded-xl border-2 shadow-[0_8px_20px_-4px_rgba(0,0,0,0.18)] p-2.5 transition-colors"
             style={{

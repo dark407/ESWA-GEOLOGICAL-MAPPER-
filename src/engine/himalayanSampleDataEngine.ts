@@ -49,6 +49,7 @@ import {
 import {
   calculateRunMetrics,
   calculateSptNValue,
+  createFieldBorelogReferenceExample,
   type BoreholeRecord,
   type CoreRunRecord,
   type SptSampleRecord,
@@ -3016,14 +3017,15 @@ export function buildHimalayanCoreBoreholes(mode: IndustryMode): BoreholeRecord[
     updatedAt: nowIso,
   };
 
-  return [natmBh80, natmBh65];
+  const refPhotoBorehole2 = createFieldBorelogReferenceExample();
+  return [refPhotoBorehole2, natmBh65, natmBh80];
 }
 
 export function seedHimalayanCoreLogsIfEmpty(mode: IndustryMode, force = false): BoreholeRecord[] {
   const storageKey = `eswa_core_logs_${mode}`;
   const activeKey = `eswa_active_borehole_id_${mode}`;
   const flagKey = `${HIMALAYAN_SEED_FLAG_PREFIX}CORE_${mode}`;
-  const builtInIds = new Set(['bh-natm-him-80', 'bh-natm-him-65-spt', 'bh-tbm-him-75', 'bh-min-him-75', 'bh-surf-him-60']);
+  const builtInIds = new Set(['bh-field-borelog-sample-02', 'bh-natm-him-80', 'bh-natm-him-65-spt', 'bh-tbm-him-75', 'bh-min-him-75', 'bh-surf-him-60']);
 
   if (!force) {
     try {
