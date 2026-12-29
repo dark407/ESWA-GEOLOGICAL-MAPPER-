@@ -2250,25 +2250,92 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
               <div className="font-black uppercase text-slate-900">
                 Ground–Support Equilibrium
               </div>
-              <div className="text-slate-700 font-mono">
-                p_cr ={' '}
-                <span className="text-amber-700 font-black">
-                  {analysisResult.criticalSupportPressureMpa} MPa
+              <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-slate-700 font-mono text-[11px]">
+                <span>
+                  p_cr ={' '}
+                  <span className="text-amber-700 font-black">
+                    {analysisResult.criticalSupportPressureMpa} MPa
+                  </span>
+                </span>
+                <span>
+                  p_eq ={' '}
+                  <span className="text-emerald-700 font-black">
+                    {analysisResult.femAfter.internalSupportPressureMpa} MPa
+                  </span>
+                </span>
+                <span>
+                  k_s ={' '}
+                  <span className="text-sky-700 font-black">
+                    {analysisResult.supportBreakdown.totalSupportStiffnessMpaPerM.toFixed(1)} MPa/m
+                  </span>
                 </span>
               </div>
-              <div className="text-slate-700 font-mono">
-                p_eq ={' '}
-                <span className="text-emerald-700 font-black">
-                  {analysisResult.femAfter.internalSupportPressureMpa} MPa
-                </span>
-              </div>
+              {analysisResult.supportBreakdown.isSupportConfirmedInstalled ? (
+                <div className="grid grid-cols-2 gap-1 pt-0.5 text-[10px] font-mono">
+                  {analysisResult.supportBreakdown.rockBoltsPressureMpa > 0 && (
+                    <div className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 flex justify-between gap-1">
+                      <span>Bolts</span>
+                      <span className="font-black">
+                        {analysisResult.supportBreakdown.rockBoltsPressureMpa.toFixed(3)} MPa
+                      </span>
+                    </div>
+                  )}
+                  {analysisResult.supportBreakdown.spotBoltsPressureMpa > 0 && (
+                    <div className="px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-900 flex justify-between gap-1">
+                      <span>Spot</span>
+                      <span className="font-black">
+                        {analysisResult.supportBreakdown.spotBoltsPressureMpa.toFixed(3)} MPa
+                      </span>
+                    </div>
+                  )}
+                  {analysisResult.supportBreakdown.shotcretePressureMpa > 0 && (
+                    <div className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-900 flex justify-between gap-1">
+                      <span>
+                        Shotcrete{' '}
+                        {analysisResult.supportBreakdown.shotcreteCrownThicknessMm ??
+                          analysisResult.supportBreakdown.shotcreteThicknessMm}
+                        mm
+                      </span>
+                      <span className="font-black">
+                        {analysisResult.supportBreakdown.shotcretePressureMpa.toFixed(3)} MPa
+                      </span>
+                    </div>
+                  )}
+                  {analysisResult.supportBreakdown.wireMeshRetentionKpa > 0 && (
+                    <div className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-900 flex justify-between gap-1">
+                      <span>Wire Mesh</span>
+                      <span className="font-black">
+                        {analysisResult.supportBreakdown.wireMeshRetentionKpa.toFixed(0)} kPa
+                      </span>
+                    </div>
+                  )}
+                  {analysisResult.supportBreakdown.steelSetOrLatticePressureMpa > 0 && (
+                    <div className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 flex justify-between gap-1">
+                      <span>Ribs/LG</span>
+                      <span className="font-black">
+                        {analysisResult.supportBreakdown.steelSetOrLatticePressureMpa.toFixed(3)} MPa
+                      </span>
+                    </div>
+                  )}
+                  {analysisResult.supportBreakdown.forepolingOrCanopyPressureMpa > 0 && (
+                    <div className="px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-900 flex justify-between gap-1">
+                      <span>Forepoling</span>
+                      <span className="font-black">
+                        {analysisResult.supportBreakdown.forepolingOrCanopyPressureMpa.toFixed(3)} MPa
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="text-amber-700 font-semibold text-[11px]">
+                  No support enabled in Support System
+                </div>
+              )}
               <div
-                className="text-slate-600 font-semibold text-[11px] truncate"
+                className="text-slate-600 font-semibold text-[10px] truncate"
                 title={analysisResult.supportBreakdown.activeSystemsSummary.join(' + ')}
               >
-                {analysisResult.supportBreakdown.activeSystemsSummary.length > 0
-                  ? analysisResult.supportBreakdown.activeSystemsSummary.join(' • ')
-                  : 'No support enabled in Stage 8'}
+                {analysisResult.supportBreakdown.activeSystemsSummary.join(' • ')}
               </div>
             </div>
           </div>
@@ -2670,7 +2737,7 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                       `After Support (pi = ${analysisResult.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)`,
                       analysisResult.supportBreakdown.isSupportConfirmedInstalled
                         ? `u_max = ${analysisResult.femAfter.maxDisplacementMm.toFixed(2)} mm | dp = ${analysisResult.femAfter.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${analysisResult.femAfter.continuumFactorOfSafety.toFixed(2)}${analysisResult.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${analysisResult.minBlockFosAfter.toFixed(2)}` : ''}`
-                        : 'Not Simulated — No Support System Configured in Stage 8'
+                        : 'Not Simulated — No Support System Configured'
                     );
                     drawBoxRow(
                       'Installed ESWA Support',
@@ -2808,7 +2875,7 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                   </div>
                   {!analysisResult.supportBreakdown.isSupportConfirmedInstalled ? (
                     <div className="font-mono mt-1 text-amber-800 font-bold">
-                      Not Simulated — No Support System Configured in Stage 8
+                      Not Simulated — No Support System Configured
                     </div>
                   ) : (
                     <>

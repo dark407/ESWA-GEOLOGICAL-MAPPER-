@@ -1177,15 +1177,23 @@ export function initEnterpriseSecurityShield(): () => void {
   };
 
   // 4. Block unauthorized canvas, image, and proprietary SVG dragging / copying
+  const resolveEventElement = (rawTarget: EventTarget | null): Element | null => {
+    if (!rawTarget) return null;
+    if (rawTarget instanceof Element) return rawTarget;
+    if (rawTarget instanceof Node) return rawTarget.parentElement;
+    return null;
+  };
+
   const handleDragStart = (e: DragEvent) => {
     if (isMasterAdminLoggedIn()) return;
-    const target = e.target as HTMLElement | null;
+    const target = resolveEventElement(e.target);
     if (
       target &&
-      (target.tagName === 'CANVAS' ||
-        target.tagName === 'IMG' ||
-        target.tagName === 'svg' ||
-        target.closest('canvas, svg, .tunnel-face-canvas, .photogrammetry-viewport'))
+      (target.tagName.toUpperCase() === 'CANVAS' ||
+        target.tagName.toUpperCase() === 'IMG' ||
+        target.tagName.toUpperCase() === 'SVG' ||
+        (typeof target.closest === 'function' &&
+          target.closest('canvas, svg, .tunnel-face-canvas, .photogrammetry-viewport')))
     ) {
       e.preventDefault();
       e.stopPropagation();
@@ -1195,12 +1203,13 @@ export function initEnterpriseSecurityShield(): () => void {
 
   const handleSelectStart = (e: Event) => {
     if (isMasterAdminLoggedIn()) return;
-    const target = e.target as HTMLElement | null;
+    const target = resolveEventElement(e.target);
     if (
       target &&
-      (target.tagName === 'CANVAS' ||
-        target.tagName === 'svg' ||
-        target.closest('canvas, svg, .no-select'))
+      (target.tagName.toUpperCase() === 'CANVAS' ||
+        target.tagName.toUpperCase() === 'SVG' ||
+        (typeof target.closest === 'function' &&
+          target.closest('canvas, svg, .no-select')))
     ) {
       e.preventDefault();
       return false;

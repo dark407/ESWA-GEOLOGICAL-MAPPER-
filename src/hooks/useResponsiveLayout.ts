@@ -230,35 +230,11 @@ export function useResponsiveLayout(): ResponsiveLayoutMetrics {
 
     handleImmediateAndTrailingMeasure(false);
 
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const box = entry.contentBoxSize?.[0];
-        const w = box ? Math.round(box.inlineSize) : Math.round(entry.contentRect.width);
-        const h = box ? Math.round(box.blockSize) : Math.round(entry.contentRect.height);
-        if (w > 0 && h > 0) {
-          const dpr = window.devicePixelRatio || 1;
-          const next = computeResponsiveMetrics(w, h, dpr);
-          syncDocumentCssVariables(next);
-          setState((prev) => {
-            const changed =
-              Math.abs(prev.core.viewportWidth - next.viewportWidth) >= 1 ||
-              Math.abs(prev.core.viewportHeight - next.viewportHeight) >= 1 ||
-              Math.abs(prev.core.devicePixelRatio - next.devicePixelRatio) >= 0.01;
-            if (!changed) return prev;
-            return {
-              core: next,
-              layoutRevision: prev.layoutRevision + 1,
-            };
-          });
-          break;
-        }
-      }
+    const ro = new ResizeObserver(() => {
+      handleImmediateAndTrailingMeasure(false);
     });
 
     ro.observe(document.documentElement);
-    if (document.body) {
-      ro.observe(document.body);
-    }
 
     const onWindowResize = () => handleImmediateAndTrailingMeasure(false);
     const onForceRecalc = () => handleImmediateAndTrailingMeasure(true);

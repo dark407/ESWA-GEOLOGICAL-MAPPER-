@@ -54,11 +54,16 @@ import {
 } from '../engine/fieldMappingEngine';
 import {
   computeUnfoldedStripBoxes,
-  FieldMonochromeGeologicalPatterns,
   FieldStructuralFeatureSvgRenderer,
   FieldVeinFoliationBandSvgElement,
   FieldWaterSymbolSvgRenderer,
 } from './FieldMappingCompassAndPatterns';
+import {
+  AlternatingBandStrip2D,
+  buildCanonicalAlternatingLithologyBands2D,
+  buildCanonicalLithologyGlyphs2D,
+  LithologyGlyphSet2D,
+} from '../engine/fieldLithology3DGlyphs';
 import {
   computeVerticalShaftCircumferenceBreakdown,
   getActiveVerticalShaftPanels,
@@ -278,6 +283,7 @@ interface Field3DTunnelCanvasProps {
   alternatingBandMode?: boolean | string;
   alternatingRockIds?: string[];
   alternatingSpacingPx?: number;
+  alternatingAngleDeg?: number;
   selectedWaterCondition: FieldWaterCondition;
   activeGroupingSet: FieldJointGroupingId;
   brushRadius: number;
@@ -575,6 +581,7 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
   alternatingBandMode = false,
   alternatingRockIds = [],
   alternatingSpacingPx = 18,
+  alternatingAngleDeg = -22,
   selectedWaterCondition,
   activeGroupingSet,
   brushRadius,
@@ -2556,21 +2563,48 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
             pts.length >= 3 &&
             Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) < 48;
           const finalPolygon = isClosedLoop ? [...pts, pts[0]] : undefined;
+          const isAltBands =
+            lithologySubMode !== 'erase_area' &&
+            Boolean(alternatingBandMode) &&
+            alternatingRockIds.length >= 2;
+          const altNames = isAltBands
+            ? alternatingRockIds.map((rid) => resolveRockDisplayInfo(rid, rememberedRocksList).name)
+            : undefined;
+          const customRockColor =
+            r.rockCustomColors?.[selectedRockType] || r.rockCustomColors?.[rockMeta.patternId];
+          const currentDensity =
+            r.lithologyDensityByRock?.[selectedRockType] ??
+            r.lithologyDensityByRock?.[rockMeta.patternId] ??
+            r.lithologySymbolDensity ??
+            lithologySymbolDensity;
+          const currentRockAngle =
+            r.lithologyAngleByRock?.[selectedRockType] ??
+            r.lithologyAngleByRock?.[rockMeta.patternId] ??
+            r.lithologyPatternAngle ??
+            0;
           const stroke: FieldLithologyStroke = {
             id,
             panel: run.panel,
             rockType: selectedRockType,
-            rockName: rockMeta.name,
+            rockName: isAltBands ? altNames!.join(' / ') : rockMeta.name,
             rockCode: rockMeta.code,
-            color: rockMeta.color,
-            fillColor: rockMeta.fillColor,
+            color: customRockColor || rockMeta.color,
+            fillColor: customRockColor || rockMeta.fillColor,
+            customColor: customRockColor,
             patternId: rockMeta.patternId,
+            patternAngleDeg: currentRockAngle,
             mode: lithologySubMode === 'erase_area' ? 'lithology_erase' : 'region_fill',
             points: run.points,
             isClosed: isClosedLoop,
             polygon: finalPolygon,
             brushRadius,
-            symbolDensity: r.lithologySymbolDensity ?? lithologySymbolDensity,
+            symbolDensity: currentDensity,
+            alternatingRockIds: isAltBands ? [...alternatingRockIds] : undefined,
+            alternateRockTypes: isAltBands ? [...alternatingRockIds] : undefined,
+            alternatingRockNames: altNames,
+            alternatingSpacingPx: isAltBands ? alternatingSpacingPx : undefined,
+            alternateSpacingPx: isAltBands ? alternatingSpacingPx : undefined,
+            alternateAngleDeg: isAltBands ? alternatingAngleDeg : undefined,
           };
           nextR = {
             ...nextR,
@@ -3201,6 +3235,132 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
     ? ['left_wall', 'crown', 'right_wall', 'shaft_sn', 'face']
     : ['left_wall', 'crown', 'right_wall', 'face'];
 
+  // Per-panel foreshortening metrics so stroke widths scale naturally and symbols fade cleanly near edge-on.
+  const panelPatternBases = (() => {
+    const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+    const map = {} as Record<
+      FieldPanelId,
+      {
+        meanScale: number;
+        strokeScale: number;
+        isDegenerate: boolean;
+        symbolOpacity: number;
+        showLabel: boolean;
+        labelOpacity: number;
+        labelFontSize: number;
+      }
+    >;
+
+    allPanels.forEach((pid) => {
+      const geom = getPanelGeom(pid);
+      const cx = geom.boxX + geom.boxW * 0.5;
+      const cy = geom.boxY + geom.boxH * 0.5;
+      const delta = Math.max(4, Math.min(geom.boxW, geom.boxH) * 0.08);
+      const p0 = panelPointTo3DSvg(pid, { x: cx, y: cy });
+      const pU = panelPointTo3DSvg(pid, { x: cx + delta, y: cy });
+      const pV = panelPointTo3DSvg(pid, { x: cx, y: cy + delta });
+
+      const a = (pU.x - p0.x) / delta;
+      const b = (pU.y - p0.y) / delta;
+      const c = (pV.x - p0.x) / delta;
+      const d = (pV.y - p0.y) / delta;
+
+      const scaleU = Math.hypot(a, b);
+      const scaleV = Math.hypot(c, d);
+      const meanScale = (scaleU + scaleV) * 0.5;
+      const det = a * d - b * c;
+      const sinAngle = scaleU > 1e-5 && scaleV > 1e-5 ? Math.min(1, Math.abs(det) / (scaleU * scaleV)) : 0;
+      const axisRatio =
+        Math.max(scaleU, scaleV) > 1e-5 ? Math.min(scaleU, scaleV) / Math.max(scaleU, scaleV) : 0;
+      const foreshorten = Math.min(axisRatio, sinAngle);
+      const isDegenerate =
+        !Number.isFinite(det) ||
+        Math.min(scaleU, scaleV) < 0.03 ||
+        sinAngle < 0.03 ||
+        Math.abs(det) < 1e-5;
+
+      const symbolRamp = clamp01((foreshorten - 0.04) / 0.14);
+      const labelRamp = clamp01((foreshorten - 0.18) / 0.2);
+
+      map[pid] = {
+        meanScale,
+        strokeScale: Math.max(0.28, Math.min(1.8, meanScale)),
+        isDegenerate,
+        symbolOpacity: isDegenerate ? 0 : Number((0.94 * symbolRamp).toFixed(3)),
+        showLabel: !isDegenerate && foreshorten >= 0.18,
+        labelOpacity: isDegenerate ? 0 : Number(labelRamp.toFixed(3)),
+        labelFontSize: Number(Math.max(6.5, Math.min(11, 8.5 * Math.max(0.78, Math.min(1.25, meanScale)))).toFixed(1)),
+      };
+    });
+
+    return map;
+  })();
+
+  // Cache canonical 2D lithology glyphs & alternating band strips per stroke so 3D rotation
+  // only projects existing vertices through `panelPointTo3DSvg` — giving true non-linear perspective
+  // lock with ZERO sliding/drift.
+  const { canonicalLithGlyphMap, canonicalAltBandsMap } = useMemo(() => {
+    const out = new Map<string, LithologyGlyphSet2D>();
+    const altOut = new Map<string, AlternatingBandStrip2D[]>();
+    const baseDensity = activeRound.lithologySymbolDensity ?? lithologySymbolDensity;
+    activeRound.lithologyStrokes.forEach((st) => {
+      if (
+        st.mode === 'lithology_erase' ||
+        st.mode === 'vein_band' ||
+        st.mode === 'foliation_plane' ||
+        st.points.length < 1
+      ) {
+        return;
+      }
+      const altRocks =
+        st.alternatingRockIds && st.alternatingRockIds.length >= 2
+          ? st.alternatingRockIds
+          : st.alternateRockTypes && st.alternateRockTypes.length >= 2
+            ? st.alternateRockTypes
+            : null;
+      if (altRocks) {
+        const rockDefs = altRocks.slice(0, 3).map((rid) => {
+          const rm = resolveRockDisplayInfo(rid, rememberedRocksList);
+          const pid = rm.patternId || 'quartzite';
+          const dens =
+            activeRound.lithologyDensityByRock?.[rid] ??
+            activeRound.lithologyDensityByRock?.[pid] ??
+            st.symbolDensity ??
+            baseDensity;
+          return { rockId: rid, patId: pid, density: dens };
+        });
+        const spacing = st.alternatingSpacingPx ?? st.alternateSpacingPx ?? 18;
+        const angle = st.alternateAngleDeg ?? st.patternAngleDeg ?? alternatingAngleDeg ?? -22;
+        altOut.set(st.id, buildCanonicalAlternatingLithologyBands2D(st, rockDefs, spacing, angle));
+        return;
+      }
+      const rockMeta = resolveRockDisplayInfo(st.rockType, rememberedRocksList);
+      const patId = st.patternId || rockMeta.patternId || 'quartzite';
+      const dens =
+        st.symbolDensity ??
+        activeRound.lithologyDensityByRock?.[st.rockType] ??
+        activeRound.lithologyDensityByRock?.[patId] ??
+        baseDensity;
+      const ang =
+        st.patternAngleDeg ??
+        activeRound.lithologyAngleByRock?.[st.rockType] ??
+        activeRound.lithologyAngleByRock?.[patId] ??
+        activeRound.lithologyPatternAngle ??
+        0;
+      out.set(st.id, buildCanonicalLithologyGlyphs2D(st, patId, dens, ang));
+    });
+    return { canonicalLithGlyphMap: out, canonicalAltBandsMap: altOut };
+  }, [
+    activeRound.lithologyStrokes,
+    activeRound.lithologySymbolDensity,
+    activeRound.lithologyDensityByRock,
+    activeRound.lithologyAngleByRock,
+    activeRound.lithologyPatternAngle,
+    lithologySymbolDensity,
+    alternatingAngleDeg,
+    rememberedRocksList,
+  ]);
+
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-1 overflow-hidden">
       {/* Compact 3D Control Bar: 3D Tunnel Orbit | Inside Tunnel View (360° Look) | 3D↔2D Fold */}
@@ -3622,22 +3782,8 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
           }}
           className="w-full h-full touch-none select-none"
         >
-          {/* SVG Defs: 2D Monochrome Geological Patterns + Strict 3D Surface ClipPaths + Lithology Erase Masks */}
+          {/* SVG Defs: Strict 3D Surface ClipPaths + Excavation Hatch + Lithology Erase Masks */}
           <defs>
-            <FieldMonochromeGeologicalPatterns
-              prefix="fpat"
-              colorMode={activeRound.reportColorMode ?? 'color'}
-              symbolDensity={activeRound.lithologySymbolDensity ?? lithologySymbolDensity}
-              symbolDensityByPattern={activeRound.lithologyDensityByRock}
-              symbolAngleByPattern={activeRound.lithologyAngleByRock}
-              lithologyPatternAngle={activeRound.lithologyPatternAngle}
-              alternatingStrokes={activeRound.lithologyStrokes.filter(
-                (s) =>
-                  (s.alternatingRockIds && s.alternatingRockIds.length >= 2) ||
-                  (s.alternateRockTypes && s.alternateRockTypes.length >= 2)
-              )}
-              bandSymbolDensity={activeRound.veinBandSymbolDensity ?? veinBandSymbolDensity}
-            />
             {surfaceMeshes.panelStrips.map((strip) => (
               <clipPath key={`clip-3d-${strip.panelId}`} id={`clip-3d-${strip.panelId}`}>
                 <polygon points={strip.polyPts} />
@@ -3659,16 +3805,24 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
 
             {/* Per-Panel Lithology Erase Masks so `lithology_erase` carves clean holes without blocking background */}
             {allPanels.map((pid) => {
+              const basis = panelPatternBases[pid];
               const eraseStrokes = activeRound.lithologyStrokes.filter(
-                (s) => s.panel === pid && s.mode === 'lithology_erase' && s.points.length >= 2
+                (s) => s.panel === pid && s.mode === 'lithology_erase' && s.points.length >= 1
               );
               return (
                 <mask key={`mask-3d-lith-${pid}`} id={`mask-3d-lith-${pid}`}>
                   <rect x="-1000" y="-1000" width="3000" height="3000" fill="#ffffff" />
                   {eraseStrokes.map((er) => {
-                    const mapped3D = er.points.map((p) => panelPointTo3DSvg(er.panel, p));
-                    const dPath = buildSmoothSvgPath(mapped3D);
-                    const sw = Math.max(20, Math.round((er.brushRadius || 28) * 1.7));
+                    const denseEr = resamplePanelPointsFor3D(er.points, er.panel, er.lineMode);
+                    const mapped3D = denseEr.map((p) => panelPointTo3DSvg(er.panel, p));
+                    const dPath =
+                      mapped3D.length === 1
+                        ? `M${mapped3D[0].x.toFixed(1)} ${mapped3D[0].y.toFixed(1)}L${(mapped3D[0].x + 0.1).toFixed(2)} ${mapped3D[0].y.toFixed(1)}`
+                        : buildSmoothSvgPath(mapped3D);
+                    const sw = Math.max(
+                      6,
+                      Math.round((er.brushRadius || 28) * 1.7 * (basis?.strokeScale ?? 1))
+                    );
                     return (
                       <path
                         key={`m-er-${er.id}`}
@@ -3684,6 +3838,56 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
                 </mask>
               );
             })}
+
+            {/* Per-Stroke Masks for Alternating Lithology Bands so band fill strips stay razor-sharp to brush edges */}
+            {activeRound.lithologyStrokes
+              .filter(
+                (s) =>
+                  s.mode !== 'lithology_erase' &&
+                  s.mode !== 'vein_band' &&
+                  s.mode !== 'foliation_plane' &&
+                  s.points.length >= 1 &&
+                  canonicalAltBandsMap.has(s.id)
+              )
+              .map((st) => {
+                const basis = panelPatternBases[st.panel];
+                const strokeScale = basis?.strokeScale ?? 1;
+                const densePts = resamplePanelPointsFor3D(st.points, st.panel, st.lineMode);
+                const mapped3D = densePts.map((p) => panelPointTo3DSvg(st.panel, p));
+                const dPath =
+                  mapped3D.length === 1
+                    ? `M${mapped3D[0].x.toFixed(1)} ${mapped3D[0].y.toFixed(1)}L${(mapped3D[0].x + 0.1).toFixed(2)} ${mapped3D[0].y.toFixed(1)}`
+                    : buildSmoothSvgPath(mapped3D);
+                const sw = Math.max(6, Math.round((st.brushRadius || 28) * 1.7 * strokeScale));
+                const isStrokeClosed = Boolean(
+                  st.isClosed ||
+                    (st.polygon && st.polygon.length >= 3) ||
+                    (mapped3D.length >= 3 &&
+                      Math.hypot(
+                        mapped3D[0].x - mapped3D[mapped3D.length - 1].x,
+                        mapped3D[0].y - mapped3D[mapped3D.length - 1].y
+                      ) < Math.max(18, 48 * strokeScale))
+                );
+                const closedD = isStrokeClosed
+                  ? dPath.endsWith('Z') || dPath.endsWith('z')
+                    ? dPath
+                    : `${dPath} Z`
+                  : dPath;
+                return (
+                  <mask key={`mask-3d-alt-${st.id}`} id={`mask-3d-alt-${st.id}`}>
+                    <rect x="-1000" y="-1000" width="3000" height="3000" fill="#000000" />
+                    {isStrokeClosed && <path d={closedD} fill="#ffffff" stroke="none" />}
+                    <path
+                      d={dPath}
+                      fill="none"
+                      stroke="#ffffff"
+                      strokeWidth={sw}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </mask>
+                );
+              })}
           </defs>
 
           {/* =====================================================================
@@ -3726,9 +3930,87 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
                 s.mode !== 'lithology_erase' &&
                 s.mode !== 'vein_band' &&
                 s.mode !== 'foliation_plane' &&
-                s.points.length >= 2
+                s.points.length >= 1
             );
             if (panelLithFills.length === 0) return null;
+            const basis = panelPatternBases[pid];
+            const isColorMode = (activeRound.reportColorMode ?? 'color') === 'color';
+            const strokeScale = basis?.strokeScale ?? 1;
+
+            const resolveLithFillColor = (
+              rockId: string,
+              patId: string,
+              strokeCustom?: string,
+              strokeFill?: string
+            ): string => {
+              if (!isColorMode) return '#ffffff';
+              const meta = resolveRockDisplayInfo(rockId, rememberedRocksList);
+              return (
+                strokeCustom ||
+                activeRound.rockCustomColors?.[rockId] ||
+                activeRound.rockCustomColors?.[patId] ||
+                strokeFill ||
+                meta.colorTint ||
+                meta.fillColor ||
+                '#fef9c3'
+              );
+            };
+
+            const getStrokeLabelKey = (st: FieldLithologyStroke): string => {
+              const altRocks =
+                st.alternatingRockIds && st.alternatingRockIds.length >= 2
+                  ? st.alternatingRockIds
+                  : st.alternateRockTypes && st.alternateRockTypes.length >= 2
+                    ? st.alternateRockTypes
+                    : null;
+              return altRocks ? `alt:${altRocks.join('|')}` : st.rockType;
+            };
+
+            // Pick a single representative stroke per rockType (or alternating combo) on this panel so badges never pile up.
+            const bestLabelStrokeByRock = new Map<string, { strokeId: string; score: number }>();
+            panelLithFills.forEach((st) => {
+              let len = 0;
+              for (let i = 1; i < st.points.length; i++) {
+                len += Math.hypot(
+                  st.points[i].x - st.points[i - 1].x,
+                  st.points[i].y - st.points[i - 1].y
+                );
+              }
+              const score = len + (st.isClosed || (st.polygon && st.polygon.length >= 3) ? 500 : 0);
+              const lKey = getStrokeLabelKey(st);
+              const prev = bestLabelStrokeByRock.get(lKey);
+              if (!prev || score > prev.score) {
+                bestLabelStrokeByRock.set(lKey, { strokeId: st.id, score });
+              }
+            });
+
+            const projectGlyphPaths = (glyphSet: LithologyGlyphSet2D) => {
+              const lineParts: string[] = [];
+              for (let i = 0; i < glyphSet.polylines.length; i++) {
+                const pl = glyphSet.polylines[i];
+                if (pl.length < 2) continue;
+                let segStr = '';
+                for (let k = 0; k < pl.length; k++) {
+                  const pr = panelPointTo3DSvg(pid, pl[k]);
+                  segStr += `${k === 0 ? 'M' : 'L'}${pr.x.toFixed(1)} ${pr.y.toFixed(1)}`;
+                }
+                lineParts.push(segStr);
+              }
+              const dotParts: string[] = [];
+              for (let i = 0; i < glyphSet.dots.length; i++) {
+                const pr = panelPointTo3DSvg(pid, glyphSet.dots[i]);
+                dotParts.push(
+                  `M${pr.x.toFixed(1)} ${pr.y.toFixed(1)}L${(pr.x + 0.05).toFixed(2)} ${pr.y.toFixed(1)}`
+                );
+              }
+              const hollowPts = glyphSet.hollowDots.map((hd) => panelPointTo3DSvg(pid, hd));
+              return {
+                lineD: lineParts.join(' '),
+                dotD: dotParts.join(' '),
+                hollowPts,
+              };
+            };
+
             return (
               <g
                 key={`3d-lith-layer-${pid}`}
@@ -3737,23 +4019,30 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
                 pointerEvents="none"
               >
                 {panelLithFills.map((st) => {
-                  const mapped3D = st.points.map((p) => panelPointTo3DSvg(st.panel, p));
-                  const dPath = buildSmoothSvgPath(mapped3D);
+                  const densePts = resamplePanelPointsFor3D(st.points, st.panel, st.lineMode);
+                  const mapped3D = densePts.map((p) => panelPointTo3DSvg(st.panel, p));
+                  const dPath =
+                    mapped3D.length === 1
+                      ? `M${mapped3D[0].x.toFixed(1)} ${mapped3D[0].y.toFixed(1)}L${(mapped3D[0].x + 0.1).toFixed(2)} ${mapped3D[0].y.toFixed(1)}`
+                      : buildSmoothSvgPath(mapped3D);
                   const rockMeta = resolveRockDisplayInfo(st.rockType, rememberedRocksList);
-                  const patId = st.patternId || rockMeta.patternId;
-                  const midPt = mapped3D[Math.floor(mapped3D.length / 2)];
-                  const sw = Math.max(20, Math.round((st.brushRadius || 28) * 1.7));
-                  const isColorMode = (activeRound.reportColorMode ?? 'color') === 'color';
-                  const bgStrokeCol = isColorMode ? rockMeta.colorTint || '#fef9c3' : '#ffffff';
+                  const patId = st.patternId || rockMeta.patternId || 'quartzite';
+                  const bgStrokeCol = resolveLithFillColor(
+                    st.rockType,
+                    patId,
+                    st.customColor,
+                    st.fillColor
+                  );
+                  const sw = Math.max(6, Math.round((st.brushRadius || 28) * 1.7 * strokeScale));
 
                   const isStrokeClosed = Boolean(
                     st.isClosed ||
-                    (st.polygon && st.polygon.length >= 3) ||
-                    (mapped3D.length >= 3 &&
-                      Math.hypot(
-                        mapped3D[0].x - mapped3D[mapped3D.length - 1].x,
-                        mapped3D[0].y - mapped3D[mapped3D.length - 1].y
-                      ) < 48)
+                      (st.polygon && st.polygon.length >= 3) ||
+                      (mapped3D.length >= 3 &&
+                        Math.hypot(
+                          mapped3D[0].x - mapped3D[mapped3D.length - 1].x,
+                          mapped3D[0].y - mapped3D[mapped3D.length - 1].y
+                        ) < Math.max(18, 48 * strokeScale))
                   );
                   const closedD = isStrokeClosed
                     ? dPath.endsWith('Z') || dPath.endsWith('z')
@@ -3761,23 +4050,187 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
                       : `${dPath} Z`
                     : dPath;
 
+                  const altBands = canonicalAltBandsMap.get(st.id);
+                  const showAltSymbols = Boolean(
+                    altBands && basis && !basis.isDegenerate && basis.symbolOpacity > 0.04
+                  );
+
+                  if (altBands) {
+                    const altLabelKey = getStrokeLabelKey(st);
+                    const altCodes = altBands
+                      .map((b) => resolveRockDisplayInfo(b.rockId, rememberedRocksList).code)
+                      .join('/');
+                    const anchorSrc2D =
+                      altBands[0]?.glyphs.anchor2D || st.points[Math.floor(st.points.length / 2)];
+                    const altAnchor3D =
+                      anchorSrc2D &&
+                      basis?.showLabel &&
+                      bestLabelStrokeByRock.get(altLabelKey)?.strokeId === st.id
+                        ? panelPointTo3DSvg(pid, anchorSrc2D)
+                        : null;
+                    const divDash = `${Math.max(2.5, 6.5 * strokeScale).toFixed(1)} ${Math.max(1.8, 3.8 * strokeScale).toFixed(1)}`;
+                    const divWidth = Math.max(0.55, Math.min(1.6, 0.9 * Math.max(0.5, Math.min(1.25, strokeScale))));
+
+                    return (
+                      <g key={`3d-lith-alt-${st.id}`}>
+                        <g mask={`url(#mask-3d-alt-${st.id})`}>
+                          {/* Fallback base fill under band strips to guarantee zero sub-pixel seams */}
+                          {isStrokeClosed && (
+                            <path d={closedD} fill={bgStrokeCol} fillOpacity={0.92} stroke="none" />
+                          )}
+                          <path
+                            d={dPath}
+                            fill="none"
+                            stroke={bgStrokeCol}
+                            strokeWidth={sw}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            opacity={0.92}
+                          />
+
+                          {/* Exact 3D-projected alternating rock band fills, bedding dividers, and per-band IS 7422 glyphs */}
+                          {altBands.map((band) => {
+                            const bandColor = resolveLithFillColor(band.rockId, band.patId);
+                            const bandFillPath = band.fillPolys
+                              .filter((pl) => pl.length >= 3)
+                              .map((pl) =>
+                                pl
+                                  .map((pt, k) => {
+                                    const pr = panelPointTo3DSvg(pid, pt);
+                                    return `${k === 0 ? 'M' : 'L'}${pr.x.toFixed(1)} ${pr.y.toFixed(1)}`;
+                                  })
+                                  .join('') + 'Z'
+                              )
+                              .join(' ');
+                            const dividerPath = band.dividerLines
+                              .filter((dl) => dl.length >= 2)
+                              .map((dl) =>
+                                dl
+                                  .map((pt, k) => {
+                                    const pr = panelPointTo3DSvg(pid, pt);
+                                    return `${k === 0 ? 'M' : 'L'}${pr.x.toFixed(1)} ${pr.y.toFixed(1)}`;
+                                  })
+                                  .join('')
+                              )
+                              .join(' ');
+                            const proj = showAltSymbols ? projectGlyphPaths(band.glyphs) : null;
+                            const scaledLineW = Math.max(
+                              0.55,
+                              Math.min(2.2, band.glyphs.lineWidth * Math.max(0.45, Math.min(1.4, strokeScale)))
+                            );
+                            const scaledDotDiam = Math.max(
+                              1.2,
+                              Math.min(4.8, band.glyphs.dotRadius * 2 * Math.max(0.45, Math.min(1.4, strokeScale)))
+                            );
+                            const hollowR = Math.max(
+                              1.1,
+                              Math.min(2.8, band.glyphs.dotRadius * 1.15 * Math.max(0.45, Math.min(1.4, strokeScale)))
+                            );
+                            return (
+                              <g key={`alt-band-${st.id}-${band.bandIndex}`}>
+                                {bandFillPath && (
+                                  <path d={bandFillPath} fill={bandColor} fillOpacity={0.94} stroke="none" />
+                                )}
+                                {dividerPath && (
+                                  <path
+                                    d={dividerPath}
+                                    fill="none"
+                                    stroke="#334155"
+                                    strokeWidth={divWidth}
+                                    strokeDasharray={divDash}
+                                    opacity={0.78}
+                                  />
+                                )}
+                                {proj?.lineD && (
+                                  <path
+                                    d={proj.lineD}
+                                    fill="none"
+                                    stroke="#0f172a"
+                                    strokeWidth={scaledLineW}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    opacity={basis.symbolOpacity}
+                                  />
+                                )}
+                                {proj?.dotD && (
+                                  <path
+                                    d={proj.dotD}
+                                    fill="none"
+                                    stroke="#0f172a"
+                                    strokeWidth={scaledDotDiam}
+                                    strokeLinecap="round"
+                                    opacity={basis.symbolOpacity}
+                                  />
+                                )}
+                                {proj && proj.hollowPts.length > 0 && (
+                                  <g
+                                    fill="none"
+                                    stroke="#0f172a"
+                                    strokeWidth={Math.max(0.55, scaledLineW * 0.85)}
+                                    opacity={basis.symbolOpacity}
+                                  >
+                                    {proj.hollowPts.map((hp, hi) => (
+                                      <circle key={`ahd-${hi}`} cx={hp.x.toFixed(1)} cy={hp.y.toFixed(1)} r={hollowR} />
+                                    ))}
+                                  </g>
+                                )}
+                              </g>
+                            );
+                          })}
+                        </g>
+                        {altAnchor3D && (
+                          <text
+                            x={altAnchor3D.x}
+                            y={altAnchor3D.y + 3}
+                            textAnchor="middle"
+                            fontSize={basis.labelFontSize}
+                            fontWeight="900"
+                            fontFamily="IBM Plex Mono, monospace"
+                            fill="#0f172a"
+                            stroke="#ffffff"
+                            strokeWidth="2.4"
+                            paintOrder="stroke"
+                            opacity={basis.labelOpacity}
+                          >
+                            {altCodes}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  }
+
+                  const glyphs = canonicalLithGlyphMap.get(st.id);
+                  const showSymbols = Boolean(
+                    glyphs && basis && !basis.isDegenerate && basis.symbolOpacity > 0.04
+                  );
+                  const proj = showSymbols && glyphs ? projectGlyphPaths(glyphs) : null;
+
+                  const anchor3D =
+                    glyphs &&
+                    basis?.showLabel &&
+                    bestLabelStrokeByRock.get(st.rockType)?.strokeId === st.id
+                      ? panelPointTo3DSvg(pid, glyphs.anchor2D)
+                      : null;
+
+                  const scaledLineW = glyphs
+                    ? Math.max(0.55, Math.min(2.2, glyphs.lineWidth * Math.max(0.45, Math.min(1.4, strokeScale))))
+                    : 1.0;
+                  const scaledDotDiam = glyphs
+                    ? Math.max(1.2, Math.min(4.8, glyphs.dotRadius * 2 * Math.max(0.45, Math.min(1.4, strokeScale))))
+                    : 2.2;
+                  const hollowR = glyphs
+                    ? Math.max(1.1, Math.min(2.8, glyphs.dotRadius * 1.15 * Math.max(0.45, Math.min(1.4, strokeScale))))
+                    : 1.6;
+
                   return (
                     <g key={`3d-lith-${st.id}`}>
                       {isStrokeClosed && (
-                        <>
-                          <path
-                            d={closedD}
-                            fill={bgStrokeCol}
-                            fillOpacity={0.88}
-                            stroke="none"
-                          />
-                          <path
-                            d={closedD}
-                            fill={`url(#fpat-${patId})`}
-                            fillOpacity={0.92}
-                            stroke="none"
-                          />
-                        </>
+                        <path
+                          d={closedD}
+                          fill={bgStrokeCol}
+                          fillOpacity={0.92}
+                          stroke="none"
+                        />
                       )}
                       <path
                         d={dPath}
@@ -3786,28 +4239,54 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
                         strokeWidth={sw}
                         strokeLinecap="round"
                         strokeLinejoin="round"
+                        opacity={0.94}
                       />
-                      <path
-                        d={dPath}
-                        fill="none"
-                        stroke={`url(#fpat-${patId})`}
-                        strokeWidth={sw}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        opacity={0.95}
-                      />
-                      {midPt && (
+                      {proj?.lineD && (
+                        <path
+                          d={proj.lineD}
+                          fill="none"
+                          stroke="#0f172a"
+                          strokeWidth={scaledLineW}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          opacity={basis.symbolOpacity}
+                        />
+                      )}
+                      {proj?.dotD && (
+                        <path
+                          d={proj.dotD}
+                          fill="none"
+                          stroke="#0f172a"
+                          strokeWidth={scaledDotDiam}
+                          strokeLinecap="round"
+                          opacity={basis.symbolOpacity}
+                        />
+                      )}
+                      {proj && proj.hollowPts.length > 0 && (
+                        <g
+                          fill="none"
+                          stroke="#0f172a"
+                          strokeWidth={Math.max(0.55, scaledLineW * 0.85)}
+                          opacity={basis.symbolOpacity}
+                        >
+                          {proj.hollowPts.map((hp, hi) => (
+                            <circle key={`hd-${hi}`} cx={hp.x.toFixed(1)} cy={hp.y.toFixed(1)} r={hollowR} />
+                          ))}
+                        </g>
+                      )}
+                      {anchor3D && (
                         <text
-                          x={midPt.x}
-                          y={midPt.y + 3}
+                          x={anchor3D.x}
+                          y={anchor3D.y + 3}
                           textAnchor="middle"
-                          fontSize="8.5"
+                          fontSize={basis.labelFontSize}
                           fontWeight="900"
                           fontFamily="IBM Plex Mono, monospace"
                           fill="#0f172a"
                           stroke="#ffffff"
                           strokeWidth="2.4"
                           paintOrder="stroke"
+                          opacity={basis.labelOpacity}
                         >
                           {rockMeta.code}
                         </text>
@@ -4935,30 +5414,301 @@ export const Field3DTunnelCanvas: React.FC<Field3DTunnelCanvasProps> = React.mem
               if (activeTool === '1_lithology') {
                 const rockMeta = resolveRockDisplayInfo(selectedRockType, rememberedRocksList);
                 const isColorMode = (activeRound.reportColorMode ?? 'color') === 'color';
-                const bgStrokeCol = isColorMode ? rockMeta.colorTint || '#fef9c3' : '#ffffff';
+                const resolvePrevColor = (rid: string, pat: string): string => {
+                  if (!isColorMode) return '#ffffff';
+                  const m = resolveRockDisplayInfo(rid, rememberedRocksList);
+                  return (
+                    activeRound.rockCustomColors?.[rid] ||
+                    activeRound.rockCustomColors?.[pat] ||
+                    m.colorTint ||
+                    m.fillColor ||
+                    '#fef9c3'
+                  );
+                };
+                const bgStrokeCol = resolvePrevColor(selectedRockType, rockMeta.patternId);
+                const previewPanel = liveStrokeSamples[0].panel;
+                const basis = panelPatternBases[previewPanel];
+                const baseDensity = activeRound.lithologySymbolDensity ?? lithologySymbolDensity;
+                const dens =
+                  activeRound.lithologyDensityByRock?.[selectedRockType] ??
+                  activeRound.lithologyDensityByRock?.[rockMeta.patternId] ??
+                  baseDensity;
+                const ang =
+                  activeRound.lithologyAngleByRock?.[selectedRockType] ??
+                  activeRound.lithologyAngleByRock?.[rockMeta.patternId] ??
+                  activeRound.lithologyPatternAngle ??
+                  0;
+                const previewScale = basis?.strokeScale ?? 1;
+                const previewDiam = Math.max(8, Math.round(brushDiameter3D * previewScale));
+                const previewRad = Math.max(4, Math.round(brushRadius3D * previewScale));
+                const isLiveAlt =
+                  Boolean(alternatingBandMode) &&
+                  alternatingRockIds.length >= 2 &&
+                  liveStrokeSamples.length >= 2;
+                const showPreviewSyms = Boolean(
+                  basis && !basis.isDegenerate && basis.symbolOpacity > 0.04 && liveStrokeSamples.length >= 1
+                );
+
+                if (isLiveAlt && showPreviewSyms) {
+                  const altDefs = alternatingRockIds.slice(0, 3).map((rid) => {
+                    const rm = resolveRockDisplayInfo(rid, rememberedRocksList);
+                    const pid = rm.patternId || 'quartzite';
+                    const d =
+                      activeRound.lithologyDensityByRock?.[rid] ??
+                      activeRound.lithologyDensityByRock?.[pid] ??
+                      baseDensity;
+                    return { rockId: rid, patId: pid, density: d };
+                  });
+                  const previewAltBands = buildCanonicalAlternatingLithologyBands2D(
+                    {
+                      points: liveStrokeSamples.map((s) => s.panelPt),
+                      brushRadius: Math.max(12, Math.round(brushRadius3D / 0.85)),
+                    },
+                    altDefs,
+                    alternatingSpacingPx,
+                    alternatingAngleDeg
+                  );
+                  const divDash = `${Math.max(2.5, 6.5 * previewScale).toFixed(1)} ${Math.max(1.8, 3.8 * previewScale).toFixed(1)}`;
+                  const divWidth = Math.max(0.55, Math.min(1.6, 0.9 * Math.max(0.5, Math.min(1.25, previewScale))));
+                  return (
+                    <g pointerEvents="none">
+                      <defs>
+                        <mask id="mask-3d-alt-live-preview">
+                          <rect x="-1000" y="-1000" width="3000" height="3000" fill="#000000" />
+                          <path
+                            d={livePathD}
+                            fill="none"
+                            stroke="#ffffff"
+                            strokeWidth={previewDiam}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </mask>
+                      </defs>
+                      <g mask="url(#mask-3d-alt-live-preview)">
+                        <path
+                          d={livePathD}
+                          fill="none"
+                          stroke={bgStrokeCol}
+                          strokeWidth={previewDiam}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        {previewAltBands.map((band) => {
+                          const bandColor = resolvePrevColor(band.rockId, band.patId);
+                          const bFill = band.fillPolys
+                            .filter((pl) => pl.length >= 3)
+                            .map((pl) =>
+                              pl
+                                .map((pt, k) => {
+                                  const pr = panelPointTo3DSvg(previewPanel, pt);
+                                  return `${k === 0 ? 'M' : 'L'}${pr.x.toFixed(1)} ${pr.y.toFixed(1)}`;
+                                })
+                                .join('') + 'Z'
+                            )
+                            .join(' ');
+                          const bDiv = band.dividerLines
+                            .filter((dl) => dl.length >= 2)
+                            .map((dl) =>
+                              dl
+                                .map((pt, k) => {
+                                  const pr = panelPointTo3DSvg(previewPanel, pt);
+                                  return `${k === 0 ? 'M' : 'L'}${pr.x.toFixed(1)} ${pr.y.toFixed(1)}`;
+                                })
+                                .join('')
+                            )
+                            .join(' ');
+                          const bLine = band.glyphs.polylines
+                            .filter((pl) => pl.length >= 2)
+                            .map((pl) =>
+                              pl
+                                .map((pt, k) => {
+                                  const pr = panelPointTo3DSvg(previewPanel, pt);
+                                  return `${k === 0 ? 'M' : 'L'}${pr.x.toFixed(1)} ${pr.y.toFixed(1)}`;
+                                })
+                                .join('')
+                            )
+                            .join(' ');
+                          const bDot = band.glyphs.dots
+                            .map((pt) => {
+                              const pr = panelPointTo3DSvg(previewPanel, pt);
+                              return `M${pr.x.toFixed(1)} ${pr.y.toFixed(1)}L${(pr.x + 0.05).toFixed(2)} ${pr.y.toFixed(1)}`;
+                            })
+                            .join(' ');
+                          const bHollow = band.glyphs.hollowDots.map((pt) =>
+                            panelPointTo3DSvg(previewPanel, pt)
+                          );
+                          const lw = Math.max(
+                            0.55,
+                            Math.min(2.2, band.glyphs.lineWidth * Math.max(0.45, Math.min(1.4, previewScale)))
+                          );
+                          const dd = Math.max(
+                            1.2,
+                            Math.min(4.8, band.glyphs.dotRadius * 2 * Math.max(0.45, Math.min(1.4, previewScale)))
+                          );
+                          const hr = Math.max(
+                            1.1,
+                            Math.min(2.8, band.glyphs.dotRadius * 1.15 * Math.max(0.45, Math.min(1.4, previewScale)))
+                          );
+                          return (
+                            <g key={`live-alt-${band.bandIndex}`}>
+                              {bFill && <path d={bFill} fill={bandColor} fillOpacity={0.94} stroke="none" />}
+                              {bDiv && (
+                                <path
+                                  d={bDiv}
+                                  fill="none"
+                                  stroke="#334155"
+                                  strokeWidth={divWidth}
+                                  strokeDasharray={divDash}
+                                  opacity={0.78}
+                                />
+                              )}
+                              {bLine && (
+                                <path
+                                  d={bLine}
+                                  fill="none"
+                                  stroke="#0f172a"
+                                  strokeWidth={lw}
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  opacity={basis.symbolOpacity}
+                                />
+                              )}
+                              {bDot && (
+                                <path
+                                  d={bDot}
+                                  fill="none"
+                                  stroke="#0f172a"
+                                  strokeWidth={dd}
+                                  strokeLinecap="round"
+                                  opacity={basis.symbolOpacity}
+                                />
+                              )}
+                              {bHollow.length > 0 && (
+                                <g
+                                  fill="none"
+                                  stroke="#0f172a"
+                                  strokeWidth={Math.max(0.55, lw * 0.85)}
+                                  opacity={basis.symbolOpacity}
+                                >
+                                  {bHollow.map((hp, hi) => (
+                                    <circle key={`lhd-${hi}`} cx={hp.x.toFixed(1)} cy={hp.y.toFixed(1)} r={hr} />
+                                  ))}
+                                </g>
+                              )}
+                            </g>
+                          );
+                        })}
+                      </g>
+                      <circle
+                        cx={lastPt.x}
+                        cy={lastPt.y}
+                        r={previewRad}
+                        fill="none"
+                        stroke="#0284c7"
+                        strokeWidth="2"
+                        strokeDasharray="4 2"
+                      />
+                    </g>
+                  );
+                }
+
+                let liveLineD = '';
+                let liveDotD = '';
+                let liveHollowPts: FieldPoint2D[] = [];
+                let liveLineW = 1.0;
+                let liveDotDiam = 2.2;
+                let liveHollowR = 1.6;
+                if (showPreviewSyms) {
+                  const previewGlyphs = buildCanonicalLithologyGlyphs2D(
+                    {
+                      points: liveStrokeSamples.map((s) => s.panelPt),
+                      brushRadius: Math.max(12, Math.round(brushRadius3D / 0.85)),
+                    },
+                    rockMeta.patternId,
+                    dens,
+                    ang
+                  );
+                  liveLineD = previewGlyphs.polylines
+                    .filter((pl) => pl.length >= 2)
+                    .map((pl) =>
+                      pl
+                        .map((pt, k) => {
+                          const pr = panelPointTo3DSvg(previewPanel, pt);
+                          return `${k === 0 ? 'M' : 'L'}${pr.x.toFixed(1)} ${pr.y.toFixed(1)}`;
+                        })
+                        .join('')
+                    )
+                    .join(' ');
+                  liveDotD = previewGlyphs.dots
+                    .map((pt) => {
+                      const pr = panelPointTo3DSvg(previewPanel, pt);
+                      return `M${pr.x.toFixed(1)} ${pr.y.toFixed(1)}L${(pr.x + 0.05).toFixed(2)} ${pr.y.toFixed(1)}`;
+                    })
+                    .join(' ');
+                  liveHollowPts = previewGlyphs.hollowDots.map((pt) =>
+                    panelPointTo3DSvg(previewPanel, pt)
+                  );
+                  liveLineW = Math.max(
+                    0.55,
+                    Math.min(2.2, previewGlyphs.lineWidth * Math.max(0.45, Math.min(1.4, previewScale)))
+                  );
+                  liveDotDiam = Math.max(
+                    1.2,
+                    Math.min(4.8, previewGlyphs.dotRadius * 2 * Math.max(0.45, Math.min(1.4, previewScale)))
+                  );
+                  liveHollowR = Math.max(
+                    1.1,
+                    Math.min(2.8, previewGlyphs.dotRadius * 1.15 * Math.max(0.45, Math.min(1.4, previewScale)))
+                  );
+                }
                 return (
                   <g pointerEvents="none">
                     <path
                       d={livePathD}
                       fill="none"
                       stroke={bgStrokeCol}
-                      strokeWidth={brushDiameter3D}
+                      strokeWidth={previewDiam}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
-                    <path
-                      d={livePathD}
-                      fill="none"
-                      stroke={`url(#fpat-${rockMeta.patternId})`}
-                      strokeWidth={brushDiameter3D}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      opacity={0.95}
-                    />
+                    {liveLineD && (
+                      <path
+                        d={liveLineD}
+                        fill="none"
+                        stroke="#0f172a"
+                        strokeWidth={liveLineW}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        opacity={basis.symbolOpacity}
+                      />
+                    )}
+                    {liveDotD && (
+                      <path
+                        d={liveDotD}
+                        fill="none"
+                        stroke="#0f172a"
+                        strokeWidth={liveDotDiam}
+                        strokeLinecap="round"
+                        opacity={basis.symbolOpacity}
+                      />
+                    )}
+                    {liveHollowPts.length > 0 && (
+                      <g
+                        fill="none"
+                        stroke="#0f172a"
+                        strokeWidth={Math.max(0.55, liveLineW * 0.85)}
+                        opacity={basis.symbolOpacity}
+                      >
+                        {liveHollowPts.map((hp, hi) => (
+                          <circle key={`lphd-${hi}`} cx={hp.x.toFixed(1)} cy={hp.y.toFixed(1)} r={liveHollowR} />
+                        ))}
+                      </g>
+                    )}
                     <circle
                       cx={lastPt.x}
                       cy={lastPt.y}
-                      r={brushRadius3D}
+                      r={previewRad}
                       fill="none"
                       stroke="#0284c7"
                       strokeWidth="2"

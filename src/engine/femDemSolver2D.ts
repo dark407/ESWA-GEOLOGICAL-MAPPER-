@@ -87,6 +87,24 @@ export interface FemLinerInput {
   linerModulusMpa: number;
   ribEquivalentPressureMpa: number;
   wireMeshRetentionMpa: number;
+  /** Optional zone-aware composite parameters (shotcrete, wire mesh, ribs, forepoling) */
+  crownThicknessM?: number;
+  wallThicknessM?: number;
+  shotcreteEnabled?: boolean;
+  shotcreteScope?: 'crown_only' | 'crown_wall' | 'full';
+  shotcretePressureCrownMpa?: number;
+  shotcretePressureWallMpa?: number;
+  wireMeshEnabled?: boolean;
+  wireMeshScope?: 'crown_only' | 'crown_wall' | 'full';
+  wireMeshStiffnessMpaPerM?: number;
+  ribScope?: 'crown_only' | 'crown_wall' | 'full';
+  ribStiffnessMpaPerM?: number;
+  forepolingPressureCrownMpa?: number;
+  shotcreteAxialEAMpaM?: number;
+  shotcreteWallAxialEAMpaM?: number;
+  wireMeshAxialEAMpaM?: number;
+  ribAxialEAMpaM?: number;
+  flexuralEIMpaM3?: number;
 }
 
 export interface FemStageSolution {
@@ -121,6 +139,8 @@ export interface FemStageSolution {
   yieldedAreaPct: number;
   maxPlasticDepthM: number;
   continuumFos: number;
+  unlinedInvertMinFos?: number;
+  hasUnlinedInvertWarning?: boolean;
 }
 
 export function polygonAreaSigned2D(pts: MetricPoint2D[]): number {
@@ -720,6 +740,9 @@ export function solveFemPlaneStrain2D(params: {
   shaftMedianStatus: 'open' | 'closed';
   bolts: FemBoltBarInput[];
   liner: FemLinerInput;
+  boltConfiningPressureMpa?: number;
+  boltLengthMeters?: number;
+  boltScope?: 'crown_only' | 'crown_wall' | 'full';
   hoekBrownMb: number;
   hoekBrownS: number;
   hoekBrownA: number;
@@ -739,6 +762,9 @@ export function solveFemPlaneStrain2D(params: {
     shaftMedianStatus,
     bolts,
     liner,
+    boltConfiningPressureMpa = 0,
+    boltLengthMeters = 0,
+    boltScope = 'crown_wall',
   } = params;
 
   const nNodes = mesh.nodes.length;
@@ -821,22 +847,40 @@ export function solveFemPlaneStrain2D(params: {
     }
   }
 
+  // Compute true tunnel equivalent radius from the excavation perimeter (NOT far-field box!)
+  let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
+  for (const pt of mesh.perimeterMeters) {
+    if (pt.x < pMinX) pMinX = pt.x;
+    if (pt.x > pMaxX) pMaxX = pt.x;
+    if (pt.y < pMinY) pMinY = pt.y;
+    if (pt.y > pMaxY) pMaxY = pt.y;
+  }
+  const tunnelRadiusM = Math.max(
+    0.5,
+    0.25 * (Math.max(0.5, pMaxX - pMinX) + Math.max(0.5, pMaxY - pMinY))
+  );
+
+  const edgeMatchesScope = (
+    scope: 'crown_only' | 'crown_wall' | 'full',
+    edge: TunnelMeshDomain['boundaryEdges'][number]
+  ) =>
+    scope === 'full' ||
+    (scope === 'crown_only' && edge.isCrown) ||
+    (scope === 'crown_wall' && (edge.isCrown || edge.isWall));
+
   const PORE_PRESSURE_FACTOR = 0.45;
   // Excavation unloading force vector {F_exc} in MN per meter out-of-plane
   const fExc = new Float64Array(nDof);
-  for (const edge of mesh.boundaryEdges) {
-    // Support internal confining pressure if passive ribs/mesh/liner pressure applies
-    let supportTractionMpa = 0;
-    if (liner.enabled) {
-      const appliesHere =
-        liner.scope === 'full' ||
-        (liner.scope === 'crown_only' && edge.isCrown) ||
-        (liner.scope === 'crown_wall' && (edge.isCrown || edge.isWall));
-      if (appliesHere) {
-        supportTractionMpa = liner.ribEquivalentPressureMpa + liner.wireMeshRetentionMpa;
-      }
-    }
+  // Accumulate self-equilibrium residual of support tractions so partial-ring support
+  // (e.g., crown+wall arch over open invert) transfers thrust instead of creating rigid-body uplift.
+  let netSupDeltaX = 0;
+  let netSupDeltaY = 0;
+  let oppLenPosX = 0;
+  let oppLenNegX = 0;
+  let oppLenPosY = 0;
+  let oppLenNegY = 0;
 
+  for (const edge of mesh.boundaryEdges) {
     let edgeSigmaY = sigmaV_Mpa;
     let edgeSigmaX = sigmaH_Mpa;
     if (!isVertShaft) {
@@ -856,9 +900,64 @@ export function solveFemPlaneStrain2D(params: {
       if (onClosedSide) edgeActiveMult = 0.25;
     }
 
-    const effSigX = Math.max(0.02, (edgeSigmaX + uwMpa * PORE_PRESSURE_FACTOR - supportTractionMpa) * edgeActiveMult);
-    const effSigY = Math.max(0.02, (edgeSigmaY + uwMpa * PORE_PRESSURE_FACTOR - supportTractionMpa) * edgeActiveMult);
+    const baseUnloadedX = edgeSigmaX + uwMpa * PORE_PRESSURE_FACTOR;
+    const baseUnloadedY = edgeSigmaY + uwMpa * PORE_PRESSURE_FACTOR;
 
+    // Composite confining pressure from ALL active surface/perimeter supports on this edge
+    // (Shotcrete arch ring + Wire mesh membrane + Lattice girder/ISMB ribs + Forepoling canopy)
+    let supportTractionMpa = 0;
+    if (liner.enabled) {
+      const scScope = liner.shotcreteScope ?? liner.scope;
+      const wmScope = liner.wireMeshScope ?? liner.scope;
+      const rbScope = liner.ribScope ?? liner.scope;
+      if (liner.shotcreteEnabled && edgeMatchesScope(scScope, edge)) {
+        // Working mobilization factor (0.36) avoids double-counting with elastic shell stiffness [K_liner]
+        const pSc = edge.isCrown
+          ? (liner.shotcretePressureCrownMpa ?? 0)
+          : edge.isWall
+          ? (liner.shotcretePressureWallMpa ?? liner.shotcretePressureCrownMpa ?? 0)
+          : (liner.shotcretePressureCrownMpa ?? 0);
+        supportTractionMpa += pSc * 0.36;
+      }
+      if ((liner.wireMeshEnabled ?? liner.wireMeshRetentionMpa > 0) && edgeMatchesScope(wmScope, edge)) {
+        supportTractionMpa += liner.wireMeshRetentionMpa;
+      }
+      if (liner.ribEquivalentPressureMpa > 0 && edgeMatchesScope(rbScope, edge)) {
+        supportTractionMpa += liner.ribEquivalentPressureMpa * 0.55;
+      }
+      if (edge.isCrown && (liner.forepolingPressureCrownMpa ?? 0) > 0) {
+        supportTractionMpa += (liner.forepolingPressureCrownMpa ?? 0) * 0.65;
+      }
+      // Legacy fallback when caller only supplies liner.thicknessM / linerModulusMpa without detailed flags
+      if (
+        liner.shotcreteEnabled === undefined &&
+        liner.wireMeshEnabled === undefined &&
+        edgeMatchesScope(liner.scope, edge) &&
+        liner.thicknessM > 0
+      ) {
+        const legacyP = Math.min(0.65, (liner.linerModulusMpa * liner.thicknessM) / (tunnelRadiusM * 1200));
+        supportTractionMpa = Math.max(supportTractionMpa, liner.ribEquivalentPressureMpa + liner.wireMeshRetentionMpa + legacyP);
+      }
+    }
+    // Pattern rock bolts provide internal radial confining pressure across their active scope
+    if (boltConfiningPressureMpa > 0 && edgeMatchesScope(isVertShaft ? 'full' : boltScope, edge)) {
+      supportTractionMpa += boltConfiningPressureMpa * 0.55;
+    }
+
+    // Clamp passive support traction so support resists inward load without causing artificial outward blow-out
+    const baseEffSigX = Math.max(0.02, baseUnloadedX * edgeActiveMult);
+    const baseEffSigY = Math.max(0.02, baseUnloadedY * edgeActiveMult);
+    const effSigX = Math.max(
+      0.02,
+      Math.max(baseUnloadedX * 0.12, baseUnloadedX - Math.min(baseUnloadedX * 0.72, supportTractionMpa)) * edgeActiveMult
+    );
+    const effSigY = Math.max(
+      0.02,
+      Math.max(baseUnloadedY * 0.12, baseUnloadedY - Math.min(baseUnloadedY * 0.72, supportTractionMpa)) * edgeActiveMult
+    );
+
+    const txBase = baseEffSigX * edge.nxIntoVoid;
+    const tyBase = baseEffSigY * edge.nyIntoVoid;
     const tx = effSigX * edge.nxIntoVoid;
     const ty = effSigY * edge.nyIntoVoid;
 
@@ -869,6 +968,40 @@ export function solveFemPlaneStrain2D(params: {
     fExc[edge.nodeA * 2 + 1] += fyHalf;
     fExc[edge.nodeB * 2] += fxHalf;
     fExc[edge.nodeB * 2 + 1] += fyHalf;
+
+    netSupDeltaX += edge.lenM * (tx - txBase);
+    netSupDeltaY += edge.lenM * (ty - tyBase);
+
+    if (edge.nxIntoVoid > 0.25) oppLenPosX += edge.lenM;
+    if (edge.nxIntoVoid < -0.25) oppLenNegX += edge.lenM;
+    if (edge.nyIntoVoid > 0.25) oppLenPosY += edge.lenM;
+    if (edge.nyIntoVoid < -0.25) oppLenNegY += edge.lenM;
+  }
+
+  // Enforce global equilibrium (ΣF_support = 0) by reacting any net arch uplift/drift into the
+  // opposing excavation boundary (equivalent to shotcrete/rib elephant-footing thrust into the invert).
+  const anySupportTractionActive = liner.enabled || boltConfiningPressureMpa > 0;
+  if (anySupportTractionActive && (Math.abs(netSupDeltaX) > 1e-6 || Math.abs(netSupDeltaY) > 1e-6)) {
+    const reactDenomY = netSupDeltaY > 0 ? oppLenPosY : oppLenNegY;
+    const reactDenomX = netSupDeltaX > 0 ? oppLenPosX : oppLenNegX;
+    for (const edge of mesh.boundaryEdges) {
+      if (reactDenomY > 0.1 && Math.abs(netSupDeltaY) > 1e-6) {
+        const matchesOppY = netSupDeltaY > 0 ? edge.nyIntoVoid > 0.25 : edge.nyIntoVoid < -0.25;
+        if (matchesOppY) {
+          const rFy = -0.5 * (edge.lenM / reactDenomY) * netSupDeltaY;
+          fExc[edge.nodeA * 2 + 1] += rFy;
+          fExc[edge.nodeB * 2 + 1] += rFy;
+        }
+      }
+      if (reactDenomX > 0.1 && Math.abs(netSupDeltaX) > 1e-6) {
+        const matchesOppX = netSupDeltaX > 0 ? edge.nxIntoVoid > 0.25 : edge.nxIntoVoid < -0.25;
+        if (matchesOppX) {
+          const rFx = -0.5 * (edge.lenM / reactDenomX) * netSupDeltaX;
+          fExc[edge.nodeA * 2] += rFx;
+          fExc[edge.nodeB * 2] += rFx;
+        }
+      }
+    }
   }
 
   // Secant modulus multipliers per element (updated in elasto-plastic iterations)
@@ -971,14 +1104,49 @@ export function solveFemPlaneStrain2D(params: {
       addK(d1, d2, -cxy); addK(d2, d1, -cxy);
     }
 
-    // 3. Assemble Stage B Shotcrete / Liner Tangential Membrane & Radial Restraint Elements
-    if (liner.enabled && liner.thicknessM > 0) {
+    // 3. Assemble Stage B Composite Liner (Shotcrete + Wire Mesh + Lattice Girder/ISMB)
+    //    Uses dimensionally exact hoop membrane EA/L, radial arch compression (EA/R^2)*L, and flexural ring restraint.
+    if (liner.enabled) {
+      const scScope = liner.shotcreteScope ?? liner.scope;
+      const wmScope = liner.wireMeshScope ?? liner.scope;
+      const rbScope = liner.ribScope ?? liner.scope;
+      const hasLegacyLiner =
+        liner.shotcreteEnabled === undefined &&
+        liner.wireMeshEnabled === undefined &&
+        liner.thicknessM > 0;
+
       for (const edge of mesh.boundaryEdges) {
-        const appliesHere =
-          liner.scope === 'full' ||
-          (liner.scope === 'crown_only' && edge.isCrown) ||
-          (liner.scope === 'crown_wall' && (edge.isCrown || edge.isWall));
-        if (!appliesHere) continue;
+        let eaLocalMpaM = 0; // E*A per linear meter of tunnel axis (MN/m)
+        let eiLocalMpaM3 = 0; // E*I per linear meter of tunnel axis (MN*m)
+
+        if (hasLegacyLiner && edgeMatchesScope(liner.scope, edge)) {
+          eaLocalMpaM = liner.linerModulusMpa * liner.thicknessM;
+          eiLocalMpaM3 = (liner.linerModulusMpa * Math.pow(liner.thicknessM, 3)) / 12;
+        } else {
+          if (liner.shotcreteEnabled && edgeMatchesScope(scScope, edge)) {
+            const scEA = edge.isCrown
+              ? (liner.shotcreteAxialEAMpaM ?? liner.linerModulusMpa * (liner.crownThicknessM ?? liner.thicknessM))
+              : edge.isWall
+              ? (liner.shotcreteWallAxialEAMpaM ?? liner.shotcreteAxialEAMpaM ?? liner.linerModulusMpa * (liner.wallThicknessM ?? liner.thicknessM))
+              : (liner.shotcreteAxialEAMpaM ?? liner.linerModulusMpa * liner.thicknessM);
+            const tSc = edge.isCrown
+              ? (liner.crownThicknessM ?? liner.thicknessM)
+              : (liner.wallThicknessM ?? liner.crownThicknessM ?? liner.thicknessM);
+            eaLocalMpaM += scEA;
+            eiLocalMpaM3 += (scEA * tSc * tSc) / 12;
+          }
+          if ((liner.wireMeshEnabled ?? liner.wireMeshRetentionMpa > 0) && edgeMatchesScope(wmScope, edge)) {
+            eaLocalMpaM += liner.wireMeshAxialEAMpaM ?? 200000 * 0.00028; // default 4.5-6mm mesh
+            // Wire mesh adds high tensile dowel-pinned skin restraint even without shotcrete
+            eiLocalMpaM3 += (liner.wireMeshStiffnessMpaPerM ?? 14) * Math.pow(tunnelRadiusM, 3) * 0.002;
+          }
+          if ((liner.ribAxialEAMpaM ?? 0) > 0 && edgeMatchesScope(rbScope, edge)) {
+            eaLocalMpaM += liner.ribAxialEAMpaM ?? 0;
+            eiLocalMpaM3 += liner.flexuralEIMpaM3 ?? (liner.ribAxialEAMpaM ?? 0) * 0.003;
+          }
+        }
+
+        if (eaLocalMpaM <= 1e-3 && eiLocalMpaM3 <= 1e-6) continue;
 
         const na = mesh.nodes[edge.nodeA];
         const nb = mesh.nodes[edge.nodeB];
@@ -987,7 +1155,7 @@ export function solveFemPlaneStrain2D(params: {
         const L = Math.max(0.05, Math.hypot(dx, dy));
         const tx = dx / L;
         const ty = dy / L;
-        const kLiner = (liner.linerModulusMpa * liner.thicknessM) / L;
+        const kLiner = eaLocalMpaM / L;
 
         const d0 = edge.nodeA * 2;
         const d1 = edge.nodeA * 2 + 1;
@@ -997,6 +1165,7 @@ export function solveFemPlaneStrain2D(params: {
         const cxy = kLiner * tx * ty;
         const cyy = kLiner * ty * ty;
 
+        // Tangential membrane axial stiffness
         addK(d0, d0, cxx); addK(d0, d1, cxy); addK(d1, d0, cxy); addK(d1, d1, cyy);
         addK(d2, d2, cxx); addK(d2, d3, cxy); addK(d3, d2, cxy); addK(d3, d3, cyy);
         addK(d0, d2, -cxx); addK(d2, d0, -cxx);
@@ -1004,12 +1173,29 @@ export function solveFemPlaneStrain2D(params: {
         addK(d0, d3, -cxy); addK(d3, d0, -cxy);
         addK(d1, d2, -cxy); addK(d2, d1, -cxy);
 
-        // Radial flexural ring stiffness around tunnel liner
-        const kRad = (liner.linerModulusMpa * Math.pow(liner.thicknessM, 2) * 1.4) / Math.max(1, mesh.domHalfW * 0.25);
-        addK(d0, d0, kRad * edge.nxIntoVoid * edge.nxIntoVoid * 0.5);
-        addK(d1, d1, kRad * edge.nyIntoVoid * edge.nyIntoVoid * 0.5);
-        addK(d2, d2, kRad * edge.nxIntoVoid * edge.nxIntoVoid * 0.5);
-        addK(d3, d3, kRad * edge.nyIntoVoid * edge.nyIntoVoid * 0.5);
+        // Dimensionally exact radial hoop-ring stiffness: k_hoop = (EA / (R^2 * (1 - nu_c^2))) * L
+        // Closed circular ring develops full hoop efficiency (1.0); open-invert arch develops ~0.72 effective arch restraint.
+        const closedRingEff = isVertShaft || liner.scope === 'full' ? 1.0 : 0.72;
+        const kHoopNodal = ((eaLocalMpaM / Math.max(0.25, tunnelRadiusM * tunnelRadiusM * 0.96)) * L) * closedRingEff;
+        const nxx = kHoopNodal * edge.nxIntoVoid * edge.nxIntoVoid * 0.5;
+        const nxy = kHoopNodal * edge.nxIntoVoid * edge.nyIntoVoid * 0.5;
+        const nyy = kHoopNodal * edge.nyIntoVoid * edge.nyIntoVoid * 0.5;
+        addK(d0, d0, nxx); addK(d0, d1, nxy); addK(d1, d0, nxy); addK(d1, d1, nyy);
+        addK(d2, d2, nxx); addK(d2, d3, nxy); addK(d3, d2, nxy); addK(d3, d3, nyy);
+
+        // Local transverse shear/bending coupling between adjacent liner nodes (prevents isolated local punching)
+        if (eiLocalMpaM3 > 1e-6) {
+          const kShearBend = Math.min(kHoopNodal * 0.45, (12 * eiLocalMpaM3) / Math.pow(L, 3));
+          const sxx = kShearBend * edge.nxIntoVoid * edge.nxIntoVoid;
+          const sxy = kShearBend * edge.nxIntoVoid * edge.nyIntoVoid;
+          const syy = kShearBend * edge.nyIntoVoid * edge.nyIntoVoid;
+          addK(d0, d0, sxx); addK(d0, d1, sxy); addK(d1, d0, sxy); addK(d1, d1, syy);
+          addK(d2, d2, sxx); addK(d2, d3, sxy); addK(d3, d2, sxy); addK(d3, d3, syy);
+          addK(d0, d2, -sxx); addK(d2, d0, -sxx);
+          addK(d1, d3, -syy); addK(d3, d1, -syy);
+          addK(d0, d3, -sxy); addK(d3, d0, -sxy);
+          addK(d1, d2, -sxy); addK(d2, d1, -sxy);
+        }
       }
     }
 
@@ -1093,8 +1279,59 @@ export function solveFemPlaneStrain2D(params: {
 
       const gammaMax = Math.sqrt(Math.pow(epsX - epsY, 2) + gamXY * gamXY);
 
+      // Compute real radial support confining pressure Δσ_3,sup acting inside the reinforced zone
+      // (Carranza-Torres & Fairhurst 2000; Hoek 2007). Zero when unsupported (Stage A / Kirsch benchmark).
+      let supportConfinementMpa = 0;
+      const tunnelH = Math.max(1.0, pMaxY - pMinY);
+      const elIsCrown = isVertShaft || el.centroidM.y >= pMinY + 0.50 * tunnelH;
+      const elIsWall = !isVertShaft && !elIsCrown && el.centroidM.y >= pMinY + 0.14 * tunnelH;
+      const elMatchesScope = (sc: 'crown_only' | 'crown_wall' | 'full') =>
+        isVertShaft ||
+        sc === 'full' ||
+        (sc === 'crown_only' && elIsCrown) ||
+        (sc === 'crown_wall' && (elIsCrown || elIsWall));
+
+      if (anySupportTractionActive && el.radiusNorm <= 2.4) {
+        let distFaceM = Infinity;
+        for (const bNode of mesh.nodeGrid[0]) {
+          const d = Math.hypot(el.centroidM.x - bNode.xM, el.centroidM.y - bNode.yM);
+          if (d < distFaceM) distFaceM = d;
+        }
+        const effBoltLen = Math.max(0.5, boltLengthMeters || 0);
+        if (
+          boltConfiningPressureMpa > 0 &&
+          effBoltLen > 0 &&
+          distFaceM <= effBoltLen &&
+          elMatchesScope(boltScope)
+        ) {
+          supportConfinementMpa +=
+            boltConfiningPressureMpa * (1.0 - 0.65 * Math.min(1.0, distFaceM / effBoltLen));
+        }
+        if (liner.enabled && el.radiusNorm <= 1.65) {
+          const scScope = liner.shotcreteScope ?? liner.scope;
+          const wmScope = liner.wireMeshScope ?? liner.scope;
+          const rbScope = liner.ribScope ?? liner.scope;
+          const dNorm = Math.max(0, el.radiusNorm - 1.0);
+          if (liner.shotcreteEnabled && elMatchesScope(scScope)) {
+            const pSc = elIsCrown
+              ? (liner.shotcretePressureCrownMpa ?? 0)
+              : (liner.shotcretePressureWallMpa ?? liner.shotcretePressureCrownMpa ?? 0);
+            supportConfinementMpa += pSc * 0.55 * Math.exp(-dNorm / 0.30);
+          }
+          if ((liner.wireMeshEnabled ?? liner.wireMeshRetentionMpa > 0) && elMatchesScope(wmScope)) {
+            supportConfinementMpa += liner.wireMeshRetentionMpa * 0.70 * Math.exp(-dNorm / 0.18);
+          }
+          if (liner.ribEquivalentPressureMpa > 0 && elMatchesScope(rbScope)) {
+            supportConfinementMpa += liner.ribEquivalentPressureMpa * 0.75 * Math.exp(-dNorm / 0.30);
+          }
+          if (elIsCrown && (liner.forepolingPressureCrownMpa ?? 0) > 0) {
+            supportConfinementMpa += (liner.forepolingPressureCrownMpa ?? 0) * 0.70 * Math.exp(-dNorm / 0.35);
+          }
+        }
+      }
+
       // Non-linear Generalized Hoek-Brown (2002) or Mohr-Coulomb Failure Criterion
-      const effS3 = Math.max(0, s3 - uwMpa * PORE_PRESSURE_FACTOR);
+      const effS3 = Math.max(0, s3 - uwMpa * PORE_PRESSURE_FACTOR + supportConfinementMpa);
       let strengthCap: number;
       let tensileLimitMpa: number;
       if (
@@ -1120,7 +1357,7 @@ export function solveFemPlaneStrain2D(params: {
         strengthCap = Math.max(0.10, mcUcs + kPhi * effS3);
         tensileLimitMpa = Math.max(0.005, 0.25 * el.cohesionMpa);
       }
-      const localFos = Math.max(0.35, Math.min(4.8, strengthCap / Math.max(0.12, s1)));
+      const localFos = Math.max(0.35, Math.min(6.0, strengthCap / Math.max(0.12, s1)));
 
       const dispAvgMm =
         ((Math.hypot(u0x, u0y) + Math.hypot(u1x, u1y) + Math.hypot(u2x, u2y)) / 3) * 1000;
@@ -1237,6 +1474,19 @@ export function solveFemPlaneStrain2D(params: {
   let maxPlasticDepthM = 0;
   let minEdgeFos = 4.5;
 
+  const tunnelHFin = Math.max(1.0, pMaxY - pMinY);
+  const anyInvertSupported =
+    isVertShaft ||
+    (liner.enabled &&
+      ((liner.shotcreteEnabled && (liner.shotcreteScope ?? liner.scope) === 'full') ||
+        ((liner.wireMeshEnabled ?? liner.wireMeshRetentionMpa > 0) &&
+          (liner.wireMeshScope ?? liner.scope) === 'full') ||
+        (liner.ribEquivalentPressureMpa > 0 && (liner.ribScope ?? liner.scope) === 'full'))) ||
+    (boltConfiningPressureMpa > 0 && boltScope === 'full');
+  const supportedRingFos: number[] = [];
+  let unlinedInvertMinFos = 6.0;
+  let hasUnlinedInvertSamples = false;
+
   for (let e = 0; e < nElem; e++) {
     const el = mesh.elements[e];
     totalArea += el.areaM2;
@@ -1252,10 +1502,31 @@ export function solveFemPlaneStrain2D(params: {
       }
       if (minDistBoundary > maxPlasticDepthM) maxPlasticDepthM = minDistBoundary;
     }
-    if (el.radiusNorm <= 1.45 && elemFos[e] < minEdgeFos) {
-      minEdgeFos = elemFos[e];
+    if (el.radiusNorm <= 1.45) {
+      if (elemFos[e] < minEdgeFos) minEdgeFos = elemFos[e];
+      const isElInvert = !isVertShaft && el.centroidM.y < pMinY + 0.14 * tunnelHFin;
+      if (anySupportTractionActive && !anyInvertSupported && isElInvert) {
+        hasUnlinedInvertSamples = true;
+        if (elemFos[e] < unlinedInvertMinFos) unlinedInvertMinFos = elemFos[e];
+      } else {
+        supportedRingFos.push(elemFos[e]);
+      }
     }
   }
+
+  let reportedContinuumFos = minEdgeFos;
+  if (anySupportTractionActive && supportedRingFos.length > 0) {
+    supportedRingFos.sort((a, b) => a - b);
+    // Use the 5th-percentile of the supported rock ring so a single sharp-corner mesh
+    // singularity cannot freeze the continuum FoS under heavy composite support.
+    const p5Idx = Math.min(supportedRingFos.length - 1, Math.floor(supportedRingFos.length * 0.05));
+    reportedContinuumFos = supportedRingFos[p5Idx];
+  }
+  const hasUnlinedInvertWarning =
+    anySupportTractionActive &&
+    !anyInvertSupported &&
+    hasUnlinedInvertSamples &&
+    unlinedInvertMinFos < 1.05;
 
   const yieldedAreaPct = (yieldedArea / Math.max(1e-3, totalArea)) * 100;
 
@@ -1290,7 +1561,9 @@ export function solveFemPlaneStrain2D(params: {
     maxShearStrainPct: Number(maxShearStrainPct.toFixed(3)),
     yieldedAreaPct: Number(yieldedAreaPct.toFixed(1)),
     maxPlasticDepthM: Number(maxPlasticDepthM.toFixed(2)),
-    continuumFos: Number(minEdgeFos.toFixed(2)),
+    continuumFos: Number(reportedContinuumFos.toFixed(2)),
+    unlinedInvertMinFos: hasUnlinedInvertSamples ? Number(unlinedInvertMinFos.toFixed(2)) : undefined,
+    hasUnlinedInvertWarning,
   };
 }
 

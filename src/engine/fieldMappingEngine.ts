@@ -799,34 +799,6 @@ export interface FieldProjectChainageRange {
   toM: number;
 }
 
-export interface DigitalTwinRawTunnelPhoto {
-  id: string;
-  fileName: string;
-  dataUrl: string;
-  naturalWidth: number;
-  naturalHeight: number;
-  aspectRatio: number;
-  focalLengthMm: number;
-  targetZone: 'auto' | FieldPanelId | 'oblique_left' | 'oblique_right';
-  /** Whether this photo is the Primary shot for a portion, a Supporting close-up/oblique shot for that portion, or a General Multi-Angle tie photo */
-  photoRole?: 'primary' | 'supporting' | 'multi_angle';
-  uploadedAt: string;
-  /** AI-detected extra spillover/overlap captured around the edges of this photo (e.g., wide-angle Face photo capturing extra wall/crown rim, or Wall photo capturing upper Crown arch) */
-  crossPortionSpillover?: {
-    extraLeftWallPct?: number;
-    extraRightWallPct?: number;
-    extraCrownTopPct?: number;
-    extraFaceEdgePct?: number;
-    coverageSubRegion?: 'full' | 'left_haunch' | 'center_vault' | 'right_haunch' | 'upper_arch' | 'lower_bench';
-  };
-  cameraPose?: {
-    position: [number, number, number];
-    lookAt: [number, number, number];
-    fovDeg: number;
-    overlapScore?: number;
-  };
-}
-
 export interface FieldExcavationRound {
   id: string;
   projectId: string;
@@ -857,8 +829,6 @@ export interface FieldExcavationRound {
   collectedPhotos: FieldCollectedPhoto[];
   /** Per-panel Photo Fit configuration for the 4 tunnel surface photos (Face, Crown, Left Wall, Right Wall) */
   photoFits?: Partial<Record<FieldPanelId, FieldPhotoFitConfig>>;
-  /** Separate unedited multi-angle tunnel photos uploaded specifically in Step 5: 3D Digital Twin (BETA) */
-  digitalTwinRawPhotos?: DigitalTwinRawTunnelPhoto[];
   /** Whether Advance (MATLAB & CV Filters) is open on the Face Canvas */
   advanceCanvasEnabled?: boolean;
   /** Per-panel Move, Rotate (0/90/180/270), Vertical Mirror, Horizontal Mirror state for Stage 4 (Face Canvas) */

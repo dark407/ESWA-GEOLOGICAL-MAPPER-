@@ -132,8 +132,7 @@ export const FIELD_STAGE_LABELS: Record<string, string> = {
   excavation_round: '2. Round & Drive',
   camera_prompt: '3. Camera',
   photo_fit: '4. Photo Fit',
-  digital_twin_3d: '5. 3D Digital Twin (BETA)',
-  field_canvas: '6. Face Canvas',
+  field_canvas: '5. Face Canvas',
   field_mapping: '5. Face Canvas',
   joint_grouping: '7. Group Joints',
   strip_align: '8. 4-Panel Align',
@@ -144,7 +143,6 @@ export const FIELD_STAGE_LABELS: Record<string, string> = {
   survey_overbreak: '13. Survey & OB',
   word_template_export: '14. Clean Report',
   photo_2d_report: '15. 2D Photo Report',
-  geology_3d_report: '16. 3D Geology Report',
 };
 
 export const PHOTOGRAMMETRY_SCREEN_LABELS: Record<string, string> = {

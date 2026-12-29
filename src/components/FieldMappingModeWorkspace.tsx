@@ -45,7 +45,6 @@ import {
   Ruler,
 } from 'lucide-react';
 import { IndustryMode, JointSet, SurfaceType, LithologyRegion, Point2D, LithologyPatternType } from '../types/tunnel';
-import { AdvancedGeologicalAnalysisModal } from './AdvancedGeologicalAnalysisModal';
 import { MiningStopeFaceInspectorModal } from './MiningStopeFaceInspectorModal';
 import { TbmShieldInspectorModal } from './TbmShieldInspectorModal';
 import { ReportHeaderLogoBox } from './UniversalLogoAndSignatureAdjuster';
@@ -314,7 +313,6 @@ export type FieldWorkflowStage =
   | 'excavation_round'
   | 'camera_prompt'
   | 'photo_fit'
-  | 'digital_twin_3d'
   | 'field_canvas'
   | 'joint_grouping'
   | 'strip_align'
@@ -325,9 +323,7 @@ export type FieldWorkflowStage =
   | 'survey_overbreak'
   | 'discontinuity_q_rmr'
   | 'word_template_export'
-  | 'photo_2d_report'
-  | 'advance_analysis'
-  | 'geology_3d_report';
+  | 'photo_2d_report';
 
 export type SplitPhotoFilterType =
   | 'normal'
@@ -498,7 +494,11 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
   const [stage, setStage] = useState<FieldWorkflowStage>(() => {
     if (initialStage) return initialStage;
     if (resumeAtLastStage && savedResume?.stage) {
-      return savedResume.stage as FieldWorkflowStage;
+      const s = savedResume.stage as string;
+      if (s === 'advance_analysis' || s === 'geology_3d_report') {
+        return 'fem_dem_analysis';
+      }
+      return s as FieldWorkflowStage;
     }
     return 'project_setup';
   });
@@ -566,7 +566,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     'none' | 'channel_line' | 'ore_waste_line'
   >('none');
   const [hoveredMineIntervalId, setHoveredMineIntervalId] = useState<string | null>(null);
-  const [isAdvanceGeologicalAnalysisOpen, setIsAdvanceGeologicalAnalysisOpen] = useState<boolean>(false);
 
   // Debounced auto-save strictly to active mapping domain & underground sub-mode
   const latestStoreRef = useRef(store);
@@ -635,11 +634,9 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     // 4. Update surface geometry parameters
     if (nextDomain !== 'TUNNEL') {
       if (
-        stage === 'digital_twin_3d' ||
         stage === 'strip_align' ||
         stage === 'survey_overbreak' ||
-        stage === 'fem_dem_analysis' ||
-        stage === 'advance_analysis'
+        stage === 'fem_dem_analysis'
       ) {
         setStage('field_canvas');
       }
@@ -777,19 +774,16 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
   const formatDomainProjName = formatProjectNameForDomain;
   const formatDomainLocName = formatLocationNameForDomain;
 
-  // Ensure Underground Mapping never lands on 'digital_twin_3d' (now a standalone module in NATM Main Window)
+  // Ensure Field Mapping skips photo_fit stage
   useEffect(() => {
-    if (stage === 'digital_twin_3d' || (workflowMode === 'field_mapping' && stage === 'photo_fit')) {
+    if (workflowMode === 'field_mapping' && stage === 'photo_fit') {
       setStage('field_canvas');
     }
   }, [workflowMode, stage]);
 
-  // In surface mapping no need for FEM, DEM, or Advance Analysis
+  // In surface mapping no need for FEM & DEM Analysis
   useEffect(() => {
-    if (
-      mappingDomain !== 'TUNNEL' &&
-      (stage === 'fem_dem_analysis' || stage === 'advance_analysis')
-    ) {
+    if (mappingDomain !== 'TUNNEL' && stage === 'fem_dem_analysis') {
       setStage('field_canvas');
     }
   }, [mappingDomain, stage]);
@@ -1020,9 +1014,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     } else if (
       stage === 'word_template_export' ||
       stage === 'photo_2d_report' ||
-      stage === 'fem_dem_analysis' ||
-      stage === 'advance_analysis' ||
-      stage === 'geology_3d_report'
+      stage === 'fem_dem_analysis'
     ) {
       syncFieldMappingRoundForAiTraining(
         activeRound,
@@ -3204,7 +3196,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       isMiningInspectorOpen ||
       isTbmInspectorOpen ||
       isFieldMonitoringModalOpen ||
-      isAdvanceGeologicalAnalysisOpen ||
       showNewFaceModal ||
       showNewLocationForm ||
       showNewProjectForm ||
@@ -3254,7 +3245,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       isMiningInspectorOpen ||
       isTbmInspectorOpen ||
       isFieldMonitoringModalOpen ||
-      isAdvanceGeologicalAnalysisOpen ||
       showNewFaceModal ||
       showNewLocationForm ||
       showNewProjectForm ||
@@ -3272,7 +3262,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       if (isMiningInspectorOpen) { setIsMiningInspectorOpen(false); return true; }
       if (isTbmInspectorOpen) { setIsTbmInspectorOpen(false); return true; }
       if (isFieldMonitoringModalOpen) { setIsFieldMonitoringModalOpen(false); return true; }
-      if (isAdvanceGeologicalAnalysisOpen) { setIsAdvanceGeologicalAnalysisOpen(false); return true; }
       if (showNewFaceModal) { setShowNewFaceModal(false); return true; }
       if (showNewLocationForm) { setShowNewLocationForm(false); return true; }
       if (showNewProjectForm) { setShowNewProjectForm(false); return true; }
@@ -7288,9 +7277,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
 
   const isReportStage =
     stage === 'word_template_export' ||
-    stage === 'photo_2d_report' ||
-    stage === 'advance_analysis' ||
-    stage === 'geology_3d_report';
+    stage === 'photo_2d_report';
 
   const surfaceSmrAnalysis = useMemo(() => {
     if (mappingDomain !== 'SLOPE' && mappingDomain !== 'BENCH') return null;
@@ -7402,7 +7389,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           stage !== 'field_canvas' &&
           stage !== 'joint_grouping' &&
           stage !== 'photo_fit' &&
-          stage !== 'digital_twin_3d' &&
           stage !== 'fem_dem_analysis'
         }
       />
@@ -7576,6 +7562,14 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               ]);
             }
 
+            // FEM & DEM Analysis: immediately after Support System for underground tunnel face mapping (TUNNEL)
+            if (!isSurface) {
+              rawStages.push([
+                'fem_dem_analysis',
+                `${stepNum++}. FEM & DEM Analysis`,
+              ]);
+            }
+
             // Survey & Overbreak: Restored for underground face mapping (TUNNEL)
             if (!isSurface) {
               rawStages.push([
@@ -7594,25 +7588,8 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               `${stepNum++}. 2D Photo Report`,
             ]);
 
-            // FEM & DEM Analysis: strictly for underground tunnel face mapping (TUNNEL) before Advance Analysis
-            if (!isSurface) {
-              rawStages.push([
-                'fem_dem_analysis',
-                `${stepNum++}. FEM & DEM Analysis`,
-              ]);
-            }
-
-            // Advance Analysis: strictly for underground tunnel face mapping (TUNNEL)
-            if (!isSurface) {
-              rawStages.push([
-                'advance_analysis',
-                `${stepNum++}. Advance Analysis`,
-              ]);
-            }
-
             return rawStages;
           })().map(([stKey, label]) => {
-            const isAdv = stKey === 'advance_analysis';
             const isFemDem = stKey === 'fem_dem_analysis';
             const isActive = stage === stKey;
             return (
@@ -7657,26 +7634,19 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                 }}
                 className={`px-2.5 py-1 rounded-lg text-[10.5px] sm:text-[11px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1 ${
                   isActive
-                    ? isAdv
-                      ? 'bg-amber-500 text-slate-950 font-black shadow-[0_2px_12px_rgba(245,158,11,0.55)] ring-2 ring-amber-300'
-                      : isFemDem
+                    ? isFemDem
                       ? 'bg-cyan-500 text-slate-950 font-black shadow-[0_2px_12px_rgba(6,182,212,0.55)] ring-2 ring-cyan-300'
                       : 'bg-orange-500 text-white shadow-[0_2px_10px_rgba(234,88,12,0.38)]'
-                    : isAdv
-                    ? 'bg-amber-950/60 text-amber-300 border border-amber-500/40 hover:bg-amber-900/80 hover:text-amber-200'
                     : isFemDem
                     ? 'bg-cyan-950/60 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-900/80 hover:text-cyan-200'
                     : 'bg-slate-800/80 text-slate-400 hover:text-white'
                 }`}
                 title={
-                  isAdv
-                    ? 'Advance Geological Analysis: Wedge FoS, 4-Surface Apparent Dip, Face Look-Ahead & Inflow'
-                    : isFemDem
+                  isFemDem
                     ? 'FEM & DEM Numerical Analysis: Continuum Plasticity & Distinct Element Joint Discontinuities'
                     : label
                 }
               >
-                {isAdv && <Zap className="w-3.5 h-3.5 fill-current" />}
                 {isFemDem && <Layers className="w-3.5 h-3.5" />}
                 <span>{label}</span>
               </button>
@@ -13752,6 +13722,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                 alternatingBandMode={alternatingBandMode}
                 alternatingRockIds={alternatingRockIds}
                 alternatingSpacingPx={alternatingSpacingPx}
+                alternatingAngleDeg={alternatingAngleDeg}
                 selectedWaterCondition={selectedWaterCondition}
                 activeGroupingSet={activeGroupingSet}
                 brushRadius={brushRadius}
@@ -16731,8 +16702,8 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
             data-role="complementary"
             className={
               isPortraitMobileViewport
-                ? 'fixed inset-x-0 bottom-0 z-[95] bg-slate-950/98 border-t-2 border-cyan-500/80 rounded-t-2xl p-2.5 flex flex-col justify-between overflow-y-auto touch-pan-y shadow-[0_-16px_48px_rgba(0,0,0,0.85)] safe-area-inset-box'
-                : 'shrink-0 min-h-0 h-full bg-slate-900/95 border border-slate-800 rounded-xl p-1.5 flex flex-col justify-between overflow-y-auto touch-pan-y'
+                ? 'fixed inset-x-0 bottom-0 z-[95] bg-slate-950/98 border-t-2 border-cyan-500/80 rounded-t-2xl p-2.5 flex flex-col justify-start overflow-y-auto touch-pan-y shadow-[0_-16px_48px_rgba(0,0,0,0.85)] safe-area-inset-box'
+                : 'shrink-0 min-h-0 h-full bg-slate-900/95 border border-slate-800 rounded-xl p-1.5 flex flex-col justify-start overflow-y-auto touch-pan-y'
             }
           >
             {/* Collapse / Drag-Resize Right Sidebar / Mobile Bottom Sheet Header Bar */}
@@ -18710,12 +18681,12 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           onUpdateRound={updateActiveRound}
           onBackToClassifications={() => setStage('q_rmr_gsi')}
           onContinueToSurvey={() =>
-            setStage(mappingDomain === 'TUNNEL' ? 'survey_overbreak' : 'word_template_export')
+            setStage(mappingDomain === 'TUNNEL' ? 'fem_dem_analysis' : 'word_template_export')
           }
         />
       )}
 
-      {/* ==================== STAGE 9B: INTEGRATED FEM & DEM ANALYSIS (PRESENT SCENARIO) ==================== */}
+      {/* ==================== STAGE 9B: INTEGRATED FEM & DEM ANALYSIS (IMMEDIATELY AFTER SUPPORT SYSTEM) ==================== */}
       {stage === 'fem_dem_analysis' && activeProject && activeLocation && activeRound && (
         <FieldFemDemAnalysisStage
           activeProject={activeProject}
@@ -18724,14 +18695,10 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           mappingDomain={mappingDomain}
           surfaceParams={surfaceParams}
           onUpdateRound={updateActiveRound}
-          onBackToSupport={() => setStage('photo_2d_report')}
-          backStageLabel="2D Photo Report"
-          onContinueToNextStage={() =>
-            setStage(mappingDomain === 'TUNNEL' ? 'advance_analysis' : 'word_template_export')
-          }
-          nextStageLabel={
-            mappingDomain === 'TUNNEL' ? 'Next: Advance Analysis' : 'Next: Clean Report'
-          }
+          onBackToSupport={() => setStage('support_system')}
+          backStageLabel="Support System"
+          onContinueToNextStage={() => setStage('survey_overbreak')}
+          nextStageLabel="Next: Survey & Overbreak"
         />
       )}
 
@@ -18743,7 +18710,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
           activeRound={activeRound}
           onUpdateProject={updateActiveProject}
           onUpdateRound={updateActiveRound}
-          onBackToSupport={() => setStage('support_system')}
+          onBackToSupport={() => setStage('fem_dem_analysis')}
           onContinueToReport={() => setStage('word_template_export')}
         />
       )}
@@ -18814,457 +18781,11 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               onUpdateRound={updateActiveRound}
               onBackToCleanReport={() => setStage('word_template_export')}
               onProceedTo3DReport={() => {
-                if (mappingDomain === 'TUNNEL') {
-                  setStage('fem_dem_analysis');
-                } else {
-                  setStage('word_template_export');
-                }
+                saveFieldMappingStore(latestStoreRef.current, mappingDomainRef.current);
+                setSetupWindowStep('face');
+                setStage('project_setup');
               }}
-              nextButtonLabel={mappingDomain === 'TUNNEL' ? 'Next: FEM & DEM Analysis' : undefined}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* ==================== STAGE 12 / 14: ADVANCE GEOLOGICAL ANALYSIS VIEW (Directly Embedded) ==================== */}
-      {(stage === 'advance_analysis' || stage === 'geology_3d_report') && activeProject && activeLocation && activeRound && (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          <FaceCompletionAndReviewBar
-            activeProject={activeProject}
-            activeLocation={activeLocation}
-            activeRound={activeRound}
-            mappingDomain={mappingDomain}
-            onUpdateRound={(patch) => {
-              updateActiveRound((r) => ({ ...r, ...patch }));
-              saveFieldMappingStore(latestStoreRef.current, mappingDomainRef.current);
-            }}
-            onReturnToFaceList={() => {
-              saveFieldMappingStore(latestStoreRef.current, mappingDomainRef.current);
-              setSetupWindowStep('face');
-              setStage('project_setup');
-            }}
-          />
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-slate-950">
-            <AdvancedGeologicalAnalysisModal
-              fullPage
-              isOpen={true}
-              onClose={() => setStage('fem_dem_analysis')}
-              backLabel="Back to FEM & DEM"
-              activeProject={activeProject}
-              activeLocation={activeLocation}
-              activeRound={activeRound}
-              onUpdateRound={updateActiveRound}
-              mappingDomain={mappingDomain}
-              surfaceParams={surfaceParams}
-              surfaceSmrAnalysis={surfaceSmrAnalysis}
-              activeExcavationApproach={activeRound?.excavationApproach || 'full_face'}
-              isVerticalShaft={isVerticalShaftMode || activeLocation?.undergroundSubMode === 'vertical_shaft'}
-              shaftHalfSide={normalizeVerticalShaftHalfSide(activeRound?.shaftHalfSide)}
-              shaftCenterMedianStatus={normalizeVerticalShaftCenterMedianStatus(activeRound?.shaftCenterMedianStatus)}
-              geometry={(() => {
-                const baseShape =
-                  activeLocation?.shape === 'horseshoe'
-                    ? 'horseshoe'
-                    : activeLocation?.shape === 'circular'
-                    ? 'circular'
-                    : activeLocation?.shape === 'modified_horseshoe'
-                    ? 'modified_horseshoe'
-                    : activeLocation?.shape === 'rectangular'
-                    ? 'rectangular'
-                    : activeLocation?.shape === 'freeform_custom'
-                    ? 'freeform_custom'
-                    : 'd_shaped';
-                const w = activeLocation?.widthM || 8.5;
-                const h = activeLocation?.heightM || 7.5;
-                const wh = activeLocation?.wallHeightM || 4.2;
-                const g =
-                  activeLocation?.customGeometry ||
-                  createTunnelGeometry(w, h, wh, baseShape);
-                return {
-                  ...g,
-                  type: baseShape,
-                  width: activeLocation?.widthM || g.width || 8.5,
-                  height: activeLocation?.heightM || g.height || 7.5,
-                  wallHeight: activeLocation?.wallHeightM || g.wallHeight || 4.2,
-                  crownRadius: (activeLocation as any)?.crownRadiusM || g.crownRadius || w / 2,
-                  crossSectionPoints:
-                    activeLocation?.customCrossSectionPoints &&
-                    activeLocation.customCrossSectionPoints.length >= 3
-                      ? activeLocation.customCrossSectionPoints
-                      : g.crossSectionPoints,
-                };
-              })()}
-              settings={{
-                projectName: activeProject?.projectName || 'Tunnel Field Project',
-                tunnelName: activeLocation?.name || 'Heading 1',
-                location: activeLocation?.name || '',
-                locationName: activeLocation?.name || 'Active Face',
-                driveDirectionInput: `N ${Math.round(activeRound?.tunnelDriveDirection ?? activeLocation?.defaultDriveAzimuth ?? 0)}° E`,
-                driveDirection: activeRound?.tunnelDriveDirection ?? activeLocation?.defaultDriveAzimuth ?? 0,
-                chainage: `RD ${activeRound?.chainageFrom || '0.00'}m - ${activeRound?.chainageTo || '3.00'}m`,
-                faceChainage: `RD ${activeRound?.chainageTo || '3.00'}m`,
-                roundLength: activeRound?.pullLengthMeters || 3.0,
-                date: activeRound?.dateAndTimeOfExcavation || new Date().toISOString().slice(0, 10),
-                mappedBy: activeRound?.geologistName || '',
-                lithology:
-                  activeRound?.rockType ||
-                  activeRound?.lithologyStrokes?.[0]?.rockName ||
-                  'Unspecified Lithology',
-              }}
-              joints={(() => {
-                const parseSpacingM = (spStr?: string) => {
-                  if (!spStr) return 0.45;
-                  if (spStr.includes('< 0.06')) return 0.04;
-                  if (spStr.includes('0.06m - 0.2m')) return 0.13;
-                  if (spStr.includes('0.2m - 0.6m')) return 0.4;
-                  if (spStr.includes('0.6m - 2m')) return 1.2;
-                  if (spStr.includes('2m - 6m')) return 3.5;
-                  if (spStr.includes('> 6m')) return 6.5;
-                  const m = spStr.match(/(\d+(?:\.\d+)?)/);
-                  return m ? parseFloat(m[1]) : 0.45;
-                };
-                const parseApertureMm = (apStr?: string) => {
-                  if (!apStr || apStr === 'None') return 0.5;
-                  if (apStr.includes('< 0.1')) return 0.1;
-                  if (apStr.includes('0.1 - 1.0')) return 0.5;
-                  if (apStr.includes('1.0 - 5.0')) return 2.5;
-                  if (apStr.includes('> 5.0')) return 8.0;
-                  return 1.0;
-                };
-
-                const traceJoints = (activeRound?.jointTraces || []).map((t) => {
-                  const setRec = activeRound?.discontinuitySets?.[t.setId as FieldJointSetId];
-                  const setDipDir = setRec ? Math.round((setRec.dipDirectionFrom + setRec.dipDirectionTo) / 2) : 135;
-                  const setDip = setRec ? Math.round((setRec.dipAmountFrom + setRec.dipAmountTo) / 2) : 65;
-                  const spacingM = parseSpacingM(setRec?.spacing);
-                  const apertureMm = parseApertureMm(setRec?.aperture);
-                  return {
-                    id: t.id,
-                    surface: (t.panel === 'left_wall'
-                      ? 'leftWall'
-                      : t.panel === 'right_wall' || t.panel === 'shaft_sn'
-                      ? 'rightWall'
-                      : t.panel) as SurfaceType,
-                    points: t.points.map((p) => ({ x: p.x, y: p.y })),
-                    dipDirection: t.dipDirection ?? setDipDir,
-                    dip: t.dipAmount ?? setDip,
-                    strike: t.strike ?? (((t.dipDirection ?? setDipDir) - 90 + 360) % 360),
-                    set: t.setId || 'J1',
-                    featureType: 'joint',
-                    type: 'Joint',
-                    persistenceMeters: t.traceLengthM || (t as any).lengthMeters || 2.5,
-                    spacingMeters: spacingM,
-                    spacingM: spacingM,
-                    roughness: 'ROUGH_PLANAR' as const,
-                    apertureMm,
-                    weathering: 'SLIGHTLY_WEATHERED' as const,
-                    infilling: 'NONE' as const,
-                    seepageCondition: 'DRY' as const,
-                    visible: true,
-                  };
-                });
-
-                const dipSurfaceJoints = (activeRound?.dipPlaneSurfaces || []).map((s) => {
-                  const setRec = activeRound?.discontinuitySets?.[s.setId as FieldJointSetId];
-                  const setDipDir = setRec ? Math.round((setRec.dipDirectionFrom + setRec.dipDirectionTo) / 2) : 135;
-                  const setDip = setRec ? Math.round((setRec.dipAmountFrom + setRec.dipAmountTo) / 2) : 60;
-                  const spacingM = parseSpacingM(setRec?.spacing);
-                  const apertureMm = parseApertureMm(setRec?.aperture);
-                  return {
-                    id: s.id,
-                    surface: (s.panel === 'left_wall'
-                      ? 'leftWall'
-                      : s.panel === 'right_wall' || s.panel === 'shaft_sn'
-                      ? 'rightWall'
-                      : s.panel) as SurfaceType,
-                    points: (s.outlinePolygon || s.points || []).map((p) => ({ x: p.x, y: p.y })),
-                    dipDirection: s.dipDirection ?? setDipDir,
-                    dip: s.dipAmount ?? setDip,
-                    strike: s.strike ?? (((s.dipDirection ?? setDipDir) - 90 + 360) % 360),
-                    set: s.setId || 'J1',
-                    featureType: 'joint',
-                    type: 'Dip Surface',
-                    persistenceMeters: 3.0,
-                    spacingMeters: spacingM,
-                    spacingM: spacingM,
-                    roughness: 'ROUGH_PLANAR' as const,
-                    apertureMm,
-                    weathering: 'SLIGHTLY_WEATHERED' as const,
-                    infilling: 'NONE' as const,
-                    seepageCondition: 'DRY' as const,
-                    visible: true,
-                  };
-                });
-
-                const structuralJoints = (activeRound?.structuralFeatures || []).map((f, idx) => {
-                  const isFaultOrShear =
-                    f.featureType === 'fault' ||
-                    f.featureType === 'thrust_fault' ||
-                    f.featureType === 'shear_zone';
-                  const thickMm = f.thicknessCm ? f.thicknessCm * 10 : isFaultOrShear ? 350 : 25;
-                  return {
-                    id: f.id,
-                    surface: (f.panel === 'left_wall'
-                      ? 'leftWall'
-                      : f.panel === 'right_wall' || f.panel === 'shaft_sn'
-                      ? 'rightWall'
-                      : f.panel) as SurfaceType,
-                    points: (f.points || []).map((p) => ({ x: p.x, y: p.y })),
-                    dipDirection: f.dipDirection ?? 140,
-                    dip: f.dipAmount ?? 65,
-                    strike: (((f.dipDirection ?? 140) - 90 + 360) % 360),
-                    set: isFaultOrShear ? `F${idx + 1}` : 'J1',
-                    featureType: isFaultOrShear ? 'fault' : 'bedding',
-                    type: f.featureType,
-                    persistenceMeters: 5.0,
-                    spacingMeters: 1.0,
-                    spacingM: 1.0,
-                    roughness: 'SLICKENSIDED_PLANAR' as const,
-                    apertureMm: thickMm,
-                    weathering: 'HIGHLY_WEATHERED' as const,
-                    infilling: 'SOFT_GOUGE' as const,
-                    seepageCondition: 'DAMP' as const,
-                    visible: true,
-                  };
-                });
-
-                return [...traceJoints, ...dipSurfaceJoints, ...structuralJoints] as unknown as Joint[];
-              })()}
-              jointSets={(() => {
-                const rawSets = activeRound?.discontinuitySets
-                  ? Object.values(activeRound.discontinuitySets)
-                  : [];
-                const activeSets = rawSets.filter((s) => {
-                  const traceMatchCount =
-                    (activeRound?.jointTraces || []).filter((t) => t.setId === s.setId).length +
-                    (activeRound?.dipPlaneSurfaces || []).filter((d) => d.setId === s.setId).length;
-                  return (
-                    traceMatchCount > 0 ||
-                    (s.manualOrientationOverride && s.dipAmountTo > 0)
-                  );
-                });
-                return activeSets.map((s, idx) => {
-                  const traceCount =
-                    (activeRound?.jointTraces || []).filter((t) => t.setId === s.setId).length +
-                      (activeRound?.dipPlaneSurfaces || []).filter((d) => d.setId === s.setId).length ||
-                    1;
-                  const meanDipDirection = Math.round((s.dipDirectionFrom + s.dipDirectionTo) / 2) || 135;
-                  const meanDip = Math.round((s.dipAmountFrom + s.dipAmountTo) / 2) || 65;
-                  return {
-                    id: s.setId || `J${idx + 1}`,
-                    name: `Joint Set ${s.setId || `J${idx + 1}`}`,
-                    color:
-                      idx === 0
-                        ? '#ef4444'
-                        : idx === 1
-                        ? '#3b82f6'
-                        : idx === 2
-                        ? '#10b981'
-                        : '#f59e0b',
-                    meanDipDirection,
-                    meanDip,
-                    spacing: s.spacing || '0.2m - 0.6m',
-                    persistence: s.persistence || '3m - 10m',
-                    jrc: 8,
-                    jcs: 85,
-                    roughness: s.roughness || 'Rough planar',
-                    traceCount,
-                  };
-                }) as unknown as JointSet[];
-              })()}
-              qIndexParams={(() => {
-                if (!activeRound || activeRound.selectedClassifications?.q === false) return undefined;
-                const hasMappedFeatures =
-                  (activeRound.jointTraces?.length || 0) > 0 ||
-                  (activeRound.dipPlaneSurfaces?.length || 0) > 0 ||
-                  (activeRound.structuralFeatures?.length || 0) > 0 ||
-                  (activeRound.lithologyStrokes?.length || 0) > 0 ||
-                  (activeRound.waterMarks?.length || 0) > 0;
-                const hasEditedQ =
-                  activeRound.qSystem?.selectedRowCodes &&
-                  Object.keys(activeRound.qSystem.selectedRowCodes).length > 0;
-                if (!hasMappedFeatures && !hasEditedQ) return undefined;
-                const qCalc = computeFieldQValue(activeRound.qSystem);
-                const defQ = createDefaultQIndexParameters();
-                return {
-                  ...defQ,
-                  rqd: activeRound.qSystem.rqd,
-                  jn: activeRound.qSystem.jn,
-                  jr: activeRound.qSystem.jr,
-                  ja: activeRound.qSystem.ja,
-                  jw: activeRound.qSystem.jw,
-                  srf: activeRound.qSystem.srf,
-                  qValue: qCalc.qValue,
-                  rockClass: qCalc.rockClass,
-                };
-              })()}
-              rmrParams={(() => {
-                if (!activeRound || activeRound.selectedClassifications?.rmr === false) return undefined;
-                const hasMappedFeatures =
-                  (activeRound.jointTraces?.length || 0) > 0 ||
-                  (activeRound.dipPlaneSurfaces?.length || 0) > 0 ||
-                  (activeRound.structuralFeatures?.length || 0) > 0 ||
-                  (activeRound.lithologyStrokes?.length || 0) > 0 ||
-                  (activeRound.waterMarks?.length || 0) > 0;
-                const rmrSys = activeRound.rmrSystem;
-                const hasEditedRmr =
-                  rmrSys &&
-                  (rmrSys.ucsRating !== 12 ||
-                    rmrSys.rqdRating !== 13 ||
-                    rmrSys.spacingRating !== 10 ||
-                    rmrSys.conditionRating !== 20 ||
-                    rmrSys.waterRating !== 10);
-                if (!hasMappedFeatures && !hasEditedRmr) return undefined;
-                const totalRmr = Math.max(
-                  0,
-                  Math.min(
-                    100,
-                    (rmrSys?.ucsRating ?? 12) +
-                      (rmrSys?.rqdRating ?? 13) +
-                      (rmrSys?.spacingRating ?? 10) +
-                      (rmrSys?.conditionRating ?? 20) +
-                      (rmrSys?.waterRating ?? 10) +
-                      (rmrSys?.orientationAdj ?? -5)
-                  )
-                );
-                const defRmr = createDefaultRmrParameters();
-                return {
-                  ...defRmr,
-                  ucsRating: rmrSys?.ucsRating ?? 12,
-                  rqdRating: rmrSys?.rqdRating ?? 13,
-                  spacingRating: rmrSys?.spacingRating ?? 10,
-                  conditionRating: rmrSys?.conditionRating ?? 20,
-                  groundwaterRating: rmrSys?.waterRating ?? 10,
-                  orientationAdjustment: rmrSys?.orientationAdj ?? -5,
-                  totalRmr,
-                };
-              })()}
-              savedProjects={(() => {
-                if (!activeLocation) return [];
-                const locRounds = (store.rounds || []).filter(
-                  (r) =>
-                    r.locationId === activeLocation.id &&
-                    ((r.jointTraces?.length || 0) > 0 ||
-                      (r.dipPlaneSurfaces?.length || 0) > 0 ||
-                      (r.structuralFeatures?.length || 0) > 0 ||
-                      (r.lithologyStrokes?.length || 0) > 0)
-                );
-                const baseShape =
-                  activeLocation.shape === 'horseshoe'
-                    ? 'horseshoe'
-                    : activeLocation.shape === 'circular'
-                    ? 'circular'
-                    : activeLocation.shape === 'modified_horseshoe'
-                    ? 'modified_horseshoe'
-                    : activeLocation.shape === 'rectangular'
-                    ? 'rectangular'
-                    : activeLocation.shape === 'freeform_custom'
-                    ? 'freeform_custom'
-                    : 'd_shaped';
-                const locW = activeLocation.widthM || 8.5;
-                const locH = activeLocation.heightM || 7.5;
-                const locWh = activeLocation.wallHeightM || 4.2;
-                const baseGeom =
-                  activeLocation.customGeometry ||
-                  createTunnelGeometry(locW, locH, locWh, baseShape);
-                const exactGeom = {
-                  ...baseGeom,
-                  type: baseShape,
-                  width: locW,
-                  height: locH,
-                  wallHeight: locWh,
-                  crownRadius: (activeLocation as any).crownRadiusM || baseGeom.crownRadius || locW / 2,
-                  crossSectionPoints:
-                    activeLocation.customCrossSectionPoints &&
-                    activeLocation.customCrossSectionPoints.length >= 3
-                      ? activeLocation.customCrossSectionPoints
-                      : baseGeom.crossSectionPoints,
-                };
-
-                return locRounds.map((r) => {
-                  const pullLen = r.pullLengthMeters || 3.0;
-                  const parsed = parsePullIntervalFromRecord(r.chainageFrom || '', r.chainageTo || '', pullLen);
-                  const qCalc = computeFieldQValue(r.qSystem);
-                  const rmrSys = r.rmrSystem;
-                  const totalRmr = Math.max(
-                    0,
-                    Math.min(
-                      100,
-                      (rmrSys?.ucsRating ?? 12) +
-                        (rmrSys?.rqdRating ?? 13) +
-                        (rmrSys?.spacingRating ?? 10) +
-                        (rmrSys?.conditionRating ?? 20) +
-                        (rmrSys?.waterRating ?? 10) +
-                        (rmrSys?.orientationAdj ?? -5)
-                    )
-                  );
-                  return {
-                    id: r.id,
-                    projectName: activeProject?.projectName || 'Tunnel Project',
-                    tunnelName: activeLocation.name,
-                    location: activeLocation.name,
-                    chainage: `RD ${r.chainageFrom || '0.00'}m - ${r.chainageTo || '3.00'}m`,
-                    faceChainage: `RD ${r.chainageTo || parsed.toRd.toFixed(1)}m`,
-                    numericChainageMeters: parsed.toRd,
-                    date: r.dateAndTimeOfExcavation || new Date().toISOString().slice(0, 10),
-                    savedAt: r.updatedAt || new Date().toISOString(),
-                    mappingMode: 'tunnel_3d',
-                    geometry: exactGeom,
-                    settings: {
-                      projectName: activeProject?.projectName || 'Tunnel Project',
-                      tunnelName: activeLocation.name,
-                      location: activeLocation.name,
-                      driveDirectionInput: String(r.tunnelDriveDirection || 0),
-                      driveDirection: r.tunnelDriveDirection || 0,
-                      chainage: `RD ${r.chainageFrom || '0.00'}m - ${r.chainageTo || '3.00'}m`,
-                      faceChainage: `RD ${r.chainageTo || parsed.toRd.toFixed(1)}m`,
-                      roundLength: pullLen,
-                      date: r.dateAndTimeOfExcavation || new Date().toISOString().slice(0, 10),
-                      mappedBy: r.geologistName || '',
-                      lithology: r.rockType || r.lithologyStrokes?.[0]?.rockName || 'Rock Mass',
-                    },
-                    joints: (r.jointTraces || []).map((jt) => ({
-                      id: jt.id,
-                      surface: (jt.panel === 'left_wall'
-                        ? 'leftWall'
-                        : jt.panel === 'right_wall'
-                        ? 'rightWall'
-                        : jt.panel || 'face') as SurfaceType,
-                      points: jt.points.map((pt) => {
-                        const isNorm = pt.x >= -0.05 && pt.x <= 1.05 && pt.y >= -0.05 && pt.y <= 1.05;
-                        return isNorm
-                          ? { x: (pt.x - 0.5) * locW, y: (1 - pt.y) * locH }
-                          : { x: pt.x, y: pt.y };
-                      }),
-                      dipDirection: jt.dipDirection ?? 135,
-                      dip: jt.dipAmount ?? 65,
-                      strike: jt.strike ?? 45,
-                      set: jt.setId || 'J1',
-                    })),
-                    lithologyRegions: (r.lithologyStrokes || [])
-                      .filter((st) => st.mode !== 'lithology_erase')
-                      .map((st) => ({
-                        id: st.id,
-                        surface: 'face',
-                        polygon: (st.polygon && st.polygon.length >= 2 ? st.polygon : st.points).map((pt) => {
-                          const isNorm = pt.x >= -0.05 && pt.x <= 1.05 && pt.y >= -0.05 && pt.y <= 1.05;
-                          return isNorm
-                            ? { x: (pt.x - 0.5) * locW, y: (1 - pt.y) * locH }
-                            : { x: pt.x, y: pt.y };
-                        }),
-                        lithologyName: st.rockName || r.rockType || 'Rock Mass',
-                      })),
-                    qIndexParams: {
-                      ...createDefaultQIndexParameters(),
-                      qValue: qCalc.qValue,
-                    },
-                    rmrParams: {
-                      ...createDefaultRmrParameters(),
-                      totalRmr,
-                    },
-                  } as unknown as SavedProjectRecord;
-                });
-              })()}
+              nextButtonLabel="Finish & Return to Face List"
             />
           </div>
         </div>

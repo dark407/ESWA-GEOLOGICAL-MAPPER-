@@ -98,10 +98,6 @@ import {
   PlaneEquation,
   computeRoofArchArcLengthTable,
 } from '../engine/joint3DInspectorEngine';
-import { AdvancedGeologicalAnalysisModal } from './AdvancedGeologicalAnalysisModal';
-import { DigitalTwinPhotogrammetryModal } from './DigitalTwinPhotogrammetryModal';
-import { createTunnelGeometry } from '../engine/geometryEngine';
-import { Joint, JointSet, SurfaceType } from '../types/tunnel';
 
 export interface FreePlaneDraftState {
   active: boolean;
@@ -874,11 +870,22 @@ const NatmJoint3DInspectorModalContent: React.FC<
   }));
 
   useEffect(() => {
-    setEnabledCutPanels({
+    const nextPanels = {
       ...defaultEnabledCutPanels,
       ...(inspectTargetType === 'dip_surface'
         ? currentDipSurface?.enabledCutPanels
         : currentJoint.enabledCutPanels),
+    };
+    setEnabledCutPanels((prev) => {
+      const prevKeys = Object.keys(prev) as FieldPanelId[];
+      const nextKeys = Object.keys(nextPanels) as FieldPanelId[];
+      if (
+        prevKeys.length === nextKeys.length &&
+        nextKeys.every((k) => Boolean(prev[k]) === Boolean(nextPanels[k]))
+      ) {
+        return prev;
+      }
+      return nextPanels;
     });
   }, [
     currentJointId,
@@ -1001,9 +1008,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
   // Interactive 3D Compass & Plot Plane State (Compass hidden by default for clean canvas view)
   const [showCompass, setShowCompass] = useState<boolean>(false);
-  const [showAdvanceAnalysis, setShowAdvanceAnalysis] = useState<boolean>(false);
   const [showIntensityMethodModal, setShowIntensityMethodModal] = useState<boolean>(false);
-  const [showDigitalTwinModal, setShowDigitalTwinModal] = useState<boolean>(false);
   const [cameraTheta, setCameraTheta] = useState<number>(Math.PI / 4);
   const [showPlotPlaneDrawer, setShowPlotPlaneDrawer] = useState<boolean>(false);
   const [plotPlaneAnchorType, setPlotPlaneAnchorType] = useState<
@@ -1279,44 +1284,6 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
   // 8. Automated Engine Validation Test Report (Cached at module scope for instant modal launch)
   const validationReport = useMemo(() => getCachedValidationReport(), []);
-
-  // Format joints for Advance Geological Analysis modal integration
-  const convertedJoints = useMemo(() => {
-    return (allRoundJoints || []).map((t) => ({
-      id: t.id,
-      surface: (t.panel === 'left_wall' ? 'leftWall' : t.panel === 'right_wall' ? 'rightWall' : t.panel) as SurfaceType,
-      points: t.points.map((p) => ({ x: p.x, y: p.y })),
-      dipDirection: t.dipDirection ?? 135,
-      dip: t.dipAmount ?? 65,
-      strike: t.strike ?? 45,
-      set: t.setId || 'J1',
-      persistenceMeters: (t as any).lengthMeters || 3.0,
-      spacingMeters: 0.8,
-      roughness: 'ROUGH_PLANAR' as const,
-      apertureMm: 1.5,
-      weathering: 'SLIGHTLY_WEATHERED' as const,
-      infilling: 'NONE' as const,
-      seepageCondition: 'DRY' as const,
-      visible: true,
-    })) as unknown as Joint[];
-  }, [allRoundJoints]);
-
-  const convertedJointSets = useMemo(() => {
-    const sets = ['J1', 'J2', 'J3'];
-    return sets.map((s, idx) => ({
-      id: s,
-      name: `Joint Set ${s}`,
-      color: idx === 0 ? '#ef4444' : idx === 1 ? '#3b82f6' : '#10b981',
-      meanDipDirection: idx === 0 ? 135 : idx === 1 ? 225 : 315,
-      meanDip: idx === 0 ? 70 : idx === 1 ? 65 : 45,
-      spacing: '0.45m',
-      persistence: '3.2m',
-      jrc: 8,
-      jcs: 85,
-      roughness: 'Rough planar',
-      traceCount: 4,
-    })) as unknown as JointSet[];
-  }, []);
 
   // -------------------------------------------------------------------------
   // THREE.JS HIGH-PERFORMANCE ON-DEMAND 3D CANVAS RENDERING
@@ -4884,15 +4851,6 @@ const NatmJoint3DInspectorModalContent: React.FC<
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowDigitalTwinModal(true)}
-              className="px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-mono text-[10.5px] sm:text-[11px] font-bold flex items-center gap-1.5 shadow cursor-pointer transition-colors shrink-0"
-              title="Open 3D Digital Twin & Photogrammetry Workbench to extract exact 3D facet Dip Direction & Dip Amount"
-            >
-              <Camera className="w-3.5 h-3.5" />
-              <span>3D Digital Twin</span>
-            </button>
             {/* Horizontal & Vertical Adaptive Mode Segmented Controls */}
             <div className="flex items-center p-0.5 rounded-xl bg-slate-800/90 border border-slate-700/80 font-mono text-[10.5px] sm:text-[11px] font-bold shadow-inner shrink-0">
               <button
@@ -7747,74 +7705,6 @@ const NatmJoint3DInspectorModalContent: React.FC<
             </div>
           </div>
         </div>
-      )}
-
-      {/* EMBEDDED ADVANCE GEOLOGICAL ANALYTICS VIEW */}
-      {showAdvanceAnalysis && (
-        <div className="fixed inset-0 z-[70] bg-slate-950">
-          <AdvancedGeologicalAnalysisModal
-            fullPage
-            isOpen={true}
-            onClose={() => setShowAdvanceAnalysis(false)}
-            geometry={createTunnelGeometry(
-              tunnelGeometry.widthM || 8.5,
-              tunnelGeometry.heightM || 7.5,
-              tunnelGeometry.wallHeightM || 4.2,
-              tunnelGeometry.tunnelShape === 'horseshoe' ? 'horseshoe' : 'd_shaped'
-            )}
-            settings={{
-              projectName: 'NATM Field Mapping',
-              tunnelName: 'NATM Tunnel Heading',
-              location: '',
-              locationName: 'Active Face',
-              driveDirectionInput: `N ${Math.round(tunnelGeometry.driveAzimuthDeg || 0)}° E`,
-              driveDirection: tunnelGeometry.driveAzimuthDeg || 0,
-              chainage: `RD ${tunnelGeometry.currentChainageM || 100}m`,
-              faceChainage: `RD ${tunnelGeometry.currentChainageM || 100}m`,
-              roundLength: tunnelGeometry.pullLengthM || 3.0,
-              date: new Date().toISOString().slice(0, 10),
-              mappedBy: 'Geotechnical Engineer',
-              lithology: 'Granite / Schist',
-            }}
-            joints={convertedJoints}
-            jointSets={convertedJointSets}
-          />
-        </div>
-      )}
-
-      {/* EMBEDDED 3D DIGITAL TWIN & PHOTOGRAMMETRY WORKBENCH */}
-      {showDigitalTwinModal && (
-        <DigitalTwinPhotogrammetryModal
-          isOpen={showDigitalTwinModal}
-          onClose={() => setShowDigitalTwinModal(false)}
-          geometry={tunnelGeometry}
-          initialPanel={currentJoint.panel || 'face'}
-          existingJointTraces={allRoundJoints}
-          existingDipSurfaces={allRoundDipSurfaces}
-          onSaveJointTrace={(newTrace) => {
-            onSaveJoint(newTrace);
-          }}
-          onSaveDipSurface={(newSurface) => {
-            if (onSaveDipSurface) onSaveDipSurface(newSurface);
-          }}
-          onUpdateExistingJointTrace={(_traceId, newDipDir, newDipAmt, _newStrike, newSense) => {
-            setDipHalfCircleSense(newSense);
-            setHingeDipSide(newSense === 'inwards' ? 'heading' : 'collar');
-            setDipDirection(Math.round(newDipDir));
-            setDipAmount(Math.round(newDipAmt));
-            setHingeDipDeg(Math.round(newDipAmt));
-            setMeasurementSource('PHOTOGRAMMETRY_MULTIVIEW');
-          }}
-          onApplyToActiveInspector={(fit) => {
-            setDipHalfCircleSense(fit.dipHalfCircleSense);
-            setHingeDipSide(fit.dipHalfCircleSense === 'inwards' ? 'heading' : 'collar');
-            setDipDirection(Math.round(fit.dipDirectionDeg));
-            setDipAmount(Math.round(fit.dipAmountDeg));
-            setHingeDipDeg(Math.round(fit.dipAmountDeg));
-            setJointSetId(fit.setId);
-            setMeasurementSource('PHOTOGRAMMETRY_MULTIVIEW');
-          }}
-        />
       )}
     </div>
   );

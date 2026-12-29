@@ -213,6 +213,11 @@ export interface DemKeyBlock2D {
   dispBeforeMm: number;
   dispAfterMm: number;
   boltsIntersectingCount: number;
+  boltSupportKn?: number;
+  shotcreteSupportKn?: number;
+  wireMeshSupportKn?: number;
+  ribSupportKn?: number;
+  forepolingSupportKn?: number;
   anchorageBeyondPlasticZone: boolean;
   statusBefore: 'UNSTABLE' | 'MARGINALLY STABLE' | 'STABLE' | 'NOT ASSESSED';
   statusAfter: 'UNSTABLE' | 'MARGINALLY STABLE' | 'STABLE' | 'NOT ASSESSED';
@@ -230,6 +235,7 @@ export interface SupportContributionBreakdown {
   steelSetOrLatticePressureMpa: number;
   steelSetOrLatticeStiffnessMpaPerM: number;
   wireMeshRetentionKpa: number;
+  wireMeshStiffnessMpaPerM?: number;
   forepolingOrCanopyPressureMpa: number;
   totalMaxSupportPressureMpa: number;
   totalEffectiveSupportPressureMpa: number;
@@ -238,6 +244,9 @@ export interface SupportContributionBreakdown {
   boltSpacingInPlaneM: number;
   boltSpacingLongitudinalM: number;
   shotcreteThicknessMm: number;
+  shotcreteCrownThicknessMm?: number;
+  shotcreteWallThicknessMm?: number;
+  shotcreteTypeLabel?: string;
 }
 
 export interface GrcPoint {
@@ -1883,11 +1892,43 @@ export function runCompleteFemDemAnalysis(
     ).toFixed(2)
   );
 
-  // Respect user's primary chosen classification if entered (RMR89, Q/NMT, I-System, GSI)
+  // Respect user's primary chosen classification & apply Hoek, Carter & Diederichs (2013) GSI equations
+  // - From RMR89 sub-ratings: GSI = 1.5 * JCond89 + RQD / 2 (avoids groundwater/stress double-counting)
+  // - From Q sub-ratings: Q' = (RQD/Jn)*(Jr/Ja) -> GSI = 9 * ln(Q') + 44
   const primarySys = round?.selectedClassifications?.primarySystem;
   const iDerivedGsi =
     hasISystem && iSysRes?.iValue !== null && iSysRes?.iValue !== undefined
       ? Math.max(12, Math.min(90, Math.round(iSysRes.iValue)))
+      : null;
+
+  const hasRmrJCondAndRqd =
+    round?.rmrSystem?.conditionRating !== null &&
+    round?.rmrSystem?.conditionRating !== undefined &&
+    Number(round.rmrSystem.conditionRating) > 0 &&
+    round?.qSystem?.rqd !== null &&
+    round?.qSystem?.rqd !== undefined &&
+    Number(round.qSystem.rqd) > 0;
+  const gsiFromRmr2013 = hasRmrJCondAndRqd
+    ? 1.5 * Number(round.rmrSystem!.conditionRating) + Number(round.qSystem!.rqd) / 2
+    : hasRmr
+    ? rmrRes.totalRmr! - 5
+    : null;
+
+  const hasQPrimeInputs =
+    hasQ &&
+    Number(round?.qSystem?.rqd || 0) > 0 &&
+    Number(round?.qSystem?.jn || 0) > 0 &&
+    Number(round?.qSystem?.jr || 0) > 0 &&
+    Number(round?.qSystem?.ja || 0) > 0;
+  const qPrimeVal = hasQPrimeInputs
+    ? (Number(round!.qSystem!.rqd) / Math.max(0.5, Number(round!.qSystem!.jn))) *
+      (Number(round!.qSystem!.jr) / Math.max(0.5, Number(round!.qSystem!.ja)))
+    : null;
+  const gsiFromQ2013 =
+    qPrimeVal !== null && qPrimeVal > 0
+      ? 9 * Math.log(qPrimeVal) + 44
+      : hasQ
+      ? 9 * Math.log(Math.max(0.01, qRes.qValue!)) + 44
       : null;
 
   const synthesizedGsi = Math.max(
@@ -1899,14 +1940,14 @@ export function runCompleteFemDemAnalysis(
           ? Number(round.gsiValue)
           : primarySys === 'i_system' && iDerivedGsi !== null
           ? iDerivedGsi
-          : (primarySys === 'q' || primarySys === 'nmt') && hasQ
-          ? Math.max(15, 9 * Math.log(qRes.qValue!) + 44)
-          : primarySys === 'rmr' && hasRmr
-          ? Math.max(15, rmrRes.totalRmr! - 5)
-          : hasRmr
-          ? Math.max(15, rmrRes.totalRmr! - 5)
-          : hasQ
-          ? Math.max(15, 9 * Math.log(qRes.qValue!) + 44)
+          : (primarySys === 'q' || primarySys === 'nmt') && gsiFromQ2013 !== null
+          ? Math.max(15, gsiFromQ2013)
+          : primarySys === 'rmr' && gsiFromRmr2013 !== null
+          ? Math.max(15, gsiFromRmr2013)
+          : gsiFromRmr2013 !== null
+          ? Math.max(15, gsiFromRmr2013)
+          : gsiFromQ2013 !== null
+          ? Math.max(15, gsiFromQ2013)
           : iDerivedGsi !== null
           ? iDerivedGsi
           : Math.max(15, synthesizedRmr - 5)
@@ -2306,10 +2347,10 @@ export function runCompleteFemDemAnalysis(
     ? jrDerivedJrc * 0.65 + refLitho.defaultJrc * 0.35
     : refLitho.defaultJrc;
 
-  // Barton & Bandis (1982) scale effect for trace persistence L_n and fault/shear reduction
+  // Barton & Bandis (1982) exact scale effect for trace persistence L_n (L_0 = 0.1m reference sample)
   const scaleFactorJrc = Math.pow(
-    Math.max(1.0, Math.min(12.0, avgPersistenceM / 0.2)),
-    -0.012 * baseJrc0
+    Math.max(1.0, Math.min(20.0, avgPersistenceM / 0.1)),
+    -0.02 * Math.min(18, baseJrc0)
   );
   const faultJrcPenalty = lithoInfo.mappedFaultOrShearCount > 0 ? 0.82 : 1.0;
   const derivedJrc = Number(
@@ -2515,29 +2556,52 @@ export function runCompleteFemDemAnalysis(
     classificationSourceLabel,
   };
 
-  // 5. Evaluate Actual Installed ESWA Support System (Hoek & Brown 1997 / Brady & Brown 2004 Support Stiffness)
+  // 5. Evaluate Actual Installed ESWA Support System (Hoek & Brown 1997 / EFNARC / IS 1566 / Brady & Brown 2004)
+  //    Reads ALL field names & legacy aliases across Rock Bolts, Spot Bolts, Shotcrete (Crown & Wall),
+  //    Wire Mesh, Lattice Girders, ISMB Steel Ribs, Forepoling, Pipe Roofing, and Consolidation Grouting.
   const sup: FieldSupportSystemConfig = round.supportSystem || createDefaultSupportSystem();
   const activeSystemsSummary: string[] = [];
 
+  const normSupportScope = (sc?: string): 'crown_only' | 'crown_wall' | 'full' =>
+    sc === 'crown_only' || sc === 'crown' ? 'crown_only' : sc === 'full' ? 'full' : 'crown_wall';
+
+  const rockBoltsActive = Boolean(sup.rockBoltsEnabled || sup.rockBoltEnabled || sup.soilNailsEnabled);
+  const rockBoltScopeNorm = normSupportScope(sup.rockBoltScope);
+  const boltLenM = Math.max(1.5, Number(sup.rockBoltLengthM || sup.soilNailLengthM || 4.0));
+  const boltSpInM = Math.max(
+    0.5,
+    Number(sup.rockBoltInPlaneSpacingM || sup.rockBoltSpacingInPlaneM || sup.soilNailSpacingM || 1.5)
+  );
+  const boltSpLongM = Math.max(
+    0.5,
+    Number(sup.rockBoltLongitudinalSpacingM || sup.rockBoltSpacingPullM || sup.soilNailSpacingM || 1.5)
+  );
+  const boltTypeLower = (sup.rockBoltType || sup.soilNailType || '').toLowerCase();
+  const parsedBoltDiaMm = Number(
+    sup.rockBoltDiameterMm ||
+      (boltTypeLower.match(/(\d{2})\s*mm/)?.[1] ?? 0) ||
+      (boltTypeLower.includes('32') ? 32 : boltTypeLower.includes('20') ? 20 : 25)
+  );
+  const boltDiaMm = Math.max(16, Math.min(45, parsedBoltDiaMm || 25));
+  const boltAreaM2 = Math.PI * Math.pow(boltDiaMm / 2000, 2);
+  const boltFyMpa =
+    boltTypeLower.includes('sda') || boltTypeLower.includes('ibo') || boltTypeLower.includes('swellex')
+      ? 550
+      : 500;
+  const boltTensileCapKn = Math.max(120, Math.round(boltAreaM2 * boltFyMpa * 1000));
+
   let rockBoltsPressureMpa = 0;
   let rockBoltsStiffnessMpaPerM = 0;
-  const boltLenM = Math.max(1.5, Number(sup.rockBoltLengthM || sup.soilNailLengthM || 4.0));
-  const boltSpInM = Math.max(0.5, Number(sup.rockBoltInPlaneSpacingM || sup.soilNailSpacingM || 1.5));
-  const boltSpLongM = Math.max(0.5, Number(sup.rockBoltLongitudinalSpacingM || sup.soilNailSpacingM || 1.5));
-
-  if (sup.rockBoltsEnabled || sup.soilNailsEnabled) {
-    // 25mm rebar ultimate tensile capacity T_bf ≈ 0.245 MN
-    const boltCapacityMn = 0.245;
+  if (rockBoltsActive) {
+    const boltCapacityMn = boltTensileCapKn / 1000;
     rockBoltsPressureMpa = boltCapacityMn / (boltSpInM * boltSpLongM);
-    // Bolt stiffness K_sb = (E_s * A_s) / (L_b * s_c * s_l * R_eq)
-    const steelAreaM2 = Math.PI * Math.pow(0.0125, 2); // 25mm dia
     const steelModulusMpa = 200000;
     rockBoltsStiffnessMpaPerM =
-      (steelModulusMpa * steelAreaM2) / (boltLenM * boltSpInM * boltSpLongM);
+      (steelModulusMpa * boltAreaM2) / (boltLenM * boltSpInM * boltSpLongM);
     activeSystemsSummary.push(
       sup.soilNailsEnabled
-        ? `Soil Nails ${sup.soilNailType || 'Ø25mm'} L=${boltLenM}m @ ${boltSpInM}×${boltSpLongM}m`
-        : `Systematic Bolts (${sup.rockBoltType || 'Ø25mm Grouted'}) L=${boltLenM}m @ ${boltSpInM}×${boltSpLongM}m`
+        ? `Soil Nails ${sup.soilNailType || `Ø${boltDiaMm}mm`} L=${boltLenM}m @ ${boltSpInM}×${boltSpLongM}m`
+        : `Systematic Bolts (${sup.rockBoltType || `Ø${boltDiaMm}mm Grouted`}) L=${boltLenM}m @ ${boltSpInM}×${boltSpLongM}m`
     );
   }
 
@@ -2556,7 +2620,7 @@ export function runCompleteFemDemAnalysis(
       : spanWidthM * 2 + totalHeightM;
     const pullLenM = Math.max(1.0, round.pullLengthMeters || 3.0);
     const addedPressureMpa = totalSpotTensileKn / Math.max(1, tunnelPerimM * pullLenM * 1000);
-    spotBoltsPressureMpa = Number(Math.min(0.12, Math.max(0.015 * spotBoltsCount, addedPressureMpa)).toFixed(3));
+    spotBoltsPressureMpa = Number(Math.min(0.14, Math.max(0.015 * spotBoltsCount, addedPressureMpa)).toFixed(3));
     activeSystemsSummary.push(
       isVertShaft
         ? `${spotBoltsCount} Radial Shaft Spot Bolt(s) (${Math.round(totalSpotTensileKn)} kN cap)`
@@ -2564,71 +2628,185 @@ export function runCompleteFemDemAnalysis(
     );
   }
 
-  let shotcretePressureMpa = 0;
-  let shotcreteStiffnessMpaPerM = 0;
-  const shotcreteThickMm = Number(
-    sup.shotcreteCrownThicknessMm || sup.shotcreteThicknessMm || 0
-  );
-  if (sup.shotcreteEnabled && shotcreteThickMm > 0) {
-    const tcM = shotcreteThickMm / 1000;
-    const fckShotcreteMpa = sup.shotcreteType === 'Plain' ? 25 : 35; // SFRS vs Plain
-    const ecShotcreteMpa = 26000;
-    const nuC = 0.2;
-    const r2_tc2 = Math.pow(equivalentRadiusM, 2) - Math.pow(Math.max(0.5, equivalentRadiusM - tcM), 2);
-    // Closed 360° circular shaft ring develops full hoop arch compression (+18% ring efficiency vs open-invert arch)
-    const closedRingFactor = isVertShaft && (!isShaftHalfFace || shaftMedianStatus === 'closed') ? 1.18 : 1.0;
-    shotcretePressureMpa =
-      0.5 * fckShotcreteMpa * (1 - Math.pow(Math.max(0.5, equivalentRadiusM - tcM), 2) / Math.pow(equivalentRadiusM, 2)) * closedRingFactor;
-    shotcreteStiffnessMpaPerM =
+  // Shotcrete (Crown & Wall Thickness + SFRS / PP Fibre / Plain EFNARC properties)
+  const shotcreteScopeNorm = normSupportScope(sup.shotcreteScope);
+  const rawScCrownMm = Number(sup.shotcreteCrownThicknessMm ?? sup.shotcreteThicknessMm ?? 0);
+  const shotcreteCrownThickMm = sup.shotcreteEnabled
+    ? Math.max(0, rawScCrownMm > 0 ? rawScCrownMm : Number(sup.shotcreteThicknessMm || 0))
+    : 0;
+  const rawScWallMm = Number(sup.shotcreteWallThicknessMm ?? 0);
+  const shotcreteWallThickMm = sup.shotcreteEnabled
+    ? shotcreteScopeNorm === 'crown_only' && !isVertShaft
+      ? 0
+      : Math.max(0, rawScWallMm > 0 ? rawScWallMm : shotcreteCrownThickMm)
+    : 0;
+  const shotcreteThickMm = Math.max(shotcreteCrownThickMm, shotcreteWallThickMm);
+
+  const scTypeLower = (sup.shotcreteType || 'SFRS').toLowerCase();
+  const isSfrs = scTypeLower.includes('sfrs') || scTypeLower.includes('steel');
+  const isPpFibre = scTypeLower.includes('pp') || scTypeLower.includes('poly');
+  const fckShotcreteMpa = isSfrs ? 35 : isPpFibre ? 30 : 25;
+  const ecShotcreteMpa = isSfrs ? 28000 : isPpFibre ? 26000 : 24000;
+  const shotcreteShearMpa = isSfrs ? 2.1 : isPpFibre ? 1.65 : 1.25;
+  const nuC = 0.2;
+  const closedRingFactor = isVertShaft && (!isShaftHalfFace || shaftMedianStatus === 'closed') ? 1.18 : 1.0;
+
+  const computeThickCylinderPressure = (tcM: number) => {
+    if (tcM <= 0) return 0;
+    const innerR = Math.max(0.4, equivalentRadiusM - tcM);
+    return 0.5 * fckShotcreteMpa * (1 - (innerR * innerR) / (equivalentRadiusM * equivalentRadiusM)) * closedRingFactor;
+  };
+  const computeThickCylinderStiffness = (tcM: number) => {
+    if (tcM <= 0) return 0;
+    const innerR = Math.max(0.4, equivalentRadiusM - tcM);
+    const r2_tc2 = equivalentRadiusM * equivalentRadiusM - innerR * innerR;
+    return (
       ((ecShotcreteMpa * r2_tc2) /
-        ((1 + nuC) * ((1 - 2 * nuC) * Math.pow(equivalentRadiusM, 2) + Math.pow(equivalentRadiusM - tcM, 2)) * equivalentRadiusM)) *
-      closedRingFactor;
+        ((1 + nuC) * ((1 - 2 * nuC) * equivalentRadiusM * equivalentRadiusM + innerR * innerR) * equivalentRadiusM)) *
+      closedRingFactor
+    );
+  };
+
+  let shotcretePressureMpa = 0;
+  let shotcretePressureCrownMpa = 0;
+  let shotcretePressureWallMpa = 0;
+  let shotcreteStiffnessMpaPerM = 0;
+  if (sup.shotcreteEnabled && shotcreteThickMm > 0) {
+    const tcCrownM = shotcreteCrownThickMm / 1000;
+    const tcWallM = shotcreteWallThickMm / 1000;
+    shotcretePressureCrownMpa = computeThickCylinderPressure(tcCrownM);
+    shotcretePressureWallMpa = computeThickCylinderPressure(tcWallM);
+    shotcretePressureMpa =
+      shotcreteScopeNorm === 'crown_only' && !isVertShaft
+        ? shotcretePressureCrownMpa * 0.65
+        : Math.max(shotcretePressureCrownMpa, (shotcretePressureCrownMpa + shotcretePressureWallMpa) * 0.5);
+    shotcreteStiffnessMpaPerM = computeThickCylinderStiffness(
+      shotcreteScopeNorm === 'crown_only' && !isVertShaft ? tcCrownM : (tcCrownM + tcWallM) * 0.5
+    );
     activeSystemsSummary.push(
       isVertShaft
-        ? `${sup.shotcreteType || 'SFRS'} Circular Shaft Ring ${shotcreteThickMm}mm`
-        : `${sup.shotcreteType || 'SFRS'} Shotcrete ${shotcreteThickMm}mm (${sup.shotcreteScope === 'crown_only' ? 'Crown' : 'Crown+Wall'})`
+        ? `${sup.shotcreteType || 'SFRS'} Circular Shaft Ring ${shotcreteCrownThickMm}mm`
+        : shotcreteScopeNorm === 'crown_only'
+        ? `${sup.shotcreteType || 'SFRS'} Shotcrete ${shotcreteCrownThickMm}mm (Crown)`
+        : `${sup.shotcreteType || 'SFRS'} Shotcrete ${shotcreteCrownThickMm}mm C / ${shotcreteWallThickMm}mm W`
     );
   }
 
+  // Wire Mesh (IS 1566 / ASTM A185 welded fabric steel area, layers & dowel-pinned sheet retention)
+  const wireMeshScopeNorm = normSupportScope(sup.wireMeshScope);
+  let wireMeshRetentionKpa = 0;
+  let wireMeshStiffnessMpaPerM = 0;
+  let wireMeshAreaM2PerM = 0;
+  let wireMeshTensileKnPerM = 0;
+  if (sup.wireMeshEnabled) {
+    const wmRaw = (sup.wireMeshType || 'Welded Wire Mesh 100×100×4.5mm').toLowerCase();
+    const layers = wmRaw.includes('2 layer') || wmRaw.includes('double') ? 2 : 1;
+    const gridMatch = wmRaw.match(/(\d{2,3})\s*[x×]\s*(\d{2,3})\s*[x×]\s*(\d+(?:\.\d+)?)/);
+    const kgMatch = wmRaw.match(/(\d+(?:\.\d+)?)\s*kg/);
+    if (gridMatch) {
+      const pitchMm = Math.max(50, Math.min(300, Number(gridMatch[1]) || 100));
+      const wireDiaMm = Math.max(3.0, Math.min(12.0, Number(gridMatch[3]) || 4.5));
+      const barsPerM = 1000 / pitchMm;
+      wireMeshAreaM2PerM = barsPerM * Math.PI * Math.pow(wireDiaMm / 2000, 2) * layers;
+    } else if (kgMatch) {
+      // Total kg/m² across both directions / 7850 kg/m³ / 2 = m²/m per direction
+      wireMeshAreaM2PerM = (Number(kgMatch[1]) / 7850) * 0.5 * layers;
+    } else {
+      wireMeshAreaM2PerM = (1000 / 100) * Math.PI * Math.pow(4.5 / 2000, 2) * layers;
+    }
+    wireMeshTensileKnPerM = wireMeshAreaM2PerM * 500000; // fy = 500 MPa (kN/m)
+    // Confinement & punching membrane retention (kPa): combined sheet tension + shotcrete crack-bridging bonus
+    const shotcreteCompositeBonus = sup.shotcreteEnabled ? 1.35 : 1.0;
+    wireMeshRetentionKpa = Math.max(
+      35,
+      Math.min(185, (wireMeshTensileKnPerM / Math.max(1.2, equivalentRadiusM * 0.55)) * shotcreteCompositeBonus)
+    );
+    wireMeshStiffnessMpaPerM = (200000 * wireMeshAreaM2PerM) / Math.max(0.8, equivalentRadiusM * 0.85);
+    activeSystemsSummary.push(
+      isVertShaft
+        ? `360° Shaft Wall Wire Mesh (${sup.wireMeshType || 'Welded 100×100×4.5mm'})`
+        : `Wire Mesh (${sup.wireMeshType || 'Welded 100×100×4.5mm'}, ${wireMeshScopeNorm === 'crown_only' ? 'Crown' : 'Crown+Wall'})`
+    );
+  }
+
+  // Steel Sets: Lattice Girder & ISMB Steel Ribs (Hoek & Brown 1997 steel-set equations)
+  const latticeActive = Boolean(sup.latticeGirderEnabled || sup.steelRibType === 'lattice_girder');
+  const ismbActive = Boolean(sup.ismbEnabled || sup.steelRibType === 'ismb');
   let steelSetOrLatticePressureMpa = 0;
   let steelSetOrLatticeStiffnessMpaPerM = 0;
-  if (sup.latticeGirderEnabled) {
-    const lgSpM = Math.max(0.4, Number(sup.latticeGirderSpacingM || 1.2));
-    steelSetOrLatticePressureMpa += (isVertShaft ? 0.25 : 0.22) / lgSpM;
-    steelSetOrLatticeStiffnessMpaPerM += (isVertShaft ? 110 : 95) / lgSpM;
+  let ribAxialEAMpaM = 0;
+  let ribFlexuralEIMpaM3 = 0;
+  let ribShearCapKnPerM = 0;
+
+  if (latticeActive) {
+    const lgSpec = (sup.latticeGirderSpec || '3-Bar LG').toLowerCase();
+    const lgSpM = Math.max(0.4, Number(sup.latticeGirderSpacingM || sup.steelRibSpacingM || 1.2));
+    const lgAreaM2 = lgSpec.includes('4-bar') || lgSpec.includes('4 bar') ? 0.00184 : 0.00126;
+    const lgIM4 = lgSpec.includes('4-bar') || lgSpec.includes('4 bar') ? 1.85e-5 : 1.05e-5;
+    const lgFyMpa = 500;
+    const lgP = ((lgAreaM2 * lgFyMpa) / (lgSpM * Math.max(1.5, equivalentRadiusM))) * (isVertShaft ? 1.12 : 0.92);
+    steelSetOrLatticePressureMpa += Math.max(0.12 / lgSpM, lgP);
+    steelSetOrLatticeStiffnessMpaPerM += (200000 * lgAreaM2) / (lgSpM * Math.pow(Math.max(1.5, equivalentRadiusM), 2));
+    ribAxialEAMpaM += (200000 * lgAreaM2) / lgSpM;
+    ribFlexuralEIMpaM3 += (200000 * lgIM4) / lgSpM;
+    ribShearCapKnPerM += (lgAreaM2 * lgFyMpa * 1000 * 0.32) / lgSpM;
     activeSystemsSummary.push(
       isVertShaft
         ? `Circular Lattice Girder Ring (${sup.latticeGirderSpec || '3-Bar LG'}) @ ${lgSpM}m c/c`
         : `Lattice Girder (${sup.latticeGirderSpec || '3-Bar LG'}) @ ${lgSpM}m c/c`
     );
   }
-  if (sup.ismbEnabled) {
-    const ismbSpM = Math.max(0.4, Number(sup.ismbSpacingM || 1.0));
-    steelSetOrLatticePressureMpa += (isVertShaft ? 0.44 : 0.38) / ismbSpM;
-    steelSetOrLatticeStiffnessMpaPerM += (isVertShaft ? 190 : 165) / ismbSpM;
+  if (ismbActive) {
+    const ismbSpec = (sup.ismbSpec || sup.steelRibSpec || 'ISMB 150').toLowerCase();
+    const ismbSpM = Math.max(0.4, Number(sup.ismbSpacingM || sup.steelRibSpacingM || 1.0));
+    const ismbProps = ismbSpec.includes('300')
+      ? { a: 0.00562, i: 8.6e-5 }
+      : ismbSpec.includes('250')
+      ? { a: 0.00476, i: 5.13e-5 }
+      : ismbSpec.includes('225')
+      ? { a: 0.00397, i: 3.44e-5 }
+      : ismbSpec.includes('200')
+      ? { a: 0.00323, i: 2.23e-5 }
+      : ismbSpec.includes('175')
+      ? { a: 0.00246, i: 1.27e-5 }
+      : ismbSpec.includes('heb 200')
+      ? { a: 0.00781, i: 5.7e-5 }
+      : ismbSpec.includes('heb 160')
+      ? { a: 0.00543, i: 2.49e-5 }
+      : { a: 0.00190, i: 7.26e-6 }; // ISMB 150
+    const ismbFyMpa = 250; // Fe250 structural steel
+    const ismbP =
+      ((ismbProps.a * ismbFyMpa) / (ismbSpM * Math.max(1.5, equivalentRadiusM))) *
+      (isVertShaft ? 1.15 : 0.95);
+    steelSetOrLatticePressureMpa += Math.max(0.24 / ismbSpM, ismbP);
+    steelSetOrLatticeStiffnessMpaPerM +=
+      (200000 * ismbProps.a) / (ismbSpM * Math.pow(Math.max(1.5, equivalentRadiusM), 2));
+    ribAxialEAMpaM += (200000 * ismbProps.a) / ismbSpM;
+    ribFlexuralEIMpaM3 += (200000 * ismbProps.i) / ismbSpM;
+    ribShearCapKnPerM += (ismbProps.a * ismbFyMpa * 1000 * 0.42) / ismbSpM;
     activeSystemsSummary.push(
       isVertShaft
-        ? `Circular Steel Curb Ring (${sup.ismbSpec || 'ISMB 150'}) @ ${ismbSpM}m c/c`
-        : `Steel Rib (${sup.ismbSpec || 'ISMB 150'}) @ ${ismbSpM}m c/c`
-    );
-  }
-
-  let wireMeshRetentionKpa = 0;
-  if (sup.wireMeshEnabled) {
-    wireMeshRetentionKpa = 35;
-    activeSystemsSummary.push(
-      isVertShaft
-        ? `360° Shaft Wall Wire Mesh (${sup.wireMeshType || 'Welded 100×100×6mm'})`
-        : `Wire Mesh (${sup.wireMeshType || 'Welded 100×100×6mm'})`
+        ? `Circular Steel Curb Ring (${sup.ismbSpec || sup.steelRibSpec || 'ISMB 150'}) @ ${ismbSpM}m c/c`
+        : `Steel Rib (${sup.ismbSpec || sup.steelRibSpec || 'ISMB 150'}) @ ${ismbSpM}m c/c`
     );
   }
 
   let forepolingOrCanopyPressureMpa = 0;
-  if (sup.protectionSupportEnabled) {
+  const anyProtectionFlag = Boolean(
+    sup.protectionSupportEnabled ||
+      sup.pipeRoofingEnabled ||
+      sup.forepolingEnabled ||
+      sup.groutingEnabled
+  );
+  if (anyProtectionFlag) {
     if (sup.pipeRoofingEnabled) {
       forepolingOrCanopyPressureMpa += 0.18;
       activeSystemsSummary.push(`Pipe Roofing Ø${sup.pipeRoofingDiameterMm || 114}mm Canopy`);
-    } else if (sup.forepolingEnabled !== false) {
+    }
+    if (
+      sup.forepolingEnabled === true ||
+      (sup.protectionSupportEnabled && sup.forepolingEnabled !== false && !sup.pipeRoofingEnabled && !sup.groutingEnabled)
+    ) {
       forepolingOrCanopyPressureMpa += 0.10;
       activeSystemsSummary.push(`Forepoling Ø${sup.forepolingDiameterMm || 32}mm Spiles`);
     }
@@ -2650,7 +2828,12 @@ export function runCompleteFemDemAnalysis(
   );
 
   const totalSupportStiffnessMpaPerM = Number(
-    (rockBoltsStiffnessMpaPerM + shotcreteStiffnessMpaPerM + steelSetOrLatticeStiffnessMpaPerM).toFixed(1)
+    (
+      rockBoltsStiffnessMpaPerM +
+      shotcreteStiffnessMpaPerM +
+      steelSetOrLatticeStiffnessMpaPerM +
+      wireMeshStiffnessMpaPerM
+    ).toFixed(1)
   );
 
   const isSupportConfirmedInstalled = activeSystemsSummary.length > 0;
@@ -2812,6 +2995,7 @@ export function runCompleteFemDemAnalysis(
     steelSetOrLatticePressureMpa: Number(steelSetOrLatticePressureMpa.toFixed(3)),
     steelSetOrLatticeStiffnessMpaPerM: Number(steelSetOrLatticeStiffnessMpaPerM.toFixed(1)),
     wireMeshRetentionKpa: Number(wireMeshRetentionKpa.toFixed(1)),
+    wireMeshStiffnessMpaPerM: Number(wireMeshStiffnessMpaPerM.toFixed(1)),
     forepolingOrCanopyPressureMpa: Number(forepolingOrCanopyPressureMpa.toFixed(3)),
     totalMaxSupportPressureMpa,
     totalEffectiveSupportPressureMpa: Number(effectiveSupportPressureMpa.toFixed(3)),
@@ -2820,6 +3004,9 @@ export function runCompleteFemDemAnalysis(
     boltSpacingInPlaneM: boltSpInM,
     boltSpacingLongitudinalM: boltSpLongM,
     shotcreteThicknessMm: shotcreteThickMm,
+    shotcreteCrownThicknessMm: shotcreteCrownThickMm,
+    shotcreteWallThicknessMm: shotcreteWallThickMm,
+    shotcreteTypeLabel: sup.shotcreteType || 'SFRS',
   };
 
   // 7. Build EXACT 1:1 True-Scale Original Tunnel Profile in Physical Meters & Conformal Graded Triangular FEM Mesh
@@ -3254,18 +3441,17 @@ export function runCompleteFemDemAnalysis(
 
   // Build systematic + spot rockbolts anchored directly onto Ring 0 boundary edges in true meters
   const boltBarInputs: FemBoltBarInput[] = [];
-  const steelArea25 = Math.PI * Math.pow(0.0125, 2);
 
-  if (sup.rockBoltsEnabled || sup.soilNailsEnabled) {
+  if (rockBoltsActive) {
     // Accumulate arc length along supported perimeter segments and place bolts at true spacing boltSpInM
     const edgesSupported = meshDomain.boundaryEdges.filter((ed) => {
-      if (isVertShaft && isShaftHalfFace && sup.rockBoltScope === 'crown_only') {
+      if (isVertShaft && isShaftHalfFace && rockBoltScopeNorm === 'crown_only') {
         if (shaftHalfSide === 'right_half' && ed.midM.x < -0.05) return false;
         if (shaftHalfSide === 'left_half' && ed.midM.x > 0.05) return false;
       }
       if (!isVertShaft) {
         if (ed.isInvert) return false;
-        if (sup.rockBoltScope === 'crown_only' && !ed.isCrown) return false;
+        if (rockBoltScopeNorm === 'crown_only' && !ed.isCrown) return false;
       }
       return true;
     });
@@ -3275,7 +3461,6 @@ export function runCompleteFemDemAnalysis(
       arcAcc += ed.lenM;
       if (arcAcc >= boltSpInM) {
         arcAcc = 0;
-        // Outward normal into rock = -nxIntoVoid, -nyIntoVoid
         const outX = -ed.nxIntoVoid;
         const outY = -ed.nyIntoVoid;
         boltBarInputs.push({
@@ -3284,10 +3469,10 @@ export function runCompleteFemDemAnalysis(
           x2M: ed.midM.x + outX * boltLenM,
           y2M: ed.midM.y + outY * boltLenM,
           zone: ed.isCrown ? 'crown' : 'wall',
-          steelAreaM2: steelArea25,
+          steelAreaM2: boltAreaM2,
           steelModulusMpa: 200000,
           spacingLongM: boltSpLongM,
-          tensileCapacityKn: 245,
+          tensileCapacityKn: boltTensileCapKn,
         });
       }
     }
@@ -3333,28 +3518,54 @@ export function runCompleteFemDemAnalysis(
   const hasPerimeterLiner =
     sup.shotcreteEnabled ||
     sup.wireMeshEnabled ||
-    sup.latticeGirderEnabled ||
-    sup.ismbEnabled ||
-    sup.protectionSupportEnabled;
+    latticeActive ||
+    ismbActive ||
+    sup.protectionSupportEnabled ||
+    forepolingOrCanopyPressureMpa > 0;
 
   const eqSteelThicknessM =
-    (sup.latticeGirderEnabled ? 0.035 / Math.max(0.4, Number(sup.latticeGirderSpacingM || 1.2)) : 0) +
-    (sup.ismbEnabled ? 0.06 / Math.max(0.4, Number(sup.ismbSpacingM || 1.0)) : 0);
+    (latticeActive ? 0.00126 / Math.max(0.4, Number(sup.latticeGirderSpacingM || sup.steelRibSpacingM || 1.2)) : 0) +
+    (ismbActive ? 0.00323 / Math.max(0.4, Number(sup.ismbSpacingM || sup.steelRibSpacingM || 1.0)) : 0);
+
+  const shotcreteCrownM = shotcreteCrownThickMm / 1000;
+  const shotcreteWallM = shotcreteWallThickMm / 1000;
+  const scAxialCrown = sup.shotcreteEnabled ? ecShotcreteMpa * shotcreteCrownM : 0;
+  const scAxialWall = sup.shotcreteEnabled ? ecShotcreteMpa * shotcreteWallM : 0;
+  const wmAxial = sup.wireMeshEnabled ? 200000 * wireMeshAreaM2PerM : 0;
+  const totalCompositeEA = scAxialCrown + wmAxial + ribAxialEAMpaM;
+  const totalThicknessM = Math.max(
+    sup.wireMeshEnabled ? wireMeshAreaM2PerM : 0,
+    shotcreteCrownM + eqSteelThicknessM + (sup.wireMeshEnabled ? wireMeshAreaM2PerM : 0)
+  );
+  const compositeModulusMpa =
+    totalThicknessM > 1e-5 ? Math.min(200000, totalCompositeEA / totalThicknessM) : ecShotcreteMpa;
 
   const linerAfterInput: FemLinerInput = {
     enabled: isSupportConfirmedInstalled && hasPerimeterLiner,
-    scope: isVertShaft
-      ? 'full'
-      : sup.shotcreteScope === 'crown_only'
-      ? 'crown_only'
-      : 'crown_wall',
-    thicknessM: Math.max(
-      sup.wireMeshEnabled ? 0.025 : 0,
-      (sup.shotcreteEnabled ? shotcreteThickMm / 1000 : 0) + eqSteelThicknessM
-    ),
-    linerModulusMpa: sup.shotcreteEnabled ? 26000 : 85000,
-    ribEquivalentPressureMpa: steelSetOrLatticePressureMpa + forepolingOrCanopyPressureMpa,
+    scope: isVertShaft ? 'full' : shotcreteScopeNorm,
+    thicknessM: totalThicknessM,
+    linerModulusMpa: compositeModulusMpa,
+    ribEquivalentPressureMpa: steelSetOrLatticePressureMpa,
     wireMeshRetentionMpa: wireMeshRetentionKpa / 1000,
+    crownThicknessM: shotcreteCrownM,
+    wallThicknessM: shotcreteWallM,
+    shotcreteEnabled: Boolean(sup.shotcreteEnabled && shotcreteThickMm > 0),
+    shotcreteScope: isVertShaft ? 'full' : shotcreteScopeNorm,
+    shotcretePressureCrownMpa,
+    shotcretePressureWallMpa,
+    wireMeshEnabled: Boolean(sup.wireMeshEnabled),
+    wireMeshScope: isVertShaft ? 'full' : wireMeshScopeNorm,
+    wireMeshStiffnessMpaPerM,
+    ribScope: isVertShaft
+      ? 'full'
+      : normSupportScope((sup as { steelRibScope?: string }).steelRibScope || 'crown_wall'),
+    ribStiffnessMpaPerM: steelSetOrLatticeStiffnessMpaPerM,
+    forepolingPressureCrownMpa: forepolingOrCanopyPressureMpa,
+    shotcreteAxialEAMpaM: scAxialCrown,
+    shotcreteWallAxialEAMpaM: scAxialWall,
+    wireMeshAxialEAMpaM: wmAxial,
+    ribAxialEAMpaM,
+    flexuralEIMpaM3: ribFlexuralEIMpaM3 + (sup.shotcreteEnabled ? (scAxialCrown * shotcreteCrownM * shotcreteCrownM) / 12 : 0),
   };
 
   // Run REAL 2D Plane-Strain Elasto-Plastic Finite Element Solver ([K]{u} = {F}) for Stage A and Stage B
@@ -3393,6 +3604,9 @@ export function runCompleteFemDemAnalysis(
         shaftMedianStatus,
         bolts: boltBarInputs,
         liner: linerAfterInput,
+        boltConfiningPressureMpa: rockBoltsPressureMpa + spotBoltsPressureMpa,
+        boltLengthMeters: boltLenM,
+        boltScope: isVertShaft ? 'full' : rockBoltScopeNorm,
         hoekBrownMb: mb,
         hoekBrownS: s,
         hoekBrownA: a,
@@ -4013,14 +4227,58 @@ export function runCompleteFemDemAnalysis(
       }
     }
 
+    const isCrownZone = isVertShaft || zone === 'Crown Arch' || zone === 'Slope Batter';
+    const scActiveForZone =
+      sup.shotcreteEnabled &&
+      (isVertShaft || isCrownZone || shotcreteScopeNorm === 'crown_wall');
+    const scZoneThickM = scActiveForZone
+      ? (isCrownZone ? shotcreteCrownThickMm : shotcreteWallThickMm) / 1000
+      : 0;
+    // Shotcrete punching/direct shear capacity along wedge perimeter (EFNARC / ACI 506)
     const shotcreteShearKn =
-      sup.shotcreteEnabled && shotcreteThickMm > 0
-        ? (shotcreteThickMm / 1000) * 1650 * (perimWidthM / Math.max(1, spanWidthM * 0.35)) * 0.42
+      scZoneThickM > 0
+        ? scZoneThickM *
+          (shotcreteShearMpa * 1000) *
+          (perimWidthM / Math.max(0.8, spanWidthM * 0.35)) *
+          0.65 *
+          closedRingFactor
         : 0;
-    const ribSupportKn = (sup.latticeGirderEnabled ? 90 : 0) + (sup.ismbEnabled ? 145 : 0);
+
+    // Welded wire mesh dowel-pinned membrane shear/tensile retention across the wedge boundary
+    const wmActiveForZone =
+      sup.wireMeshEnabled &&
+      (isVertShaft || isCrownZone || wireMeshScopeNorm === 'crown_wall');
+    const wireMeshShearKn = wmActiveForZone
+      ? Math.min(
+          180,
+          Math.max(
+            35,
+            wireMeshTensileKnPerM * 0.48 * (perimWidthM / Math.max(1.0, spanWidthM * 0.3)) * (scActiveForZone ? 1.25 : 1.0)
+          )
+        )
+      : 0;
+
+    // Steel ribs (Lattice Girder & ISMB) true per-meter shear+arch support capacity from section area & spacing
+    const ribSupportKn = isVertShaft || isCrownZone || zone === 'Left Sidewall' || zone === 'Right Sidewall'
+      ? ribShearCapKnPerM * (isCrownZone ? 1.0 : 0.72)
+      : 0;
+
+    // Forepoling / Pipe Roofing / Consolidation Grouting umbrella arch support on crown wedges
+    const forepolingSupportKn =
+      isCrownZone && sup.protectionSupportEnabled && forepolingOrCanopyPressureMpa > 0
+        ? forepolingOrCanopyPressureMpa * 1000 * perimWidthM * 0.55
+        : 0;
 
     const supportForceAddedKn = isSupportConfirmedInstalled
-      ? Number((totalAnchoredBoltForceKn + shotcreteShearKn + ribSupportKn).toFixed(1))
+      ? Number(
+          (
+            totalAnchoredBoltForceKn +
+            shotcreteShearKn +
+            wireMeshShearKn +
+            ribSupportKn +
+            forepolingSupportKn
+          ).toFixed(1)
+        )
       : 0;
     const resistingForceAfterKn = Number(
       (resistingForceBeforeKn + supportForceAddedKn).toFixed(1)
@@ -4080,6 +4338,11 @@ export function runCompleteFemDemAnalysis(
       dispBeforeMm,
       dispAfterMm,
       boltsIntersectingCount,
+      boltSupportKn: isSupportConfirmedInstalled ? Number(totalAnchoredBoltForceKn.toFixed(1)) : 0,
+      shotcreteSupportKn: isSupportConfirmedInstalled ? Number(shotcreteShearKn.toFixed(1)) : 0,
+      wireMeshSupportKn: isSupportConfirmedInstalled ? Number(wireMeshShearKn.toFixed(1)) : 0,
+      ribSupportKn: isSupportConfirmedInstalled ? Number(ribSupportKn.toFixed(1)) : 0,
+      forepolingSupportKn: isSupportConfirmedInstalled ? Number(forepolingSupportKn.toFixed(1)) : 0,
       anchorageBeyondPlasticZone:
         isSupportConfirmedInstalled &&
         boltLenM >= Math.max(apexDepthM + 0.5, feaAfter.maxPlasticDepthM + 0.5),
@@ -4256,8 +4519,13 @@ export function runCompleteFemDemAnalysis(
       ? `Coupled Discontinuum DEM (Goodman & Shi / Barton–Bandis): Fed discontinuities (${demJointPlanes.length} plane(s)) form ${demKeyBlocks.length} perimeter block(s) seated on actual ${location?.shape || 'tunnel'} geometry; critical block is ${criticalBlockBefore?.label || 'Key Block'} (apex ${maxWedgeApexDepthM.toFixed(2)} m, W = ${criticalBlockBefore?.weightKnPerM.toFixed(0)} kN/m) with unsupported FoS_DEM = ${minBlockFosBefore.toFixed(2)}.`
       : `Coupled Discontinuum DEM: No discontinuity sets, joint traces, or fault planes are logged for this round — discrete DEM key-block wedges are inactive until joints/faults are mapped.`,
     isSupportConfirmedInstalled
-      ? `After-Support Coupled Effect: Installed ESWA support (${activeSystemsSummary.join(' + ')}) with ${boltBarInputs.length} bolt bar(s) (max axial load ${maxBoltAxialForceKn.toFixed(1)} kN) + perimeter liner reduces displacement to ${femAfterOut.maxDisplacementMm.toFixed(2)} mm (-${Math.max(0, Math.round(((femBeforeOut.maxDisplacementMm - femAfterOut.maxDisplacementMm) / Math.max(0.1, femBeforeOut.maxDisplacementMm)) * 100))}%) and raises FoS_FEM from ${femBeforeOut.continuumFactorOfSafety.toFixed(2)} to ${femAfterOut.continuumFactorOfSafety.toFixed(2)}${demKeyBlocks.length > 0 ? ` (FoS_DEM: ${minBlockFosBefore.toFixed(2)} → ${minBlockFosAfter.toFixed(2)})` : ''}.`
-      : `WARNING — No Installed Support Confirmed in Current Face Record: Enable rock bolts, shotcrete, or ribs in Stage 8 (Support System) to evaluate reinforced After-Support performance.`,
+      ? `After-Support Coupled Effect: Installed ESWA support (${activeSystemsSummary.join(' + ')}) [p_bolt=${rockBoltsPressureMpa.toFixed(3)} MPa${spotBoltsPressureMpa > 0 ? `, spot=${spotBoltsPressureMpa.toFixed(3)}` : ''}, p_shot=${shotcretePressureMpa.toFixed(3)} MPa, p_mesh=${(wireMeshRetentionKpa / 1000).toFixed(3)} MPa, p_rib=${steelSetOrLatticePressureMpa.toFixed(3)} MPa${forepolingOrCanopyPressureMpa > 0 ? `, p_fore=${forepolingOrCanopyPressureMpa.toFixed(3)} MPa` : ''}; k_s=${totalSupportStiffnessMpaPerM.toFixed(1)} MPa/m] with ${boltBarInputs.length} bolt bar(s) (max axial load ${maxBoltAxialForceKn.toFixed(1)} kN) + composite liner reduces displacement to ${femAfterOut.maxDisplacementMm.toFixed(2)} mm (-${Math.max(0, Math.round(((femBeforeOut.maxDisplacementMm - femAfterOut.maxDisplacementMm) / Math.max(0.1, femBeforeOut.maxDisplacementMm)) * 100))}%) and raises FoS_FEM from ${femBeforeOut.continuumFactorOfSafety.toFixed(2)} to ${femAfterOut.continuumFactorOfSafety.toFixed(2)}${demKeyBlocks.length > 0 ? ` (FoS_DEM: ${minBlockFosBefore.toFixed(2)} → ${minBlockFosAfter.toFixed(2)})` : ''}.`
+      : `WARNING — No Installed Support Confirmed in Current Face Record: Enable rock bolts, shotcrete, wire mesh, or ribs in Support System to evaluate reinforced After-Support performance.`,
+    ...(feaAfter.hasUnlinedInvertWarning && feaAfter.unlinedInvertMinFos !== undefined
+      ? [
+          `Invert Closure Alert: Reinforced crown/wall arch achieves FoS_FEM = ${femAfterOut.continuumFactorOfSafety.toFixed(2)}, while unlined invert corner FoS = ${feaAfter.unlinedInvertMinFos.toFixed(2)} (invert heave ${feaAfter.invertHeaveMm.toFixed(1)} mm). Close the ring with an invert strut or set support scope to Full Ring to control floor heave.`,
+        ]
+      : []),
     isSupportConfirmedInstalled
       ? isBoltLengthAdequateForYieldAndWedge
         ? `Bolt Anchorage Verification: Bolt length L = ${boltLenM.toFixed(1)} m provides +${boltAnchorageMarginMeters.toFixed(2)} m anchorage beyond the combined plastic/wedge envelope (${governingDepthAfterM.toFixed(2)} m) — ADEQUATE.`
@@ -4346,7 +4614,7 @@ export function runCompleteFemDemAnalysis(
   const missingAfterRequirements: string[] = [...missingBeforeRequirements];
   if (!isSupportConfirmedInstalled) {
     missingAfterRequirements.push(
-      'No Support System Configured: Enable at least one support system (Systematic Rock Bolts, Shotcrete, Wire Mesh, Lattice Girder, or ISMB Steel Ribs) in Stage 8 (Support System) before running After-Support FEM / DEM analysis.'
+      'No Support System Configured: Enable at least one support system (Systematic Rock Bolts, Shotcrete, Wire Mesh, Lattice Girder, or ISMB Steel Ribs) in Support System before running After-Support FEM / DEM analysis.'
     );
   }
   const isAfterAnalysisReady = isBeforeAnalysisReady && isSupportConfirmedInstalled;

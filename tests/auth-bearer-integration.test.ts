@@ -217,7 +217,6 @@ describe('Sign-in, Bearer ID token forwarding, route protection, and admin claim
       'src/components/QuickSketchShapeSolver.tsx',
       'src/components/FreeformCustomProfileEditor.tsx',
       'src/engine/cvPipeline.ts',
-      'src/engine/digitalTwinPhotogrammetryEngine.ts',
       'src/App.tsx',
     ];
     for (const rel of clientFiles) {

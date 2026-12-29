@@ -60,12 +60,13 @@ import {
  * Pure IS 7422-2 / 7422-3 / 7422-4 SVG Pattern Builder shared by canvas/report <defs>
  * and inline selector preview swatches.
  */
-const buildIs7422RockPatternDef = (
+export const buildIs7422RockPatternDef = (
   patId: string,
   domId: string,
   rawDensity: number,
   bg: string,
-  angleDeg: number = 0
+  angleDeg: number = 0,
+  extraPatternTransform?: string
 ) => {
   const clampedDensity = Math.max(25, Math.min(220, rawDensity || 85));
   const s = Number((100 / clampedDensity).toFixed(3));
@@ -580,9 +581,12 @@ const buildIs7422RockPatternDef = (
 
   const patEl = buildPatternNode();
   const rotAngle = Math.round(angleDeg || 0);
-  if (rotAngle !== 0 && React.isValidElement(patEl)) {
+  const transformParts: string[] = [];
+  if (extraPatternTransform) transformParts.push(extraPatternTransform);
+  if (rotAngle !== 0) transformParts.push(`rotate(${rotAngle}, 500, 500)`);
+  if (transformParts.length > 0 && React.isValidElement(patEl)) {
     return React.cloneElement(patEl as React.ReactElement<{ patternTransform?: string }>, {
-      patternTransform: `rotate(${rotAngle}, 500, 500)`,
+      patternTransform: transformParts.join(' '),
     });
   }
   return patEl;

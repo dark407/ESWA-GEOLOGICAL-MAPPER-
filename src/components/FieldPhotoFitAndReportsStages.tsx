@@ -2866,7 +2866,6 @@ export const FieldPhotoFitStage: React.FC<{
   onUpdateRound: (updater: (prev: FieldExcavationRound) => FieldExcavationRound) => void;
   onBackToUpload: () => void;
   onProceedToFaceCanvas: () => void;
-  onProceedToDigitalTwin3D?: () => void;
 }> = ({
   activeLocation,
   activeRound,
@@ -2874,7 +2873,6 @@ export const FieldPhotoFitStage: React.FC<{
   onUpdateRound,
   onBackToUpload,
   onProceedToFaceCanvas,
-  onProceedToDigitalTwin3D,
 }) => {
   const [selectedPanel, setSelectedPanel] = useState<FieldPanelId>('face');
   const [activeTab, setActiveTab] = useState<'angle' | 'mesh' | 'crop_extent' | 'scale' | 'quality'>('angle');
@@ -4706,25 +4704,12 @@ export const FieldPhotoFitStage: React.FC<{
           </button>
 
           <div className="flex flex-wrap items-center gap-2">
-            {!isSurface && onProceedToDigitalTwin3D && (
-              <button
-                type="button"
-                onClick={onProceedToFaceCanvas}
-                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                title="Skip 3D Digital Twin Tunnel/Shaft stage and proceed directly to Face Canvas"
-              >
-                Skip 3D Digital Twin → 6. Face Canvas
-              </button>
-            )}
-
             <button
               type="button"
-              onClick={!isSurface && onProceedToDigitalTwin3D ? onProceedToDigitalTwin3D : onProceedToFaceCanvas}
+              onClick={onProceedToFaceCanvas}
               className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg cursor-pointer"
             >
-              {!isSurface && onProceedToDigitalTwin3D
-                ? 'Confirm Photo Fit & Open 5. 3D Digital Twin (BETA) →'
-                : `Confirm Photo Fit & Open 5. ${isSurface ? surfMap.face.shortLabel : 'Face Canvas'}`}
+              {`Confirm Photo Fit & Open 5. ${isSurface ? surfMap.face.shortLabel : 'Face Canvas'}`}
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
