@@ -949,13 +949,14 @@ export function evaluateSurfaceStabilityAndRomanaSmr(
       ix /= mag;
       iy /= mag;
       iz /= mag;
-      if (iz < 0) {
+      // Ensure vector points downward (iz <= 0) for lower-hemisphere trend/plunge
+      if (iz > 0) {
         ix = -ix;
         iy = -iy;
         iz = -iz;
       }
 
-      const plungeDeg = Math.round((Math.asin(Math.min(1, Math.abs(iz))) * 180) / Math.PI);
+      const plungeDeg = Math.round((Math.asin(Math.min(1, Math.max(0, -iz))) * 180) / Math.PI);
       const trendDeg = Math.round(((Math.atan2(ix, iy) * 180) / Math.PI + 360) % 360);
       const diffTrend = angularDifferenceDeg(trendDeg, alphaS);
 

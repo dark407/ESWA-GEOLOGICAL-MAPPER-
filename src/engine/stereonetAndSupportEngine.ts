@@ -132,14 +132,14 @@ export function evaluateKinematicWedges(
   const results: KinematicWedgeIntersection[] = [];
   if (planes.length < 2) return results;
 
-  // Convert plane (dip, dipDir) into inward/downward normal vector in ENU (East, North, Up)
+  // Convert plane (dip, dipDir) into upward unit normal vector in ENU (East, North, Up)
   const planeNormal = (dipDeg: number, dipDirDeg: number) => {
     const d = (dipDeg * Math.PI) / 180;
     const az = (dipDirDeg * Math.PI) / 180;
     return {
       nx: Math.sin(d) * Math.sin(az),
       ny: Math.sin(d) * Math.cos(az),
-      nz: -Math.cos(d),
+      nz: Math.cos(d),
     };
   };
 
@@ -173,28 +173,32 @@ export function evaluateKinematicWedges(
       const trendDeg = Number((((Math.atan2(lx, ly) * 180) / Math.PI + 360) % 360).toFixed(1));
       const schmidtPoint = trendPlungeToSchmidtXY(trendDeg, plungeDeg);
 
-      // Evaluate kinematic wedge mode
+      // Evaluate kinematic wedge mode (screening limit-equilibrium: no fixed multipliers or lower limits)
       const relToDrive = Math.abs((((trendDeg - driveAzimuthDeg) % 360) + 540) % 360 - 180);
+      const tanPhi = Math.tan((frictionAngleDeg * Math.PI) / 180);
+      const tanPlunge = Math.tan((plungeDeg * Math.PI) / 180);
       let kinematicMode: KinematicWedgeIntersection['kinematicMode'] = 'STABLE_WEDGE';
       let riskLevel: KinematicWedgeIntersection['riskLevel'] = 'LOW';
-      let factorOfSafetyEstimate = 2.1;
+      let factorOfSafetyEstimate =
+        plungeDeg > 0 && plungeDeg < 90
+          ? Number((tanPhi / tanPlunge).toFixed(2))
+          : plungeDeg === 0
+          ? Number.POSITIVE_INFINITY
+          : 0;
       let engineeringNote = 'Wedge line of intersection is kinematically clamped or low plunge.';
 
       if (plungeDeg >= 55 && A.dipDeg >= 45 && B.dipDeg >= 45) {
         kinematicMode = 'CROWN_FALLING_KEYBLOCK';
         riskLevel = 'CRITICAL';
-        factorOfSafetyEstimate = Number(Math.max(0.65, 1.4 - plungeDeg / 90).toFixed(2));
-        engineeringNote = `Steep intersection (${plungeDeg}° plunge) forms potential gravity keyblock in Crown — spot rockbolts required across ${A.label} × ${B.label}.`;
+        // Unsupported cohesionless falling wedge has zero frictional resistance
+        factorOfSafetyEstimate = 0;
+        engineeringNote = `Steep intersection (${plungeDeg}° plunge) forms potential gravity keyblock in Crown (screening only, FoS = 0) — spot rockbolts required across ${A.label} × ${B.label}.`;
       } else if (plungeDeg > frictionAngleDeg && plungeDeg < 75) {
-        const tanPhi = Math.tan((frictionAngleDeg * Math.PI) / 180);
-        const tanPlunge = Math.tan((plungeDeg * Math.PI) / 180);
-        factorOfSafetyEstimate = Number(
-          Math.max(0.75, Math.min(2.5, (tanPhi / Math.max(0.1, tanPlunge)) * 1.25)).toFixed(2)
-        );
+        factorOfSafetyEstimate = Number((tanPhi / tanPlunge).toFixed(2));
         kinematicMode = 'WALL_SLIDING_WEDGE';
         riskLevel = factorOfSafetyEstimate < 1.15 ? 'CRITICAL' : 'MODERATE';
         const wallSide = relToDrive > 45 && relToDrive < 135 ? 'Sidewall' : 'Face / Haunch';
-        engineeringNote = `Daylighting sliding wedge (${plungeDeg}° > φ=${frictionAngleDeg}°) on ${wallSide} (FS ≈ ${factorOfSafetyEstimate}).`;
+        engineeringNote = `Daylighting sliding wedge (${plungeDeg}° > φ=${frictionAngleDeg}°) on ${wallSide} (FS = ${factorOfSafetyEstimate}, dry c=0 screening).`;
       }
 
       results.push({
@@ -213,6 +217,54 @@ export function evaluateKinematicWedges(
   }
 
   return results;
+}
+
+export interface PlanarSlidingLimitEquilibriumInput {
+  weightKn: number;
+  faceAreaM2: number;
+  dipAngleDeg: number; // psi
+  frictionAngleDeg: number; // phi
+  cohesionKpa: number; // c
+  waterUpliftKn?: number; // U acting normal to sliding plane
+  supportNormalKn?: number; // stabilizing normal bolt component
+  supportShearKn?: number; // stabilizing upslope shear bolt component
+}
+
+/**
+ * Exact limit-equilibrium planar sliding Factor of Safety:
+ *   FoS = (c * A + max(0, W * cos(psi) - U + N_sup) * tan(phi)) / (W * sin(psi) - T_sup)
+ * Returns null ("Not assessed") when geometry or parameters are missing/degenerate.
+ */
+export function computePlanarSlidingFos(
+  input: PlanarSlidingLimitEquilibriumInput
+): number | null {
+  const { weightKn, faceAreaM2, dipAngleDeg, frictionAngleDeg, cohesionKpa } = input;
+  if (
+    !Number.isFinite(weightKn) ||
+    weightKn <= 0 ||
+    !Number.isFinite(faceAreaM2) ||
+    faceAreaM2 < 0 ||
+    !Number.isFinite(dipAngleDeg) ||
+    dipAngleDeg <= 0 ||
+    dipAngleDeg >= 90 ||
+    !Number.isFinite(frictionAngleDeg) ||
+    frictionAngleDeg < 0 ||
+    frictionAngleDeg >= 90 ||
+    !Number.isFinite(cohesionKpa) ||
+    cohesionKpa < 0
+  ) {
+    return null;
+  }
+  const psi = (dipAngleDeg * Math.PI) / 180;
+  const phi = (frictionAngleDeg * Math.PI) / 180;
+  const uplift = Math.max(0, input.waterUpliftKn ?? 0);
+  const supportNormal = input.supportNormalKn ?? 0;
+  const supportShear = input.supportShearKn ?? 0;
+  const driving = weightKn * Math.sin(psi) - supportShear;
+  if (driving <= 0) return null;
+  const effectiveNormal = Math.max(0, weightKn * Math.cos(psi) - uplift + supportNormal);
+  const resisting = cohesionKpa * faceAreaM2 + effectiveNormal * Math.tan(phi);
+  return resisting / driving;
 }
 
 // ============================================================================

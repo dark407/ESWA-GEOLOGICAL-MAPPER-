@@ -20,7 +20,6 @@ import {
   updateSoftwareLicenseAdmin,
 } from '../engine/softwareLicensingEngine';
 import {
-  ALLOWED_MASTER_EMAILS,
   clearMasterLocalVerification,
   deleteFeedbackItem,
   isAllowedMasterEmail,
@@ -75,7 +74,7 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
 }) => {
   // 1. Direct Master Gmail + Fixed Password Login Gate State (Asked only once per calendar day)
   const [isVerified, setIsVerified] = useState<boolean>(() => isMasterLocallyVerified());
-  const [emailInput, setEmailInput] = useState<string>(TARGET_MASTER_EMAIL);
+  const [emailInput, setEmailInput] = useState<string>('');
   const [passwordInput, setPasswordInput] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [authStatusMessage, setAuthStatusMessage] = useState<string>('');
@@ -233,7 +232,7 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
 
     if (!isAllowedMasterEmail(cleanEmail)) {
       setAuthStatusMessage(
-        `Invalid Gmail Username. Access restricted to Master Owner (${ALLOWED_MASTER_EMAILS[0]}).`
+        'Invalid Gmail Username. Access is restricted to authorized Master Owner accounts.'
       );
       return;
     }
@@ -248,7 +247,9 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
       setAuthStatusMessage('');
       setPasswordInput('');
     } else {
-      setAuthStatusMessage('Invalid Master Password. Please enter your fixed Master password.');
+      setAuthStatusMessage(
+        'Direct password login is disabled. Please sign in with Firebase Authentication or use the server verification code.'
+      );
     }
   };
 
@@ -268,13 +269,11 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
         (req.email.split('@')[0] || req.fullName.replace(/\s+/g, ''))
           .toLowerCase()
           .replace(/[^a-z0-9]/g, '') || `user_${Date.now()}`;
-      const tempPassword = Math.random().toString(36).slice(-8);
       const licenseKey = generateOnePcLicenseKey(generatedUserId, req.pcHardwareId);
 
       await approveRequestAndCreateLicense({
         request: req,
         userId: generatedUserId,
-        password: tempPassword,
         licenseKey,
         lockToRequestedPcImmediately: true,
       });
@@ -379,7 +378,7 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
       if (lic?.boundPcName && lic.boundPcName.includes('·')) {
         return lic.boundPcName.split('·').slice(1).join('·').trim();
       }
-      if (lic?.password && lic.password.trim()) return lic.password.trim();
+      if (lic?.roleTitle && lic.roleTitle.trim()) return lic.roleTitle.trim();
       return 'Geologist';
     };
 
@@ -608,8 +607,9 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
                     setEmailInput(e.target.value);
                     if (authStatusMessage) setAuthStatusMessage('');
                   }}
-                  placeholder="akashdhanusheswar@gmail.com"
+                  placeholder="Enter authorized email"
                   autoComplete="username"
+                  autoFocus
                   required
                   className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-amber-400 font-mono"
                 />
@@ -629,7 +629,6 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
                   }}
                   placeholder="Enter Master Password"
                   autoComplete="current-password"
-                  autoFocus
                   required
                   className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-amber-400 font-mono"
                 />

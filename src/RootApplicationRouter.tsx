@@ -177,9 +177,8 @@ export const RootApplicationRouter: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    // If running in Master Software mode (default for Master Owner), ensure Master PC status & Akash Dhanush Eswar profile are active
+    // Never elevate client master privileges based on edition flag or local storage.
     if (!isUserEdition) {
-      setLocalMasterPcBypass(true);
       getStoredGeologistProfiles();
       return;
     }
@@ -210,7 +209,7 @@ export const RootApplicationRouter: React.FC = () => {
             lic || {
               userId: currentSession.userId,
               portalScope: 'ESWA_GLOBAL',
-              password: '',
+              roleTitle: currentSession.roleTitle || 'Geologist',
               licenseKey: currentSession.licenseKey || '',
               fullName: currentSession.fullName,
               email: currentSession.email || '',

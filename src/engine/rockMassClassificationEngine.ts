@@ -1228,12 +1228,11 @@ export function calculateHoekGsi(params: GsiParameters): GsiCalculationResult {
   const sConstant = Number(Math.exp((gsiValue - 100) / (9 - 3 * D)).toFixed(5));
   const aConstant = Number((0.5 + (1 / 6) * (Math.exp(-gsiValue / 15) - Math.exp(-20 / 3))).toFixed(3));
 
-  // Simplified Hoek & Diederichs (2006) rock mass modulus Em (GPa)
+  // Hoek et al. (2002) rock mass modulus Em (GPa)
   const deformationModulusGPa = Number(
     (
       (1 - D / 2) *
       Math.sqrt(Math.min(ucs, 100) / 100) *
-      10 *
       Math.pow(10, (gsiValue - 10) / 40)
     ).toFixed(2)
   );

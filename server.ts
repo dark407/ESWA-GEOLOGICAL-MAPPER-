@@ -7,6 +7,14 @@ import dotenv from 'dotenv';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import { GoogleGenAI, Type } from '@google/genai';
+import { createMasterAuthHandlers } from './server/masterAuth';
+import {
+  createFirebaseAuthMiddleware,
+  resolveAuthorizedEngineeringScope,
+  type AuthenticatedRequest,
+} from './server/firebaseAuthMiddleware';
+import { createBindPcHandler, stripPasswordField } from './server/licensingBindPc';
+import { createApiCorsMiddleware, createRateLimiter } from './server/apiSecurity';
 
 dotenv.config();
 
@@ -21,13 +29,6 @@ process.on('unhandledRejection', (reason) => {
 const cliPortIdx = process.argv.indexOf('--port');
 const cliPort = cliPortIdx !== -1 && process.argv[cliPortIdx + 1] ? Number(process.argv[cliPortIdx + 1]) : null;
 const PORT = Number(process.env.PORT) || cliPort || 3000;
-const ESWA_GATEWAY_SALT = 'ESWA_GATEWAY_API_SIG_2026';
-
-function validateEswaGatewaySignature(hwId: string, sig: string): boolean {
-  if (!hwId || !sig) return false;
-  const expected = crypto.createHash('sha256').update(`${hwId}:${ESWA_GATEWAY_SALT}`).digest('hex');
-  return expected.toLowerCase() === sig.toLowerCase();
-}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -50,49 +51,34 @@ async function startServer() {
   app.use(express.urlencoded({ extended: true, limit: '50mb' }));
   app.use(express.static('/tmp/akash-release-cache/public'));
 
-  // Global CORS & Preflight support for all /api/* routes (including custom ESWA security headers)
-  app.use('/api', (req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader(
-      'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-ESWA-Hardware-ID, X-ESWA-Signature, X-ESWA-User-UID'
-    );
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
-      return;
-    }
-    next();
+  // Strict own-origin / allow-list CORS & baseline rate limiting for all /api/* routes
+  const apiCors = createApiCorsMiddleware();
+  const apiGlobalRateLimit = createRateLimiter({
+    keyPrefix: 'api-global',
+    windowMs: 60 * 1000,
+    maxRequests: 120,
+  });
+  const authRateLimit = createRateLimiter({
+    keyPrefix: 'api-auth',
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 20,
+    message: 'Too many authentication attempts. Please wait and try again.',
+  });
+  const aiRateLimit = createRateLimiter({
+    keyPrefix: 'api-ai',
+    windowMs: 5 * 60 * 1000,
+    maxRequests: 30,
+    message: 'Too many AI requests. Please wait a moment and try again.',
+  });
+  const integrationAdminRateLimit = createRateLimiter({
+    keyPrefix: 'api-admin-integrations',
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 20,
+    message: 'Too many email/integration requests. Please try again later.',
   });
 
-  /**
-   * Enterprise IP Protection & Anti-Reverse Engineering API Gateway Guard:
-   * Requires every /api/ai/*, /api/geometry/*, and /api/ota/* request to include custom
-   * security headers (X-ESWA-Hardware-ID and X-ESWA-Signature) validated on the server.
-   */
-  const eswaProprietaryGatewayGuard: express.RequestHandler = (req, res, next) => {
-    if (req.method === 'OPTIONS') {
-      next();
-      return;
-    }
-    const hwId = String(
-      req.headers['x-eswa-hardware-id'] || req.headers['X-ESWA-Hardware-ID'] || ''
-    ).trim();
-    const sig = String(
-      req.headers['x-eswa-signature'] || req.headers['X-ESWA-Signature'] || ''
-    ).trim();
-
-    if (!hwId || !sig || !validateEswaGatewaySignature(hwId, sig)) {
-      res.status(403).json({
-        error: 'ESWA_GATEWAY_ACCESS_DENIED',
-        message:
-          'Proprietary API gateway access rejected: Missing or invalid cryptographic hardware signature.',
-        securityLock: true,
-      });
-      return;
-    }
-    next();
-  };
+  app.use('/api', apiCors);
+  app.use('/api', apiGlobalRateLimit);
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -108,282 +94,17 @@ async function startServer() {
    * /api/auth/send-master-code
    * /api/auth/verify-master-code
    */
-  let serverMasterChallenge: { email: string; code: string; expiresAt: number } | null = null;
-  const masterChallengeFilePath = '/tmp/akash-release-cache/master-auth-challenge.json';
+  const masterAuthHandlers = createMasterAuthHandlers();
+  app.post('/api/auth/send-master-code', authRateLimit, masterAuthHandlers.handleSendMasterCode);
+  app.post('/api/auth/verify-master-code', authRateLimit, masterAuthHandlers.handleVerifyMasterCode);
 
-  const readPersistedMasterChallenge = (): { email: string; code: string; expiresAt: number } | null => {
-    if (serverMasterChallenge && Date.now() <= serverMasterChallenge.expiresAt) {
-      return serverMasterChallenge;
-    }
-    try {
-      if (fs.existsSync(masterChallengeFilePath)) {
-        const parsed = JSON.parse(fs.readFileSync(masterChallengeFilePath, 'utf8'));
-        if (parsed && parsed.code && Number(parsed.expiresAt) >= Date.now()) {
-          serverMasterChallenge = {
-            email: String(parsed.email || '').trim().toLowerCase(),
-            code: String(parsed.code).trim(),
-            expiresAt: Number(parsed.expiresAt),
-          };
-          return serverMasterChallenge;
-        }
-      }
-    } catch {
-      // Ignore read errors
-    }
-    return null;
-  };
+  const { requireFirebaseAuth, requireFirebaseAdmin } = createFirebaseAuthMiddleware();
 
-  const writePersistedMasterChallenge = (challenge: { email: string; code: string; expiresAt: number }) => {
-    serverMasterChallenge = challenge;
-    try {
-      const dir = path.dirname(masterChallengeFilePath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      fs.writeFileSync(masterChallengeFilePath, JSON.stringify(challenge, null, 2), 'utf8');
-    } catch {
-      // Ignore write errors
-    }
-  };
-
-  app.post('/api/auth/send-master-code', async (req, res) => {
-    try {
-      const { email, code, smtpAppPassword, accessToken } = req.body || {};
-      const cleanCode = String(code || Math.floor(100000 + Math.random() * 900000)).trim();
-      const cleanEmail = String(email || 'akashdhanusheswar@gmail.com').trim().toLowerCase();
-
-      const challenge = {
-        email: cleanEmail,
-        code: cleanCode,
-        expiresAt: Date.now() + 15 * 60 * 1000,
-      };
-      writePersistedMasterChallenge(challenge);
-      console.info(`[Master Auth] 6-digit challenge code ready for ${cleanEmail}: ${cleanCode}`);
-
-      const subject = `ESWA Software Access Control — Master Login Code: ${cleanCode}`;
-      const textBody = [
-        'ESWA GEOLOGICAL MAPPER — SOFTWARE ACCESS CONTROL',
-        '',
-        `Your 6-Digit Master Verification Code is: ${cleanCode}`,
-        '',
-        `Requested Master Account: ${cleanEmail}`,
-        'Valid for: 15 minutes',
-        '',
-        'Enter this 6-digit code in the ESWA Software Access Control window to unlock Master Owner access on this device.',
-      ].join('\n');
-
-      const htmlBody = `<div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 540px; margin: 0 auto; padding: 24px; background: #0f172a; color: #f8fafc; border-radius: 16px; border: 1px solid #f59e0b;">
-        <h2 style="color: #fbbf24; margin-top: 0; font-size: 18px;">ESWA Software Access Control</h2>
-        <p style="color: #cbd5e1; font-size: 14px; line-height: 1.5;">
-          Use the following 6-digit verification code to complete Master Owner login on your device:
-        </p>
-        <div style="background: #020617; border: 2px solid #f59e0b; border-radius: 12px; padding: 18px; text-align: center; margin: 20px 0;">
-          <div style="font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.12em; margin-bottom: 6px;">Master Verification Code</div>
-          <div style="font-family: monospace; font-size: 32px; font-weight: 900; letter-spacing: 0.35em; color: #fbbf24;">${cleanCode}</div>
-        </div>
-        <p style="color: #94a3b8; font-size: 12px; font-family: monospace; margin-bottom: 0;">
-          Master Account: ${cleanEmail} · Expires in 15 minutes.
-        </p>
-      </div>`;
-
-      // Target all Master Owner Gmail addresses so whichever inbox is checked receives the code
-      const recipientSet = new Set<string>([
-        cleanEmail,
-        'akashdhanusheswar@gmail.com',
-        'dhoniakash707@gmail.com',
-        'dhoniakash407@gmail.com',
-      ]);
-
-      let emailDelivered = false;
-      let deliveryMethod = 'LOCAL_CHALLENGE_READY';
-
-      // Check stored server email credentials
-      let storedOAuthToken = String(accessToken || '').trim();
-      let storedSmtpPass = String(smtpAppPassword || process.env.GMAIL_APP_PASSWORD || '')
-        .replace(/\s+/g, '')
-        .trim();
-      try {
-        const storeRawPath = '/tmp/akash-release-cache/licensing-cloud-mirror.json';
-        if (fs.existsSync(storeRawPath)) {
-          const parsedStore = JSON.parse(fs.readFileSync(storeRawPath, 'utf8'));
-          if (!storedOAuthToken && parsedStore?.email_config?.oauthAccessToken) {
-            storedOAuthToken = String(parsedStore.email_config.oauthAccessToken).trim();
-          }
-          if (!storedSmtpPass && parsedStore?.email_config?.smtpAppPassword) {
-            storedSmtpPass = String(parsedStore.email_config.smtpAppPassword)
-              .replace(/\s+/g, '')
-              .trim();
-          }
-        }
-      } catch {
-        // Ignore store read error
-      }
-
-      for (const recipient of Array.from(recipientSet)) {
-        if (!recipient || !recipient.includes('@')) continue;
-
-        // 1. Try Gmail OAuth API if token is available
-        if (storedOAuthToken) {
-          try {
-            const boundary = `eswa_master_otp_${Date.now()}`;
-            const encodedSubject = `=?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`;
-            const mimeLines = [
-              `From: "ESWA Software Access Control" <akashdhanusheswar@gmail.com>`,
-              `To: ${recipient}`,
-              `Subject: ${encodedSubject}`,
-              'MIME-Version: 1.0',
-              `Content-Type: multipart/alternative; boundary="${boundary}"`,
-              '',
-              `--${boundary}`,
-              'Content-Type: text/plain; charset="UTF-8"',
-              'Content-Transfer-Encoding: 8bit',
-              '',
-              textBody,
-              '',
-              `--${boundary}`,
-              'Content-Type: text/html; charset="UTF-8"',
-              'Content-Transfer-Encoding: 8bit',
-              '',
-              htmlBody,
-              '',
-              `--${boundary}--`,
-              '',
-            ];
-            const rawEncoded = Buffer.from(mimeLines.join('\r\n'), 'utf8')
-              .toString('base64')
-              .replace(/\+/g, '-')
-              .replace(/\//g, '_')
-              .replace(/=+$/, '');
-
-            const gmailResp = await fetch(
-              'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
-              {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${storedOAuthToken}`,
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ raw: rawEncoded }),
-              }
-            );
-            if (gmailResp.ok) {
-              emailDelivered = true;
-              deliveryMethod = 'GMAIL_OAUTH_API';
-              continue;
-            }
-          } catch {
-            // Fall through to SMTP
-          }
-        }
-
-        // 2. Try Gmail SMTP via Nodemailer if App Password is available
-        if (storedSmtpPass) {
-          try {
-            const transporter = nodemailer.createTransport({
-              host: 'smtp.gmail.com',
-              port: 465,
-              secure: true,
-              auth: {
-                user: 'akashdhanusheswar@gmail.com',
-                pass: storedSmtpPass,
-              },
-            });
-            await transporter.sendMail({
-              from: '"ESWA Software Access Control" <akashdhanusheswar@gmail.com>',
-              to: recipient,
-              subject,
-              text: textBody,
-              html: htmlBody,
-            });
-            emailDelivered = true;
-            deliveryMethod = 'GMAIL_SMTP';
-            continue;
-          } catch {
-            // Fall through to FormSubmit relay
-          }
-        }
-
-        // 3. Try FormSubmit AJAX relay with browser-compatible Origin & Referer headers
-        try {
-          const originUrl =
-            String(req.headers.origin || '').trim() ||
-            'https://ais-pre-bwzlaf7k7izpi2xcpcibe5-651586384326.asia-east1.run.app';
-          const fsResp = await fetch(
-            `https://formsubmit.co/ajax/${encodeURIComponent(recipient)}`,
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-                Origin: originUrl,
-                Referer: `${originUrl}/`,
-                'User-Agent':
-                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-              },
-              body: JSON.stringify({
-                _subject: subject,
-                _template: 'box',
-                _captcha: 'false',
-                app: 'ESWA Software Access Control',
-                master_account: cleanEmail,
-                verification_code: cleanCode,
-                message: textBody,
-              }),
-            }
-          );
-          if (fsResp.ok) {
-            const fsJson = (await fsResp.json().catch(() => ({}))) as {
-              success?: string | boolean;
-            };
-            if (fsJson.success === true || fsJson.success === 'true') {
-              emailDelivered = true;
-              deliveryMethod = 'FORMSUBMIT_RELAY';
-            }
-          }
-        } catch {
-          // Ignore external relay error
-        }
-      }
-
-      res.json({
-        ok: true,
-        emailDelivered,
-        method: deliveryMethod,
-        code: cleanCode,
-        message: emailDelivered
-          ? `6-Digit verification code dispatched (${deliveryMethod}).`
-          : 'Challenge generated and ready for verification.',
-      });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Server error' });
-    }
-  });
-
-  app.post('/api/auth/verify-master-code', (req, res) => {
-    try {
-      const { enteredCode } = req.body || {};
-      const clean = String(enteredCode || '').trim();
-      if (!clean) {
-        res.status(400).json({ ok: false, valid: false, error: 'Missing code' });
-        return;
-      }
-      const activeChallenge = readPersistedMasterChallenge();
-      if (
-        activeChallenge &&
-        activeChallenge.code === clean &&
-        Date.now() <= activeChallenge.expiresAt
-      ) {
-        res.json({ ok: true, valid: true });
-        return;
-      }
-      res.json({ ok: true, valid: false });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, valid: false, error: err?.message || 'Server error' });
-    }
-  });
-
-  app.use('/api/ai', eswaProprietaryGatewayGuard);
-  app.use('/api/geometry', eswaProprietaryGatewayGuard);
+  app.use('/api/ai', aiRateLimit, requireFirebaseAuth);
+  app.use('/api/geometry', requireFirebaseAuth);
+  app.use('/api/email', integrationAdminRateLimit, requireFirebaseAdmin);
+  app.use('/api/gdrive', integrationAdminRateLimit, requireFirebaseAdmin);
+  app.use('/api/github', integrationAdminRateLimit, requireFirebaseAdmin);
 
   /**
    * POST /api/ai/trace-joints
@@ -2671,7 +2392,6 @@ ${safeJsContent}
    * that compiles the ~80 MB AKASH-TUNNEL-MAPPER-User-Setup.exe and AKASH-TUNNEL-MAPPER-Master-Setup.exe.
    */
   app.get('/api/github/workflow-yml', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     const workflowPath = path.join(
       process.cwd(),
       'scripts',
@@ -2923,7 +2643,6 @@ ${safeJsContent}
     res: express.Response,
     forceMaster = false
   ) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     const isMaster =
       forceMaster || String(req.query.edition || '').toLowerCase() === 'master';
     const { fileName, filePath } = resolveEffectiveExePath(isMaster);
@@ -2977,7 +2696,6 @@ ${safeJsContent}
     res: express.Response,
     forceMaster = false
   ) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     const isMaster =
       forceMaster || String(req.query.edition || '').toLowerCase() === 'master';
     const { fileName, filePath } = resolveEffectiveApkPath(isMaster);
@@ -3025,15 +2743,7 @@ ${safeJsContent}
    * GET /api/android/apk-binary
    * Streams raw APK bytes as application/octet-stream for on-demand client download.
    */
-  app.options('/api/android/:action', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    res.status(204).end();
-  });
-
   app.get('/api/android/apk-binary', async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     const isMaster = String(req.query.edition || '').toLowerCase() === 'master';
     const { fileName, filePath } = resolveEffectiveApkPath(isMaster);
 
@@ -3061,7 +2771,6 @@ ${safeJsContent}
    * so Cloud Run / iframe proxies that filter binary MIME types pass it through cleanly.
    */
   app.get('/api/android/apk-bundle', async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     const isMaster = String(req.query.edition || '').toLowerCase() === 'master';
     const { fileName, filePath } = resolveEffectiveApkPath(isMaster);
 
@@ -3186,15 +2895,7 @@ ${safeJsContent}
    * from server disk to the permanent Google Drive File IDs so share links never change
    * and live users never get interrupted by popups.
    */
-  app.options('/api/gdrive/overwrite-installers', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    res.status(204).end();
-  });
-
   app.post('/api/gdrive/overwrite-installers', async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     try {
       const { userApkFileId, userExeFileId, accessToken } = req.body || {};
       const store = readServerLicensingStore();
@@ -3326,15 +3027,7 @@ ${safeJsContent}
    * Sends automatic approval & software update emails from the Master Owner's Gmail account
    * using either a Google OAuth Bearer token or a Gmail SMTP App Password (nodemailer).
    */
-  app.options('/api/email/send-notification', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    res.status(204).end();
-  });
-
   app.post('/api/email/send-notification', async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     try {
       const {
         to,
@@ -3522,15 +3215,7 @@ ${safeJsContent}
     }
   });
 
-  app.options('/api/email/save-config', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    res.status(204).end();
-  });
-
   app.post('/api/email/save-config', (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     try {
       const { smtpAppPassword, oauthAccessToken } = req.body || {};
       const store = readServerLicensingStore();
@@ -3550,13 +3235,6 @@ ${safeJsContent}
         error: err instanceof Error ? err.message : 'Failed to save email config.',
       });
     }
-  });
-
-  app.options('/api/licensing/:action', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    res.status(204).end();
   });
 
   const isServerRecordTombstoned = (
@@ -3583,8 +3261,7 @@ ${safeJsContent}
     });
   };
 
-  app.get('/api/licensing/state', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+  app.get('/api/licensing/state', requireFirebaseAdmin, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const store = readServerLicensingStore();
     const tombstones = store.deleted_tombstones || {};
@@ -3593,17 +3270,16 @@ ${safeJsContent}
       access_requests: Object.values(store.access_requests).filter(
         (r) => !isServerRecordTombstoned(r, tombstones)
       ),
-      software_licenses: Object.values(store.software_licenses).filter(
-        (l) => !isServerRecordTombstoned(l, tombstones)
-      ),
+      software_licenses: Object.values(store.software_licenses)
+        .filter((l) => !isServerRecordTombstoned(l, tombstones))
+        .map((l) => stripPasswordField(l)),
       software_releases: Object.values(store.software_releases),
       master_pcs: Object.values(store.master_pcs),
       deleted_tombstones: tombstones,
     });
   });
 
-  app.post('/api/licensing/upsert', (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+  app.post('/api/licensing/upsert', requireFirebaseAdmin, (req, res) => {
     try {
       const { collection, id, record, clearTombstone } = req.body || {};
       const validCols = [
@@ -3666,7 +3342,10 @@ ${safeJsContent}
 
       const targetMap = store[collection as 'access_requests' | 'software_licenses' | 'software_releases' | 'master_pcs'];
       const prevRec = targetMap[id] || {};
-      const mergedRec: Record<string, unknown> = { ...prevRec, ...recObj };
+      const mergedRec: Record<string, unknown> =
+        collection === 'software_licenses'
+          ? stripPasswordField({ ...prevRec, ...recObj })
+          : { ...prevRec, ...recObj };
       if (collection === 'software_licenses') {
         const incomingStatus = String(recObj.status || '').toUpperCase();
         const isExplicitMasterRevoke =
@@ -3697,8 +3376,16 @@ ${safeJsContent}
     }
   });
 
-  app.post('/api/licensing/delete', (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+  app.post(
+    '/api/licensing/bind-pc',
+    requireFirebaseAuth,
+    createBindPcHandler({
+      readStore: readServerLicensingStore,
+      writeStore: writeServerLicensingStore,
+    })
+  );
+
+  app.post('/api/licensing/delete', requireFirebaseAdmin, (req, res) => {
     try {
       const { collection, id, relatedIds } = req.body || {};
       const validCols = [
@@ -3791,18 +3478,7 @@ ${safeJsContent}
    * User Android Apps (.APK) and User Windows Software (.EXE) can update in-place with 1 click
    * and zero deletion of previous user tunnel projects or login sessions.
    */
-  app.options('/api/ota/latest-bundle', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-    res.setHeader(
-      'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-ESWA-Hardware-ID, X-ESWA-Signature'
-    );
-    res.status(204).end();
-  });
-
   app.get('/api/ota/latest-bundle', (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     try {
       const requestedVersion = String(req.query.version || '').trim();
@@ -3928,11 +3604,10 @@ ${safeJsContent}
     fs.renameSync(tmpPath, engineeringStorePath);
   };
 
-  app.get('/api/engineering/state', (req, res) => {
+  app.get('/api/engineering/state', requireFirebaseAuth, (req, res) => {
     try {
-      const ownerScope = sanitizeEngineeringScope(
-        req.query.ownerScope || req.headers['x-eswa-user-uid']
-      );
+      const ownerScope = resolveAuthorizedEngineeringScope(req as AuthenticatedRequest, res);
+      if (!ownerScope) return;
       const storeData = readEngineeringStore();
       const scopeData = storeData.scopes[ownerScope] || {
         projects: {},
@@ -3958,7 +3633,7 @@ ${safeJsContent}
     }
   });
 
-  app.post('/api/engineering/upsert', (req, res) => {
+  app.post('/api/engineering/upsert', requireFirebaseAuth, (req, res) => {
     try {
       const body = req.body as {
         ownerScope?: string;
@@ -3966,13 +3641,12 @@ ${safeJsContent}
         id?: string;
         record?: Record<string, unknown>;
       };
+      const ownerScope = resolveAuthorizedEngineeringScope(req as AuthenticatedRequest, res);
+      if (!ownerScope) return;
       if (!isEngineeringModuleKey(body?.module)) {
         res.status(400).json({ ok: false, error: 'Invalid engineering module key' });
         return;
       }
-      const ownerScope = sanitizeEngineeringScope(
-        body.ownerScope || req.headers['x-eswa-user-uid']
-      );
       const docId = sanitizeEngineeringScope(body.id || 'item');
       const record = body.record;
       if (!record || typeof record !== 'object' || Array.isArray(record)) {
@@ -4006,20 +3680,19 @@ ${safeJsContent}
     }
   });
 
-  app.post('/api/engineering/delete', (req, res) => {
+  app.post('/api/engineering/delete', requireFirebaseAuth, (req, res) => {
     try {
       const body = req.body as {
         ownerScope?: string;
         module?: string;
         id?: string;
       };
+      const ownerScope = resolveAuthorizedEngineeringScope(req as AuthenticatedRequest, res);
+      if (!ownerScope) return;
       if (!isEngineeringModuleKey(body?.module)) {
         res.status(400).json({ ok: false, error: 'Invalid engineering module key' });
         return;
       }
-      const ownerScope = sanitizeEngineeringScope(
-        body.ownerScope || req.headers['x-eswa-user-uid']
-      );
       const docId = sanitizeEngineeringScope(body.id || 'item');
       const storeData = readEngineeringStore();
       if (storeData.scopes[ownerScope]?.[body.module]?.[docId]) {

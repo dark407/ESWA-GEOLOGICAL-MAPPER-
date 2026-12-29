@@ -53,6 +53,12 @@ jobs:
       - name: Install Dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund --include=dev
 
+      - name: Typecheck Gate (tsc --noEmit)
+        run: npm run lint
+
+      - name: Test Suite Gate (Vitest)
+        run: npm test
+
       - name: Build Master & User Windows Executables (.EXE) + Master & User Android Apps (.APK)
         run: node scripts/build-dual-installers.mjs --include-user
         env:

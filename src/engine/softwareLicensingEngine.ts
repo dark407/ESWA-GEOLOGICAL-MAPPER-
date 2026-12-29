@@ -1,3 +1,4 @@
+import { auth } from '../firebase';
 import {
   getConfiguredGithubRepo,
   getGithubUserExeDownloadUrl,
@@ -219,6 +220,25 @@ function getServerRelayUrls(subpath: string): string[] {
   return Array.from(urls);
 }
 
+async function getLicensingAuthHeaders(includeJson = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const userWithToken = auth.currentUser as { getIdToken?: () => Promise<string> } | null;
+  if (userWithToken && typeof userWithToken.getIdToken === 'function') {
+    try {
+      const idToken = await userWithToken.getIdToken();
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+    } catch {
+      // Leave unauthenticated; server will respond with 401
+    }
+  }
+  return headers;
+}
+
 async function serverRelayUpsert(
   collectionName: string,
   docId: string,
@@ -226,12 +246,13 @@ async function serverRelayUpsert(
   clearTombstone = false
 ): Promise<boolean> {
   const urls = getServerRelayUrls('/api/licensing/upsert');
+  const headers = await getLicensingAuthHeaders(true);
   const results = await Promise.all(
     urls.map(async (url) => {
       try {
         const resp = await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             collection: collectionName,
             id: docId,
@@ -254,12 +275,13 @@ async function serverRelayDelete(
   relatedIds: string[] = []
 ): Promise<void> {
   const urls = getServerRelayUrls('/api/licensing/delete');
+  const headers = await getLicensingAuthHeaders(true);
   await Promise.all(
     urls.map(async (url) => {
       try {
         await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ collection: collectionName, id: docId, relatedIds }),
         });
       } catch {
@@ -277,10 +299,11 @@ async function serverRelayFetchCollection<T>(
     | 'master_pcs'
 ): Promise<T[]> {
   const urls = getServerRelayUrls('/api/licensing/state');
+  const headers = await getLicensingAuthHeaders(false);
   const lists = await Promise.all(
     urls.map(async (url) => {
       try {
-        const resp = await fetch(url, { method: 'GET', cache: 'no-store' });
+        const resp = await fetch(url, { method: 'GET', cache: 'no-store', headers });
         if (!resp.ok) return [] as T[];
         const data = (await resp.json()) as Record<string, unknown>;
         if (data?.deleted_tombstones && typeof data.deleted_tombstones === 'object') {
@@ -437,8 +460,9 @@ export interface AccessRequestRecord {
 
 export interface SoftwareLicenseRecord {
   userId: string;
+  ownerUid?: string;
   portalScope: string;
-  password: string;
+  roleTitle?: string;
   licenseKey: string;
   fullName: string;
   email: string;
@@ -711,47 +735,69 @@ export function isRunningInUserEditionContext(): boolean {
   return false;
 }
 
+let verifiedFirebaseAdminClaim = false;
+let verifiedFirebaseAdminUid: string | null = null;
+
+export function hasVerifiedAdminCustomClaim(claims: Record<string, unknown> | null | undefined): boolean {
+  if (!claims || typeof claims !== 'object') return false;
+  if (claims.admin === true) return true;
+  if (claims.eswaAdmin === true) return true;
+  if (claims.role === 'admin' || claims.role === 'master') return true;
+  return false;
+}
+
+/**
+ * Refreshes the in-memory admin flag strictly from the signed-in Firebase user's
+ * verified ID token custom claims. Never reads localStorage, emails, or hostname.
+ */
+export async function refreshVerifiedAdminClaim(forceRefresh = false): Promise<boolean> {
+  const userWithClaims = auth.currentUser as {
+    uid?: string;
+    getIdTokenResult?: (forceRefresh?: boolean) => Promise<{ claims?: Record<string, unknown> }>;
+  } | null;
+
+  if (!userWithClaims || typeof userWithClaims.getIdTokenResult !== 'function') {
+    verifiedFirebaseAdminClaim = false;
+    verifiedFirebaseAdminUid = null;
+    return false;
+  }
+
+  try {
+    const tokenResult = await userWithClaims.getIdTokenResult(forceRefresh);
+    const isAdmin = hasVerifiedAdminCustomClaim(tokenResult?.claims);
+    verifiedFirebaseAdminClaim = isAdmin;
+    verifiedFirebaseAdminUid = isAdmin ? userWithClaims.uid || null : null;
+    return isAdmin;
+  } catch {
+    verifiedFirebaseAdminClaim = false;
+    verifiedFirebaseAdminUid = null;
+    return false;
+  }
+}
+
 export function getLocalMasterPcBypass(): boolean {
   try {
     if (isRunningInUserEditionContext()) {
       return false;
     }
-    if (localStorage.getItem(LOCAL_MASTER_PC_BYPASS_KEY) === 'true') return true;
-    const sess = getLocalActivatedSession();
-    if (
-      sess?.userId === 'dhoniakash407@gmail.com' ||
-      sess?.userId === 'dhoniakash707@gmail.com' ||
-      sess?.userId === 'akashdhanusheswar@gmail.com'
-    ) {
-      return true;
+    const currentUid = auth.currentUser?.uid || null;
+    if (!currentUid || !verifiedFirebaseAdminClaim || verifiedFirebaseAdminUid !== currentUid) {
+      return false;
     }
-    const creds = getStoredAdminCredentials();
-    if (
-      creds?.email === 'dhoniakash407@gmail.com' ||
-      creds?.email === 'dhoniakash707@gmail.com' ||
-      creds?.email === 'akashdhanusheswar@gmail.com'
-    ) {
-      return true;
-    }
-    if (
-      typeof window !== 'undefined' &&
-      (window.location.hostname === 'localhost' ||
-        window.location.hostname.includes('run.app') ||
-        window.location.hostname.includes('aistudio'))
-    ) {
-      return true;
-    }
-    return false;
+    return true;
   } catch {
     return false;
   }
 }
 
 export function setLocalMasterPcBypass(enabled: boolean): void {
+  if (!enabled) {
+    verifiedFirebaseAdminClaim = false;
+    verifiedFirebaseAdminUid = null;
+  }
+  // Always clear any legacy localStorage bypass flag so client storage can never grant admin rights.
   try {
-    if (enabled) {
-      localStorage.setItem(LOCAL_MASTER_PC_BYPASS_KEY, 'true');
-    } else {
+    if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(LOCAL_MASTER_PC_BYPASS_KEY);
     }
   } catch {
@@ -759,8 +805,6 @@ export function setLocalMasterPcBypass(enabled: boolean): void {
   }
 }
 
-export const ESWA_ENTERPRISE_TOKEN_SALT = 'ESWA_ENTERPRISE_TOKEN_SALT_SEC_2026';
-export const ESWA_GATEWAY_SALT = 'ESWA_GATEWAY_API_SIG_2026';
 export const LOCAL_TAMPER_LOCKOUT_KEY = 'eswa_tamper_lockout_active_v1';
 
 export function computeSha256Hex(rawInput: string): string {
@@ -842,38 +886,17 @@ export function computeSha256Hex(rawInput: string): string {
   return result;
 }
 
-export function generateEswaApiSignature(hwId: string): string {
-  return computeSha256Hex(`${hwId}:${ESWA_GATEWAY_SALT}`);
-}
-
 export function getEswaApiSecurityHeaders(): Record<string, string> {
   try {
     const { pcHardwareId } = getOrGeneratePcHardwareId();
     return {
       'X-ESWA-Hardware-ID': pcHardwareId,
-      'X-ESWA-Signature': generateEswaApiSignature(pcHardwareId),
     };
   } catch {
     return {
       'X-ESWA-Hardware-ID': 'STANDALONE_ESWA_PC',
-      'X-ESWA-Signature': generateEswaApiSignature('STANDALONE_ESWA_PC'),
     };
   }
-}
-
-interface SecureSessionEnvelope {
-  __eswa_enc__: true;
-  hwId: string;
-  payload: string;
-  checksum: string;
-}
-
-function xorCipher(text: string, key: string): string {
-  let out = '';
-  for (let i = 0; i < text.length; i++) {
-    out += String.fromCharCode(text.charCodeAt(i) ^ key.charCodeAt(i % key.length));
-  }
-  return out;
 }
 
 export function triggerTamperViolationLockout(reason: string): void {
@@ -924,34 +947,8 @@ export function getLocalActivatedSession(): ActivatedClientSession | null {
 
     if (raw) {
       if (raw.includes('__eswa_enc__')) {
-        const envelope = JSON.parse(raw) as SecureSessionEnvelope;
-        if (envelope && envelope.__eswa_enc__ === true && envelope.hwId && envelope.payload) {
-          // Never wipe session if hardware fingerprint drifted across updates; adopt bound hwId
-          if (envelope.hwId !== currentHwId) {
-            try {
-              localStorage.setItem(LOCAL_PC_HW_ID_KEY, envelope.hwId);
-            } catch {
-              // Ignore
-            }
-          }
-          const rawDecrypted = xorCipher(
-            atob(envelope.payload),
-            `${envelope.hwId}:${ESWA_ENTERPRISE_TOKEN_SALT}`
-          );
-          let decrypted = rawDecrypted;
-          try {
-            decrypted = decodeURIComponent(escape(rawDecrypted));
-          } catch {
-            decrypted = rawDecrypted;
-          }
-          const candidate = JSON.parse(decrypted) as ActivatedClientSession;
-          if (candidate && candidate.userId && candidate.licenseKey) {
-            session = {
-              ...candidate,
-              pcHardwareId: candidate.pcHardwareId || envelope.hwId,
-            };
-          }
-        }
+        // Drop legacy XOR-encoded session blobs; real authentication uses Firebase Auth tokens.
+        localStorage.removeItem(LOCAL_ACTIVE_SESSION_KEY);
       } else {
         const parsed = JSON.parse(raw) as ActivatedClientSession;
         if (parsed && parsed.userId && parsed.userId !== 'standalone_user' && parsed.licenseKey) {
@@ -966,7 +963,6 @@ export function getLocalActivatedSession(): ActivatedClientSession | null {
             ...parsed,
             pcHardwareId: parsed.pcHardwareId || currentHwId,
           };
-          saveLocalActivatedSession(session);
         }
       }
     }
@@ -1014,59 +1010,26 @@ export function saveLocalActivatedSession(session: ActivatedClientSession | null
 
     const { pcHardwareId: currentHwId } = getOrGeneratePcHardwareId();
     const boundHwId = session.pcHardwareId || currentHwId;
-    const sessionJson = JSON.stringify({
-      ...session,
+    const sanitizedSession: ActivatedClientSession = {
+      userId: session.userId,
+      fullName: session.fullName,
+      email: session.email,
+      phone: session.phone,
+      roleTitle: session.roleTitle,
+      organization: session.organization,
+      licenseKey: session.licenseKey,
       pcHardwareId: boundHwId,
-    });
-
-    let utf8Json = sessionJson;
-    try {
-      utf8Json = unescape(encodeURIComponent(sessionJson));
-    } catch {
-      utf8Json = sessionJson;
-    }
-
-    const ciphered = xorCipher(utf8Json, `${boundHwId}:${ESWA_ENTERPRISE_TOKEN_SALT}`);
-    const b64Payload = btoa(ciphered);
-    const checksum = computeSha256Hex(`${b64Payload}:${boundHwId}:${ESWA_ENTERPRISE_TOKEN_SALT}`);
-
-    const envelope: SecureSessionEnvelope = {
-      __eswa_enc__: true,
-      hwId: boundHwId,
-      payload: b64Payload,
-      checksum,
+      activatedAtIso: session.activatedAtIso,
     };
 
-    localStorage.setItem(LOCAL_ACTIVE_SESSION_KEY, JSON.stringify(envelope));
+    localStorage.setItem(LOCAL_ACTIVE_SESSION_KEY, JSON.stringify(sanitizedSession));
   } catch {
     // Ignore storage quota error
   }
 }
 
 export function isMasterAdminLoggedIn(): boolean {
-  try {
-    if (getLocalMasterPcBypass()) return true;
-    const creds = getStoredAdminCredentials();
-    const email = (creds?.email || '').trim().toLowerCase();
-    if (
-      email === 'dhoniakash407@gmail.com' ||
-      email === 'dhoniakash707@gmail.com' ||
-      email === 'akashdhanusheswar@gmail.com'
-    ) {
-      return true;
-    }
-    const sess = getLocalActivatedSession();
-    if (
-      sess?.userId === 'dhoniakash407@gmail.com' ||
-      sess?.userId === 'dhoniakash707@gmail.com' ||
-      sess?.userId === 'akashdhanusheswar@gmail.com'
-    ) {
-      return true;
-    }
-  } catch {
-    // Ignore
-  }
-  return false;
+  return getLocalMasterPcBypass();
 }
 
 /**
@@ -1222,37 +1185,23 @@ export function initEnterpriseSecurityShield(): () => void {
 }
 
 
-export const MASTER_ADMIN_FIXED_PASSWORD = '11052003';
-
 export function getStoredAdminCredentials(): { email: string; password: string } {
   try {
-    const raw = localStorage.getItem(LOCAL_ADMIN_CREDENTIALS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (
-        parsed?.email &&
-        parsed?.password &&
-        parsed.password !== 'akash@master2026' &&
-        parsed.password !== 'Akash11052003'
-      ) {
-        return parsed;
-      }
-    }
+    // Purge any legacy locally stored admin credentials/passwords
+    localStorage.removeItem(LOCAL_ADMIN_CREDENTIALS_KEY);
   } catch {
     // Ignore
   }
   return {
     email: MASTER_ADMIN_DEFAULT_EMAIL,
-    password: MASTER_ADMIN_FIXED_PASSWORD,
+    password: '',
   };
 }
 
-export function updateStoredAdminCredentials(email: string, password: string): void {
+export function updateStoredAdminCredentials(_email: string, _password: string): void {
   try {
-    localStorage.setItem(
-      LOCAL_ADMIN_CREDENTIALS_KEY,
-      JSON.stringify({ email: email.trim().toLowerCase(), password: password.trim() })
-    );
+    // Never store admin passwords on the device
+    localStorage.removeItem(LOCAL_ADMIN_CREDENTIALS_KEY);
   } catch {
     // Ignore
   }
@@ -1443,8 +1392,9 @@ export async function registerInstantUserAndLogin(input: {
 
   const licenseRecord: SoftwareLicenseRecord = {
     userId,
+    ownerUid: auth.currentUser?.uid || undefined,
     portalScope: PORTAL_SCOPE,
-    password: cleanRole.length >= 3 ? cleanRole : 'Tunnel Engineer',
+    roleTitle: cleanRole,
     licenseKey: `ESWA-${platformTag}-ACTIVE`,
     fullName: (input.fullName.trim() || 'Tunnel Engineer').slice(0, 120),
     email: validEmail,
@@ -1612,8 +1562,9 @@ export async function syncPendingLocalRequestsToCloud(): Promise<void> {
         const nowIso = new Date().toISOString();
         const recoveredLic: SoftwareLicenseRecord = {
           userId: activeSess.userId,
+          ownerUid: auth.currentUser?.uid || undefined,
           portalScope: PORTAL_SCOPE,
-          password: cleanRole,
+          roleTitle: cleanRole,
           licenseKey: activeSess.licenseKey || `ESWA-${platformTag}-ACTIVE`,
           fullName: activeSess.fullName || 'Tunnel Engineer',
           email: activeSess.email || '',
@@ -1833,7 +1784,7 @@ export function subscribeAccessRequestById(
  */
 export async function verifyAndActivateOnePcLogin(input: {
   userId: string;
-  password: string;
+  password?: string;
   licenseKey: string;
 }): Promise<{
   ok: boolean;
@@ -1842,49 +1793,7 @@ export async function verifyAndActivateOnePcLogin(input: {
   isMasterAdmin?: boolean;
 }> {
   const rawUser = input.userId.trim().toLowerCase();
-  const rawPass = input.password.trim();
-  const storedAdmin = getStoredAdminCredentials();
   const { pcHardwareId, pcName } = getOrGeneratePcHardwareId();
-
-  // Allow Master Owner (akashdhanusheswar@gmail.com) to log in directly with Fixed Master Password (11052003)
-  const isMasterUser =
-    rawUser === storedAdmin.email.toLowerCase() ||
-    rawUser === MASTER_ADMIN_DEFAULT_EMAIL.toLowerCase() ||
-    rawUser === 'dhoniakash707@gmail.com' ||
-    rawUser === 'dhoniakash407@gmail.com' ||
-    rawUser === 'admin' ||
-    rawUser === 'master';
-
-  if (
-    isMasterUser &&
-    (rawPass === MASTER_ADMIN_FIXED_PASSWORD || rawPass === storedAdmin.password)
-  ) {
-    setLocalMasterPcBypass(true);
-    setMasterPcAuthorization(
-      pcHardwareId,
-      `Master Owner Workstation (${pcName})`,
-      true
-    ).catch(() => {});
-
-    const nowIso = new Date().toISOString();
-    const masterSession: ActivatedClientSession = {
-      userId: storedAdmin.email,
-      fullName: 'Akash Dhanush Eswar',
-      email: storedAdmin.email,
-      roleTitle: 'Geologist',
-      organization: 'ESWA Master Workstation',
-      licenseKey: 'MASTER-PC-BYPASS',
-      pcHardwareId,
-      activatedAtIso: nowIso,
-    };
-    saveLocalActivatedSession(masterSession);
-    return {
-      ok: true,
-      isMasterAdmin: true,
-      message: `Master Admin verified! This PC (${pcHardwareId}) is now unlocked.`,
-      session: masterSession,
-    };
-  }
 
   const cleanUserId = sanitizeIdentifier(input.userId);
   const providedKey = input.licenseKey.trim().toUpperCase();
@@ -1904,30 +1813,16 @@ export async function verifyAndActivateOnePcLogin(input: {
       };
     }
 
-    const storedPass = (license.password || '').trim().toLowerCase();
-    const storedPhone = (license.phone || '').replace(/\s+/g, '').toLowerCase();
     const storedKey = (license.licenseKey || '').trim().toUpperCase();
-    const enteredPassLower = rawPass.toLowerCase();
-    const enteredPhoneClean = rawPass.replace(/\s+/g, '').toLowerCase();
-
-    const passwordMatches =
-      Boolean(rawPass) &&
-      (license.password.trim() === rawPass ||
-        storedPass === enteredPassLower ||
-        (storedPhone && storedPhone === enteredPhoneClean) ||
-        storedKey === rawPass.toUpperCase());
-
-    const keyMatches = !providedKey || storedKey === providedKey;
-
-    if (!passwordMatches || !keyMatches) {
+    const keyMatches = Boolean(storedKey) && (!providedKey || storedKey === providedKey);
+    if (!keyMatches) {
       return {
         ok: false,
-        message:
-          'Incorrect Password / Position / Mobile Number or 1-PC License Key.',
+        message: 'Invalid 1-PC License Key. Passwords are verified via Firebase Authentication.',
       };
     }
 
-    // Strict 1-PC Hardware Lock Enforcement (allow re-login on same PC or unbound license)
+    // Strict 1-PC Hardware Lock check (authoritative binding runs on server /api/licensing/bind-pc)
     if (
       license.boundPcHardwareId &&
       license.boundPcHardwareId !== '' &&
@@ -1935,7 +1830,7 @@ export async function verifyAndActivateOnePcLogin(input: {
     ) {
       return {
         ok: false,
-        message: `1-PC HARDWARE LOCK VIOLATION: These credentials & key are already locked to another workstation (${license.boundPcHardwareId}). Each license can only be used on one single PC.`,
+        message: `1-PC HARDWARE LOCK VIOLATION: This license is already locked to another workstation (${license.boundPcHardwareId}). Each license can only be used on one single PC.`,
       };
     }
 
@@ -1951,9 +1846,10 @@ export async function verifyAndActivateOnePcLogin(input: {
     upsertMirrorItem(LOCAL_MIRROR_LICENSES_KEY, updatedLicense, (x) => x.userId);
 
     const resolvedPosition =
-      license.boundPcName && license.boundPcName.includes('·')
+      license.roleTitle ||
+      (license.boundPcName && license.boundPcName.includes('·')
         ? license.boundPcName.split('·').slice(1).join('·').trim()
-        : license.password || 'Geologist';
+        : 'Geologist');
 
     const session: ActivatedClientSession = {
       userId: license.userId,
@@ -2000,14 +1896,48 @@ export async function verifyAndActivateOnePcLogin(input: {
     };
   };
 
-  const persistBoundLicenseUpdates = (targetUserId: string, updated: SoftwareLicenseRecord) => {
-    const bindUpdates = {
-      boundPcHardwareId: updated.boundPcHardwareId,
-      boundPcName: updated.boundPcName,
-      installedVersion: updated.installedVersion,
-      lastSeenAtIso: updated.lastSeenAtIso,
+  const bindLicenseViaServer = async (
+    targetUserId: string,
+    updated: SoftwareLicenseRecord
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const urls = getServerRelayUrls('/api/licensing/bind-pc');
+    const headers = await getLicensingAuthHeaders(true);
+    for (const url of urls) {
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            licenseUserId: targetUserId,
+            pcHardwareId: updated.boundPcHardwareId,
+            pcName: updated.boundPcName,
+            installedVersion: updated.installedVersion,
+          }),
+        });
+        if (resp.ok) {
+          return { ok: true };
+        }
+        if (resp.status === 409) {
+          return {
+            ok: false,
+            message: 'This license is already bound to another workstation.',
+          };
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          const data = (await resp.json().catch(() => ({}))) as { message?: string };
+          return {
+            ok: false,
+            message: data.message || 'Sign in with Firebase Authentication to bind this license.',
+          };
+        }
+      } catch {
+        // Try next relay origin
+      }
+    }
+    return {
+      ok: false,
+      message: 'Unable to reach licensing server to bind this workstation.',
     };
-    void firestoreRestUpdateDoc('software_licenses', targetUserId, bindUpdates);
   };
 
   const matchesLicenseByUserOrEmail = (l: SoftwareLicenseRecord): boolean => {
@@ -2026,7 +1956,10 @@ export async function verifyAndActivateOnePcLogin(input: {
     if (restLicense) {
       const result = validateAndBindLicense(restLicense);
       if (result.ok && result.updatedLicense) {
-        persistBoundLicenseUpdates(restLicense.userId, result.updatedLicense);
+        const bindRes = await bindLicenseViaServer(restLicense.userId, result.updatedLicense);
+        if (!bindRes.ok) {
+          return { ok: false, message: bindRes.message || 'PC binding rejected by server.' };
+        }
       }
       return result;
     }
@@ -2043,7 +1976,10 @@ export async function verifyAndActivateOnePcLogin(input: {
     if (matchedLicense) {
       const result = validateAndBindLicense(matchedLicense);
       if (result.ok && result.updatedLicense) {
-        persistBoundLicenseUpdates(matchedLicense.userId, result.updatedLicense);
+        const bindRes = await bindLicenseViaServer(matchedLicense.userId, result.updatedLicense);
+        if (!bindRes.ok) {
+          return { ok: false, message: bindRes.message || 'PC binding rejected by server.' };
+        }
       }
       return result;
     }
@@ -2069,34 +2005,11 @@ export async function verifyAndActivateOnePcLogin(input: {
 }
 
 /**
- * Checks whether the current PC is registered as a Master PC (No Login Required).
+ * Verifies whether the current signed-in Firebase user holds an admin custom claim.
+ * Never grants bypass rights from localStorage, emails, hostnames, or unverified PC records.
  */
 export async function checkIsCurrentPcMaster(): Promise<boolean> {
-  if (getLocalMasterPcBypass()) {
-    return true;
-  }
-  const { pcHardwareId } = getOrGeneratePcHardwareId();
-  const cleanPcId = sanitizeIdentifier(pcHardwareId);
-  const localMatch = readLocalMirror<MasterPcRecord>(LOCAL_MIRROR_MASTER_PCS_KEY).find(
-    (m) => sanitizeIdentifier(m.pcHardwareId) === cleanPcId
-  );
-  if (localMatch?.bypassLogin) {
-    setLocalMasterPcBypass(true);
-    return true;
-  }
-  try {
-    const data = await firestoreRestGetDoc<MasterPcRecord>('master_pcs', cleanPcId);
-    if (data) {
-      upsertMirrorItem(LOCAL_MIRROR_MASTER_PCS_KEY, data, (x) => x.pcHardwareId);
-      if (data.bypassLogin) {
-        setLocalMasterPcBypass(true);
-        return true;
-      }
-    }
-  } catch {
-    // Offline — proceed immediately to login gate
-  }
-  return false;
+  return refreshVerifiedAdminClaim(false);
 }
 
 /**
@@ -2149,7 +2062,6 @@ export async function removeMasterPcAuthorization(pcHardwareId: string): Promise
 export async function approveRequestAndCreateLicense(input: {
   request: AccessRequestRecord;
   userId: string;
-  password: string;
   licenseKey: string;
   lockToRequestedPcImmediately: boolean;
 }): Promise<SoftwareLicenseRecord> {
@@ -2159,7 +2071,7 @@ export async function approveRequestAndCreateLicense(input: {
   const licenseRecord: SoftwareLicenseRecord = {
     userId: cleanUserId,
     portalScope: PORTAL_SCOPE,
-    password: input.password.trim().slice(0, 120),
+    roleTitle: (input.request.roleTitle || 'Geologist').slice(0, 100),
     licenseKey: input.licenseKey.trim().toUpperCase().slice(0, 80),
     fullName: input.request.fullName.slice(0, 120),
     email: input.request.email.slice(0, 160),
@@ -2211,12 +2123,12 @@ export async function approveRequestAndCreateLicense(input: {
  */
 export async function createDirectSoftwareLicense(input: {
   userId: string;
-  password: string;
   licenseKey: string;
   fullName: string;
   email: string;
   phone: string;
   organization: string;
+  roleTitle?: string;
   boundPcHardwareId?: string;
 }): Promise<SoftwareLicenseRecord> {
   const cleanUserId = sanitizeIdentifier(input.userId);
@@ -2224,7 +2136,7 @@ export async function createDirectSoftwareLicense(input: {
   const record: SoftwareLicenseRecord = {
     userId: cleanUserId,
     portalScope: PORTAL_SCOPE,
-    password: input.password.trim().slice(0, 120),
+    roleTitle: (input.roleTitle || 'Geologist').trim().slice(0, 100),
     licenseKey: input.licenseKey.trim().toUpperCase().slice(0, 80),
     fullName: (input.fullName.trim() || cleanUserId).slice(0, 120),
     email: (input.email || '').trim().slice(0, 160),
@@ -2258,7 +2170,7 @@ export async function updateSoftwareLicenseAdmin(
   updates: Partial<
     Pick<
       SoftwareLicenseRecord,
-      'status' | 'boundPcHardwareId' | 'boundPcName' | 'password' | 'licenseKey'
+      'status' | 'boundPcHardwareId' | 'boundPcName' | 'roleTitle' | 'licenseKey'
     >
   >
 ): Promise<void> {
@@ -3114,7 +3026,7 @@ export async function refreshAdminLicensingDataFromCloud(): Promise<{
       const newLic: SoftwareLicenseRecord = {
         userId: autoUserId,
         portalScope: PORTAL_SCOPE,
-        password: (req.roleTitle || 'Tunnel Engineer').slice(0, 80),
+        roleTitle: (req.roleTitle || 'Tunnel Engineer').slice(0, 100),
         licenseKey: req.assignedLicenseKey || `ESWA-${platformTag}-ACTIVE`,
         fullName: req.fullName,
         email: req.email,
@@ -3496,7 +3408,7 @@ export async function overwriteAllGoogleDriveInstallersInPlace(params: {
     try {
       const resp = await fetch(srvUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getLicensingAuthHeaders(),
         body: JSON.stringify({
           userApkFileId: cleanApkId,
           userExeFileId: cleanExeId,

@@ -261,6 +261,27 @@ function registerDesktopIpcHandlers() {
     event.returnValue = readPersistentStoreSync();
   });
 
+  // Synchronous read of bundled edition.json so sandboxed preload requires no Node built-ins
+  ipcMain.on('akash:edition-config-load-sync', (event) => {
+    let editionConfig = { edition: 'master', githubRepo: '', buildVersion: '1.0.0' };
+    try {
+      const editionPath = path.join(__dirname, 'edition.json');
+      if (fs.existsSync(editionPath)) {
+        const parsed = JSON.parse(fs.readFileSync(editionPath, 'utf8'));
+        if (parsed && typeof parsed === 'object') {
+          editionConfig = {
+            edition: parsed.edition || 'master',
+            githubRepo: parsed.githubRepo || '',
+            buildVersion: parsed.buildVersion || '1.0.0',
+          };
+        }
+      }
+    } catch {
+      // Ignore malformed or missing edition.json
+    }
+    event.returnValue = editionConfig;
+  });
+
   // Synchronous & async native project file operations in user's data directory
   ipcMain.on('akash:projects-load-all-sync', (event) => {
     event.returnValue = readAllNativeProjectsSync();
@@ -758,7 +779,7 @@ function createMainWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 

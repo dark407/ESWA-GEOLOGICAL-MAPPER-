@@ -332,6 +332,7 @@ export interface ContinuousTunnelStripDataset {
   narrativeBullets: string[];
   sheetConfig?: SheetCustomizationConfig;
   intersectionConfig?: TunnelIntersectionConfig;
+  advanceStretchAnalysis?: import('./advanceTunnelStretchEngine').AdvanceStretchAnalysisState;
   reviewStatus?: 'DRAFT' | 'SUBMITTED_FOR_REVIEW' | 'REVIEWED' | 'APPROVED';
   submittedAt?: string;
   reviewerDeviceId?: string;

@@ -60,7 +60,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'requestId', 'fullName', 'email', 'phone', 'organization',
         'roleTitle', 'pcHardwareId', 'pcName', 'purposeNotes',
-        'status', 'assignedUserId', 'assignedLicenseKey', 'createdAtIso'
+        'status', 'assignedUserId', 'assignedLicenseKey', 'createdAtIso', 'ownerUid'
       ]) &&
       isValidId(data.requestId) &&
       isValidStr(data.fullName, 1, 120) &&
@@ -74,22 +74,23 @@ service cloud.firestore {
       data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
       isValidStr(data.assignedUserId, 0, 80) &&
       isValidStr(data.assignedLicenseKey, 0, 80) &&
-      isValidStr(data.createdAtIso, 1, 64);
+      isValidStr(data.createdAtIso, 1, 64) &&
+      (!('ownerUid' in data) || isValidStr(data.ownerUid, 1, 128));
     }
 
     function isValidSoftwareLicense(data) {
       return data.keys().hasAll([
-        'userId', 'password', 'licenseKey', 'fullName', 'email', 'phone',
+        'userId', 'licenseKey', 'fullName', 'email', 'phone',
         'organization', 'boundPcHardwareId', 'boundPcName', 'status',
         'installedVersion', 'lastSeenAtIso', 'createdAtIso'
       ]) &&
       data.keys().hasOnly([
-        'userId', 'password', 'licenseKey', 'fullName', 'email', 'phone',
+        'userId', 'ownerUid', 'licenseKey', 'fullName', 'email', 'phone',
         'organization', 'boundPcHardwareId', 'boundPcName', 'status',
-        'installedVersion', 'lastSeenAtIso', 'createdAtIso', 'adminAuthSig'
+        'installedVersion', 'lastSeenAtIso', 'createdAtIso', 'adminAuthSig', 'roleTitle'
       ]) &&
       isValidId(data.userId) &&
-      isValidStr(data.password, 3, 120) &&
+      (!('ownerUid' in data) || isValidStr(data.ownerUid, 1, 128)) &&
       isValidStr(data.licenseKey, 6, 80) &&
       isValidStr(data.fullName, 1, 120) &&
       isValidStr(data.email, 0, 160) &&
@@ -101,7 +102,8 @@ service cloud.firestore {
       isValidStr(data.installedVersion, 0, 40) &&
       isValidStr(data.lastSeenAtIso, 0, 64) &&
       isValidStr(data.createdAtIso, 1, 64) &&
-      (!('adminAuthSig' in data) || isValidStr(data.adminAuthSig, 0, 128));
+      (!('adminAuthSig' in data) || isValidStr(data.adminAuthSig, 0, 128)) &&
+      (!('roleTitle' in data) || isValidStr(data.roleTitle, 0, 100));
     }
 
     function isValidSoftwareRelease(data) {
@@ -329,13 +331,18 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin() && isValidId(adminUid);
     }
 
-    // 1. Access Requests (Clients can submit PENDING request and check their own requestId; list/approve restricted to Master Admin)
+    // 1. Access Requests (Owner or Admin read only; verified users submit PENDING request owned by their UID)
     match /access_requests/{requestId} {
-      allow get: if isValidId(requestId);
-      allow list: if isAdmin();
+      allow get: if isValidId(requestId) && (
+        isAdmin() ||
+        (isEmailVerified() && (existing().ownerUid == request.auth.uid || existing().email == request.auth.token.email))
+      );
+      allow list: if isAdmin() || (isEmailVerified() && resource.data.ownerUid == request.auth.uid);
       allow create: if isValidId(requestId) &&
+        isEmailVerified() &&
         isValidAccessRequest(incoming()) &&
         incoming().requestId == requestId &&
+        incoming().ownerUid == request.auth.uid &&
         incoming().status == 'PENDING' &&
         incoming().assignedUserId == '' &&
         incoming().assignedLicenseKey == '';
@@ -346,23 +353,16 @@ service cloud.firestore {
       allow delete: if isValidId(requestId) && isAdmin();
     }
 
-    // 2. Software Licenses (1-PC Hardware Lock Enforced)
+    // 2. Software Licenses (No password field; owner/admin read only; writes and PC binding restricted to Admin/Server)
     match /software_licenses/{userId} {
-      allow get: if isValidId(userId);
-      allow list: if isAdmin();
-      allow create: if isValidId(userId) && isValidSoftwareLicense(incoming()) && isAdmin();
-      allow update: if isValidId(userId) && isValidSoftwareLicense(incoming()) && (
+      allow get: if isValidId(userId) && (
         isAdmin() ||
-        (
-          existing().status == 'ACTIVE' &&
-          incoming().userId == existing().userId &&
-          incoming().password == existing().password &&
-          incoming().licenseKey == existing().licenseKey &&
-          incoming().status == existing().status &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['boundPcHardwareId', 'boundPcName', 'installedVersion', 'lastSeenAtIso']) &&
-          (existing().boundPcHardwareId == '' || existing().boundPcHardwareId == incoming().boundPcHardwareId)
-        )
+        isOwner(userId) ||
+        (isEmailVerified() && (existing().ownerUid == request.auth.uid || existing().email == request.auth.token.email))
       );
+      allow list: if isAdmin() || (isEmailVerified() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(userId) && isValidSoftwareLicense(incoming()) && isAdmin();
+      allow update: if isValidId(userId) && isValidSoftwareLicense(incoming()) && isAdmin();
       allow delete: if isValidId(userId) && isAdmin();
     }
 

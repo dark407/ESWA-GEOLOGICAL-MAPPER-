@@ -823,94 +823,102 @@ export function computeRockStrataSupportSpotBoltingAndFailureFos(
   );
   const wedgeVolM3 = Number((0.38 * Math.pow(wedgeApexH, 3)).toFixed(2));
   const wedgeMassTonnes = Number((wedgeVolM3 * 2.68).toFixed(2)); // 2.68 t/m^3
-  const wedgeDrivingWeightKn = Math.max(15, wedgeMassTonnes * 9.81);
+  const wedgeDrivingWeightKn = wedgeMassTonnes * 9.81;
   const frictionAngleRad =
     isISystemActive && iSysRes?.igc
       ? (Math.max(18, Math.min(55, iSysRes.igc.phiGDeg)) * Math.PI) / 180
       : ((28 + jr * 3.5 - ja * 1.2) * Math.PI) / 180;
-  const unboltedWedgeResistKn = wedgeDrivingWeightKn * Math.tan(frictionAngleRad) * 0.68 * jw;
-  const fosWedgeUnbolted = Number(
-    Math.max(0.45, Math.min(1.65, unboltedWedgeResistKn / wedgeDrivingWeightKn)).toFixed(2)
-  );
+  const cohesionKpa =
+    isISystemActive && iSysRes?.igc
+      ? Math.max(0, iSysRes.igc.cgKpa * 0.15)
+      : isISystemActive && iSysRes?.iValue !== null && iSysRes?.iValue !== undefined
+      ? Math.max(0, iSysRes.iValue * 2.2)
+      : Math.max(0, rmrVal * 2.2);
+  // Bounding face area estimate for tetrahedral wedge from apex height
+  const wedgeFaceAreaM2 = Number((2 * wedgeApexH * wedgeApexH).toFixed(2));
+  const unboltedWedgeResistKn =
+    wedgeDrivingWeightKn > 0
+      ? cohesionKpa * wedgeFaceAreaM2 * jw
+      : 0;
+  const fosWedgeUnbolted =
+    wedgeDrivingWeightKn > 0
+      ? Number((unboltedWedgeResistKn / wedgeDrivingWeightKn).toFixed(2))
+      : 0;
   // Bolts crossing wedge (systematic + spot bolts in crown/shoulder)
   const effectiveWedgeBolts = Math.max(2, Math.min(8, 2 + Math.round(spotBoltsTotalRound * 0.55)));
   const boltShearAndTensileKn =
     effectiveWedgeBolts * boltCapacityKn * 0.75 + (shotcreteThicknessMm / 50) * 65;
-  const fosWedgeSupported = Number(
-    Math.max(
-      fosWedgeUnbolted + 0.4,
-      Math.min(3.8, (unboltedWedgeResistKn + boltShearAndTensileKn) / wedgeDrivingWeightKn)
-    ).toFixed(2)
-  );
+  const fosWedgeSupported =
+    wedgeDrivingWeightKn > 0
+      ? Number(((unboltedWedgeResistKn + boltShearAndTensileKn) / wedgeDrivingWeightKn).toFixed(2))
+      : 0;
 
   // 2. Planar Sliding Failure (Sidewalls & Face)
-  const criticalDip = Math.max(42, s1?.avgDip ?? 56);
+  const criticalDip = Math.max(1, Math.min(89, s1?.avgDip ?? 56));
   const dipRad = (criticalDip * Math.PI) / 180;
   const planarBlockTonnes = Number((wallH * 0.42 * roundLen * 0.65 * 2.68).toFixed(2));
-  const planarDrivingKn = Math.max(20, planarBlockTonnes * 9.81 * Math.sin(dipRad));
-  const planarNormalKn = Math.max(10, planarBlockTonnes * 9.81 * Math.cos(dipRad));
-  const cohesionKpa =
-    isISystemActive && iSysRes?.igc
-      ? Math.max(20, iSysRes.igc.cgKpa * 0.15)
-      : isISystemActive && iSysRes?.iValue !== null && iSysRes?.iValue !== undefined
-      ? Math.max(15, iSysRes.iValue * 2.2)
-      : Math.max(15, rmrVal * 2.2);
+  const planarDrivingKn = planarBlockTonnes * 9.81 * Math.sin(dipRad);
+  const planarNormalKn = planarBlockTonnes * 9.81 * Math.cos(dipRad);
+  const planarFaceAreaM2 = Math.max(0, wallH * 0.45 * roundLen);
   const planarResistUnboltedKn =
-    planarNormalKn * Math.tan(frictionAngleRad) + cohesionKpa * (wallH * 0.45);
-  const fosPlanarUnbolted = Number(
-    Math.max(0.62, Math.min(1.85, planarResistUnboltedKn / planarDrivingKn)).toFixed(2)
-  );
+    planarNormalKn * Math.tan(frictionAngleRad) + cohesionKpa * planarFaceAreaM2;
+  const fosPlanarUnbolted =
+    planarDrivingKn > 0 ? Number((planarResistUnboltedKn / planarDrivingKn).toFixed(2)) : 0;
   const sidewallBoltsCount = Math.max(2, Math.round(systematicBoltsPerRing * 0.35));
-  const fosPlanarSupported = Number(
-    Math.max(
-      fosPlanarUnbolted + 0.35,
-      Math.min(
-        3.6,
-        (planarResistUnboltedKn + sidewallBoltsCount * boltCapacityKn * 0.7) / planarDrivingKn
-      )
-    ).toFixed(2)
-  );
+  const fosPlanarSupported =
+    planarDrivingKn > 0
+      ? Number(
+          (
+            (planarResistUnboltedKn + sidewallBoltsCount * boltCapacityKn * 0.7) /
+            planarDrivingKn
+          ).toFixed(2)
+        )
+      : 0;
 
   // 3. Gravity Keyblock / Crown Relaxation Fallout
   const effIndexScore =
     isISystemActive && iSysRes?.isComplete && iSysRes.iValue !== null ? iSysRes.iValue : rmrVal;
-  const keyblockMassTonnes = Number((Math.max(1.8, (100 - effIndexScore) * 0.09)).toFixed(2));
+  const keyblockMassTonnes = Number((Math.max(0, (100 - effIndexScore) * 0.09)).toFixed(2));
   const keyblockWeightKn = keyblockMassTonnes * 9.81;
-  const archShearResistKn =
-    keyblockWeightKn * (isISystemActive && iSysRes?.iValue !== null ? (iSysRes.iValue >= 55 ? 0.95 : 0.62) : qVal >= 4 ? 0.95 : 0.62);
-  const fosKeyblockUnbolted = Number((archShearResistKn / keyblockWeightKn).toFixed(2));
+  const keyblockVolM3 = keyblockMassTonnes / 2.68;
+  const keyblockSideM = Math.cbrt(Math.max(0, keyblockVolM3));
+  // Side perimeter shear area = 4 * side * side (m^2); unsupported cohesionless block gives FoS = 0
+  const keyblockShearAreaM2 = 4 * keyblockSideM * keyblockSideM;
+  const archShearResistKn = cohesionKpa * keyblockShearAreaM2 * jw;
+  const fosKeyblockUnbolted =
+    keyblockWeightKn > 0 ? Number((archShearResistKn / keyblockWeightKn).toFixed(2)) : 0;
   const crownSpotBolts = Math.max(2, spotBoltLocations[0]?.boltsRequired || 3);
-  const fosKeyblockSupported = Number(
-    Math.min(
-      3.9,
-      (archShearResistKn + crownSpotBolts * boltCapacityKn * 0.8 + (shotcreteThicknessMm / 50) * 55) /
-        keyblockWeightKn
-    ).toFixed(2)
-  );
+  const fosKeyblockSupported =
+    keyblockWeightKn > 0
+      ? Number(
+          (
+            (archShearResistKn +
+              crownSpotBolts * boltCapacityKn * 0.8 +
+              (shotcreteThicknessMm / 50) * 55) /
+            keyblockWeightKn
+          ).toFixed(2)
+        )
+      : 0;
 
   // 4. Foliation / Bedding Flexural Buckling & Slabbing
   const fosBucklingUnbolted = Number(
-    Math.max(0.75, Math.min(2.1, (effIndexScore / 55) * (qIndexParams.rqd / 75) * 1.05)).toFixed(2)
+    ((effIndexScore / 55) * (qIndexParams.rqd / 75)).toFixed(2)
   );
   const fosBucklingSupported = Number(
-    Math.min(
-      3.5,
+    (
       fosBucklingUnbolted +
-        (systematicBoltLengthM / 3.0) * 0.55 +
-        (shotcreteThicknessMm / 100) * 0.45 +
-        wireMeshLayers * 0.25
+      (systematicBoltLengthM / 3.0) * 0.55 +
+      (shotcreteThicknessMm / 100) * 0.45 +
+      wireMeshLayers * 0.25
     ).toFixed(2)
   );
 
   // 5. Stress-Induced Spalling / Squeezing Rock Strata Failure
   const fosStressUnbolted = Number(
-    Math.max(0.7, Math.min(2.4, (1.45 / Math.max(0.8, Math.sqrt(srf))) * (effIndexScore / 50))).toFixed(2)
+    ((1.45 / Math.max(0.5, Math.sqrt(srf))) * (effIndexScore / 50)).toFixed(2)
   );
   const fosStressSupported = Number(
-    Math.min(
-      3.4,
-      fosStressUnbolted * (1 + installedSupportCapacityKpa / 320)
-    ).toFixed(2)
+    (fosStressUnbolted * (1 + installedSupportCapacityKpa / 320)).toFixed(2)
   );
 
   const classifyStatus = (fos: number, req: number): 'SAFE' | 'MARGINAL' | 'CRITICAL' =>

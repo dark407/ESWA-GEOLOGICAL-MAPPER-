@@ -112,21 +112,18 @@ const GMAIL_APP_PASS_STORAGE_KEY = 'eswa_gmail_app_password_v1';
 export function getSavedGmailAppPassword(): string {
   if (typeof window === 'undefined') return '';
   try {
-    return (localStorage.getItem(GMAIL_APP_PASS_STORAGE_KEY) || '').trim();
+    // Never retain mail passwords on the client device.
+    localStorage.removeItem(GMAIL_APP_PASS_STORAGE_KEY);
   } catch {
-    return '';
+    // Ignore storage errors
   }
+  return '';
 }
 
-export function saveGmailAppPassword(appPassword: string): void {
+export function saveGmailAppPassword(_appPassword: string): void {
   if (typeof window === 'undefined') return;
-  const clean = appPassword.replace(/\s+/g, '').trim();
   try {
-    if (clean) {
-      localStorage.setItem(GMAIL_APP_PASS_STORAGE_KEY, clean);
-    } else {
-      localStorage.removeItem(GMAIL_APP_PASS_STORAGE_KEY);
-    }
+    localStorage.removeItem(GMAIL_APP_PASS_STORAGE_KEY);
   } catch {
     // Ignore storage errors
   }

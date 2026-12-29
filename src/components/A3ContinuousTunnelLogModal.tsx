@@ -15,6 +15,7 @@ import {
   ZoomIn,
   ZoomOut,
   Maximize2,
+  Compass,
 } from 'lucide-react';
 import {
   exportContinuousTunnelLogAsA3Pdf,
@@ -42,6 +43,7 @@ import {
   resolveContinuousStripSourceData,
 } from './ContinuousStripSvgContent';
 import { isVerticalShaftCenterMedianPanel } from '../engine/verticalShaftEngine';
+import { AdvanceStretchAnalysisModal } from './AdvanceStretchAnalysisModal';
 
 export interface A3ContinuousTunnelLogModalProps {
   isOpen: boolean;
@@ -110,6 +112,7 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
 
   const importJsonInputRef = useRef<HTMLInputElement | null>(null);
   const [importErrorMsg, setImportErrorMsg] = useState<string | null>(null);
+  const [isAdvanceAnalyseOpen, setIsAdvanceAnalyseOpen] = useState<boolean>(false);
 
   useEffect(() => {
     if (propDataset) {
@@ -706,6 +709,16 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
                 ))}
               </select>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setIsAdvanceAnalyseOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow transition-all cursor-pointer whitespace-nowrap"
+              title="Open 3D Multi-Tunnel Stretch & Joint Projection Advance Analyse"
+            >
+              <Compass className="w-3.5 h-3.5" />
+              Advance Analyse
+            </button>
 
             <button
               onClick={() => {
@@ -1793,6 +1806,13 @@ export const A3ContinuousTunnelLogModal: React.FC<A3ContinuousTunnelLogModalProp
           </div>
         </div>
       )}
+
+      <AdvanceStretchAnalysisModal
+        isOpen={isAdvanceAnalyseOpen}
+        onClose={() => setIsAdvanceAnalyseOpen(false)}
+        dataset={dataset}
+        onSaveDataset={handleSaveCadEdits}
+      />
     </div>
   );
 };

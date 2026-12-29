@@ -77,6 +77,11 @@
           "type": "string",
           "description": "ISO timestamp when request was submitted",
           "maxLength": 64
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the signed-in applicant",
+          "maxLength": 128
         }
       },
       "required": [
@@ -107,11 +112,10 @@
           "maxLength": 80,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "password": {
+        "ownerUid": {
           "type": "string",
-          "description": "User login password set by Master Admin",
-          "minLength": 3,
-          "maxLength": 120
+          "description": "Firebase Auth UID owning this license record",
+          "maxLength": 128
         },
         "licenseKey": {
           "type": "string",
@@ -173,7 +177,6 @@
       },
       "required": [
         "userId",
-        "password",
         "licenseKey",
         "fullName",
         "email",

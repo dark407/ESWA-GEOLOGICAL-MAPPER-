@@ -157,9 +157,6 @@ export const SoftwareAccessGate: React.FC<SoftwareAccessGateProps> = ({
         if (updatedReq.status === 'APPROVED' && updatedReq.assignedUserId) {
           setUserId(updatedReq.assignedUserId);
           setLicenseKey(updatedReq.assignedLicenseKey);
-          if (lic?.password) {
-            setPassword(lic.password);
-          }
           if (notifiedApprovalIdRef.current !== updatedReq.requestId) {
             notifiedApprovalIdRef.current = updatedReq.requestId;
             setShowApprovalNotificationModal(true);
@@ -219,9 +216,10 @@ export const SoftwareAccessGate: React.FC<SoftwareAccessGateProps> = ({
       const fresh = await getSoftwareLicenseById(suspendedLicense.userId);
       if (fresh && fresh.status === 'ACTIVE') {
         const resolvedPos =
-          fresh.boundPcName && fresh.boundPcName.includes('·')
+          fresh.roleTitle ||
+          (fresh.boundPcName && fresh.boundPcName.includes('·')
             ? fresh.boundPcName.split('·').slice(1).join('·').trim()
-            : fresh.password || 'Geologist';
+            : 'Geologist');
         const restoredSession: ActivatedClientSession = {
           userId: fresh.userId,
           fullName: fresh.fullName,
@@ -265,9 +263,8 @@ export const SoftwareAccessGate: React.FC<SoftwareAccessGateProps> = ({
 
   const handleOneClickUnlockApproved = async () => {
     const targetUser = submittedRequest?.assignedUserId || userId;
-    const targetPass = approvedLicenseDetails?.password || password;
     const targetKey = submittedRequest?.assignedLicenseKey || licenseKey;
-    if (!targetUser || !targetPass || !targetKey) {
+    if (!targetUser || !targetKey) {
       setShowApprovalNotificationModal(false);
       setGateMode('login');
       return;
@@ -277,7 +274,6 @@ export const SoftwareAccessGate: React.FC<SoftwareAccessGateProps> = ({
     try {
       const res = await verifyAndActivateOnePcLogin({
         userId: targetUser,
-        password: targetPass,
         licenseKey: targetKey,
       });
       if (res.ok && res.session) {
@@ -880,9 +876,10 @@ export const SoftwareLiveUpdateNotifier: React.FC<SoftwareLiveUpdateNotifierProp
           const ageMs = recDate ? Date.now() - new Date(recDate).getTime() : Infinity;
           if (hadExistingMap || ageMs <= 15 * 60 * 1000) {
             const pos =
-              l.boundPcName && l.boundPcName.includes('·')
+              l.roleTitle ||
+              (l.boundPcName && l.boundPcName.includes('·')
                 ? l.boundPcName.split('·').slice(1).join('·').trim()
-                : l.password || 'Geologist';
+                : 'Geologist');
             if (!newestCandidate || recDate > newestCandidate.date) {
               newestCandidate = {
                 id: l.userId,

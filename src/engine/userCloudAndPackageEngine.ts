@@ -2868,11 +2868,8 @@ export const MASTER_ADMIN_ALLOWED_EMAILS = [
   'akashdhanusheswar@gmail.com',
 ];
 
-export function isMasterAdminAuthorized(email?: string): boolean {
-  if (typeof window !== 'undefined' && getLocalMasterPcBypass()) return true;
-  if (!email) return false;
-  const clean = email.trim().toLowerCase();
-  return MASTER_ADMIN_ALLOWED_EMAILS.some((m) => m.toLowerCase() === clean);
+export function isMasterAdminAuthorized(_email?: string): boolean {
+  return getLocalMasterPcBypass();
 }
 
 /**

@@ -214,8 +214,8 @@ export interface DemKeyBlock2D {
   dispAfterMm: number;
   boltsIntersectingCount: number;
   anchorageBeyondPlasticZone: boolean;
-  statusBefore: 'UNSTABLE' | 'MARGINALLY STABLE' | 'STABLE';
-  statusAfter: 'UNSTABLE' | 'MARGINALLY STABLE' | 'STABLE';
+  statusBefore: 'UNSTABLE' | 'MARGINALLY STABLE' | 'STABLE' | 'NOT ASSESSED';
+  statusAfter: 'UNSTABLE' | 'MARGINALLY STABLE' | 'STABLE' | 'NOT ASSESSED';
 }
 
 export interface SupportContributionBreakdown {
@@ -3930,22 +3930,26 @@ export function runCompleteFemDemAnalysis(
       { x: pM.xM, y: pM.yM },
     ];
     const polySvg = polyM.map((p) => ({ x: metricToSvgX(p.x), y: metricToSvgY(p.y) }));
-    const perimWidthM = Number(Math.max(0.6, Math.hypot(pB.xM - pA.xM, pB.yM - pA.yM)).toFixed(2));
-    const areaM2 = Number(
-      Math.max(0.25, Math.abs(
-        0.5 * ((pA.xM * apexM.y - apexM.x * pA.yM) + (apexM.x * pB.yM - pB.xM * apexM.y) + (pB.xM * pA.yM - pA.xM * pB.yM))
-      )).toFixed(2)
+    const perimWidthM = Number(Math.hypot(pB.xM - pA.xM, pB.yM - pA.yM).toFixed(2));
+    const rawAreaM2 = Math.abs(
+      0.5 *
+        ((pA.xM * apexM.y - apexM.x * pA.yM) +
+          (apexM.x * pB.yM - pB.xM * apexM.y) +
+          (pB.xM * pA.yM - pA.xM * pB.yM))
     );
-    const weightKnPerM = Number((areaM2 * pUnitWeight.value).toFixed(1));
+    const areaM2 = Number(rawAreaM2.toFixed(2));
+    const weightKnPerM = Number((rawAreaM2 * pUnitWeight.value).toFixed(1));
     const slideRad = (slidingAngleDeg * Math.PI) / 180;
     const jointPhiRad = (pJointFriction.value * Math.PI) / 180;
-    const waterUpliftKn = pPoreWater.value * perimWidthM * 0.42;
+    const jointPlaneLenM =
+      Math.hypot(apexM.x - pA.xM, apexM.y - pA.yM) + Math.hypot(pB.xM - apexM.x, pB.yM - apexM.y);
+    // Hydrostatic mean uplift force normal to bounding joint planes (pPoreWater in kPa = kN/m2)
+    const waterUpliftKn = pPoreWater.value * jointPlaneLenM * 0.5;
 
     const drivingForceKn = Number(
-      (
-        failureMode === 'Gravity Fall (Crown)'
-          ? weightKnPerM + waterUpliftKn * 0.5
-          : Math.max(12, weightKnPerM * Math.sin(slideRad) + waterUpliftKn * 0.35)
+      (failureMode === 'Gravity Fall (Crown)'
+        ? weightKnPerM
+        : weightKnPerM * Math.sin(slideRad)
       ).toFixed(1)
     );
 
@@ -3953,19 +3957,16 @@ export function runCompleteFemDemAnalysis(
       x: polyM.reduce((a, p) => a + p.x, 0) / polyM.length,
       y: polyM.reduce((a, p) => a + p.y, 0) / polyM.length,
     };
-    const femLocalStress = sampleFemStressNearM(centroidM.x, centroidM.y, false);
-    const femClampingStressMpa = Math.max(0.05, femLocalStress.s3 + (femLocalStress.s1 - femLocalStress.s3) * 0.18);
 
-    const jointPlaneLenM =
-      Math.hypot(apexM.x - pA.xM, apexM.y - pA.yM) + Math.hypot(pB.xM - apexM.x, pB.yM - apexM.y);
-    const clampingResistKn =
+    const effectiveNormalKn =
       failureMode === 'Gravity Fall (Crown)'
-        ? Math.max(10, femClampingStressMpa * 1000 * apexDepthM * 0.14 * Math.tan(jointPhiRad))
-        : Math.max(14, (weightKnPerM * Math.cos(slideRad) + femClampingStressMpa * 45 - waterUpliftKn) * Math.tan(jointPhiRad));
-    const cohesionResistKn = pJointCohesion.value * jointPlaneLenM * 0.85;
-    const yieldRelaxFactor = femBeforeResolved.plasticZoneDepthMeters > apexDepthM * 0.8 ? 0.78 : 1.0;
+        ? 0
+        : Math.max(0, weightKnPerM * Math.cos(slideRad) - waterUpliftKn);
+    const frictionResistKn = effectiveNormalKn * Math.tan(jointPhiRad);
+    const cohesionResistKn =
+      failureMode === 'Gravity Fall (Crown)' ? 0 : pJointCohesion.value * jointPlaneLenM;
 
-    const resistingForceBeforeKn = Number(((clampingResistKn + cohesionResistKn) * yieldRelaxFactor).toFixed(1));
+    const resistingForceBeforeKn = Number((frictionResistKn + cohesionResistKn).toFixed(1));
 
     let boltsIntersectingCount = 0;
     let totalAnchoredBoltForceKn = 0;
@@ -4003,21 +4004,29 @@ export function runCompleteFemDemAnalysis(
       ? Number((totalAnchoredBoltForceKn + shotcreteShearKn + ribSupportKn).toFixed(1))
       : 0;
     const resistingForceAfterKn = Number(
-      (resistingForceBeforeKn / yieldRelaxFactor + supportForceAddedKn).toFixed(1)
+      (resistingForceBeforeKn + supportForceAddedKn).toFixed(1)
     );
 
-    const fosBefore = Number(Math.max(0.35, Math.min(3.8, resistingForceBeforeKn / Math.max(8, drivingForceKn))).toFixed(2));
-    const fosAfter = Number(Math.max(fosBefore, Math.min(4.8, resistingForceAfterKn / Math.max(8, drivingForceKn))).toFixed(2));
+    const isAssessed = rawAreaM2 > 0 && drivingForceKn > 0;
+    const fosBefore = isAssessed
+      ? Number((resistingForceBeforeKn / drivingForceKn).toFixed(2))
+      : 0;
+    const fosAfter = isAssessed
+      ? Number((resistingForceAfterKn / drivingForceKn).toFixed(2))
+      : 0;
 
-    const dispBeforeMm = Number(
-      (femBeforeResolved.maxDisplacementMm * (fosBefore < 1.0 ? 1.55 : fosBefore < 1.3 ? 1.2 : 0.88)).toFixed(2)
-    );
-    const dispAfterMm = Number(
-      (femAfterResolved.maxDisplacementMm * (fosAfter >= 1.5 ? 0.62 : 0.85)).toFixed(2)
-    );
+    // Report actual solved FEM displacements without arbitrary FoS multipliers
+    const dispBeforeMm = Number(femBeforeResolved.maxDisplacementMm.toFixed(2));
+    const dispAfterMm = Number(femAfterResolved.maxDisplacementMm.toFixed(2));
 
     const classify = (fos: number): DemKeyBlock2D['statusBefore'] =>
-      fos < 1.05 ? 'UNSTABLE' : fos < 1.45 ? 'MARGINALLY STABLE' : 'STABLE';
+      !isAssessed
+        ? 'NOT ASSESSED'
+        : fos < 1.05
+        ? 'UNSTABLE'
+        : fos < 1.45
+        ? 'MARGINALLY STABLE'
+        : 'STABLE';
 
     const centroidSvg = {
       x: metricToSvgX(centroidM.x),

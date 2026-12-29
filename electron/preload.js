@@ -1,6 +1,4 @@
 const { contextBridge, ipcRenderer } = require('electron');
-const fs = require('fs');
-const path = require('path');
 
 // Synchronously load persisted %APPDATA%\AKASH TUNNEL MAPPER\user-data\persistent-store.json
 let initialPersistedStore = {};
@@ -12,16 +10,13 @@ try {
 
 let editionConfig = { edition: 'master', githubRepo: '', buildVersion: '1.0.0' };
 try {
-  const editionPath = path.join(__dirname, 'edition.json');
-  if (fs.existsSync(editionPath)) {
-    const parsed = JSON.parse(fs.readFileSync(editionPath, 'utf8'));
-    if (parsed && typeof parsed === 'object') {
-      editionConfig = {
-        edition: parsed.edition || 'master',
-        githubRepo: parsed.githubRepo || '',
-        buildVersion: parsed.buildVersion || '1.0.0',
-      };
-    }
+  const loaded = ipcRenderer.sendSync('akash:edition-config-load-sync');
+  if (loaded && typeof loaded === 'object') {
+    editionConfig = {
+      edition: loaded.edition || 'master',
+      githubRepo: loaded.githubRepo || '',
+      buildVersion: loaded.buildVersion || '1.0.0',
+    };
   }
 } catch {
   // Ignore

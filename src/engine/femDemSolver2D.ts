@@ -289,21 +289,26 @@ export function buildConformalTunnelMesh(params: {
   const ox = 0;
   const oy = 0;
 
-  // Physical domain bounds in meters around tunnel center (0, 0)
-  // Sized so the domain fills plotW x svgH with strictly 1:1 isotropic metric scaling (pxPerMeter_X === pxPerMeter_Y)!
+  // Keep SVG display scale framed cleanly around the tunnel while placing the far-field
+  // FEM boundary at >= 12 R on all sides (symmetric for deep tunnels & vertical shafts).
   const plotAspect = plotW / Math.max(1, svgH);
-  const totalDomW = isVertShaft
+  const viewDomW = isVertShaft
     ? Math.max(spanWidthM * 2.55, spanWidthM * 2.35 * plotAspect)
     : Math.max(spanWidthM * 2.55, totalHeightM * 2.45 * plotAspect);
-  const totalDomH = totalDomW / plotAspect;
-  const domHalfW = Number((totalDomW * 0.5).toFixed(4));
-  const domTopY = Number((isVertShaft ? totalDomH * 0.5 : totalDomH * 0.55).toFixed(4));
-  const domBotY = Number((isVertShaft ? totalDomH * 0.5 : totalDomH * 0.45).toFixed(4));
+  const viewDomH = viewDomW / plotAspect;
+  const viewHalfW = viewDomW * 0.5;
+  const viewTopY = isVertShaft ? viewDomH * 0.5 : viewDomH * 0.55;
+
+  const refRadiusM = Math.max(spanWidthM, totalHeightM) * 0.5;
+  const farFieldHalfM = Number((refRadiusM * 12).toFixed(4));
+  const domHalfW = farFieldHalfM;
+  const domTopY = farFieldHalfM;
+  const domBotY = farFieldHalfM;
 
   // Exact isotropic 1:1 metric scale: 1m horizontally === 1m vertically!
-  const pxPerMeter = plotW / totalDomW;
-  const cxSvg = domHalfW * pxPerMeter;
-  const cySvg = domTopY * pxPerMeter;
+  const pxPerMeter = plotW / viewDomW;
+  const cxSvg = viewHalfW * pxPerMeter;
+  const cySvg = viewTopY * pxPerMeter;
 
   const toSvg = (xM: number, yM: number): MetricPoint2D => ({
     x: Number((cxSvg + xM * pxPerMeter).toFixed(1)),
@@ -406,8 +411,11 @@ export function buildConformalTunnelMesh(params: {
     outerPtsM.push(pOut);
   }
 
-  // Graded radial blending from fine near-tunnel boundary layer (1.02..1.05x) to far-field rectangle
-  const ringFracs = [0.0, 0.028, 0.07, 0.13, 0.215, 0.33, 0.48, 0.66, 0.84, 1.0];
+  // Geometrically graded radial rings from fine near-tunnel boundary layer to 12 R far-field box
+  const ringFracs = [
+    0.0, 0.0045, 0.011, 0.02, 0.032, 0.048, 0.07, 0.1, 0.14, 0.195, 0.27, 0.37, 0.5, 0.65, 0.82,
+    1.0,
+  ];
   const nRings = ringFracs.length - 1;
 
   const nodes: ConformalNode2D[] = [];
@@ -733,8 +741,9 @@ export function solveFemPlaneStrain2D(params: {
     const el = mesh.elements[e];
     const elGamma = el.unitWeightKnM3 > 5 ? el.unitWeightKnM3 : unitWeightKnM3;
     if (isVertShaft) {
-      elemInitSy[e] = Math.max(0.1, (elGamma * overburdenDepthM * k0 * (k0 >= 1 ? 0.9 : 0.96)) / 1000);
-      elemInitSx[e] = Math.max(0.1, (elGamma * overburdenDepthM * k0) / 1000);
+      const sh = Math.max(0.1, (elGamma * overburdenDepthM * k0) / 1000);
+      elemInitSy[e] = sh;
+      elemInitSx[e] = sh;
     } else {
       const localDepthM = Math.max(1.5, overburdenDepthM - el.centroidM.y);
       const sv = Math.max(0.05, (elGamma * localDepthM) / 1000);
@@ -765,7 +774,7 @@ export function solveFemPlaneStrain2D(params: {
       edgeSigmaY = (unitWeightKnM3 * depthAtEdge) / 1000;
       edgeSigmaX = edgeSigmaY * k0;
     } else {
-      edgeSigmaY = sigmaH_Mpa * 0.94;
+      edgeSigmaY = sigmaH_Mpa;
       edgeSigmaX = sigmaH_Mpa;
     }
 
@@ -931,45 +940,30 @@ export function solveFemPlaneStrain2D(params: {
       }
     }
 
-    // 4. Far-Field Boundary Conditions (Elastic Half-Space / Fixed Base / Lateral Rollers)
+    // 4. Uniform Far-Field Boundary Conditions (all outer sides fixed u_x = u_y = 0 at >= 12 R;
+    //    only true shallow near-surface tunnels keep the top ground surface free).
     const kPenalty = avgE_Mpa * 1e4;
-    const isShallowNearSurface = !isVertShaft && overburdenDepthM <= mesh.domTopY * 1.35;
-    const farFieldTopSpring = isShallowNearSurface
-      ? 0.0
-      : (avgE_Mpa / Math.max(mesh.domTopY * 2.5, overburdenDepthM)) * 0.85;
-    const sectorAvgEdgeM = (mesh.domHalfW * 2) / (mesh.nSectors * 0.25);
+    let maxPerimR = 1;
+    for (const pt of mesh.perimeterMeters) {
+      const pr = Math.hypot(pt.x, pt.y);
+      if (pr > maxPerimR) maxPerimR = pr;
+    }
+    const isShallowNearSurface = !isVertShaft && overburdenDepthM <= maxPerimR * 3.0;
 
     for (const nd of mesh.nodes) {
       if (!nd.isOnOuterBoundary) continue;
       const uxDof = nd.index * 2;
       const uyDof = nd.index * 2 + 1;
 
-      if (isVertShaft) {
-        // Horizontal rock mass far-field elastic spring on all 4 sides
-        const kFar = (avgE_Mpa / Math.max(4, mesh.domHalfW * 1.8)) * sectorAvgEdgeM;
-        addK(uxDof, uxDof, kFar);
-        addK(uyDof, uyDof, kFar);
-      } else {
-        if (nd.isOuterBot) {
-          addK(uyDof, uyDof, kPenalty); // u_y = 0 at base
-          if (nd.isOuterLeft || nd.isOuterRight) {
-            addK(uxDof, uxDof, kPenalty);
-          } else {
-            addK(uxDof, uxDof, (avgE_Mpa / Math.max(4, mesh.domHalfW)) * sectorAvgEdgeM * 0.35);
-          }
-        }
-        if (nd.isOuterLeft || nd.isOuterRight) {
-          addK(uxDof, uxDof, kPenalty); // u_x = 0 horizontal roller
-          addK(uyDof, uyDof, (avgE_Mpa / Math.max(6, overburdenDepthM)) * sectorAvgEdgeM * 0.45);
-        }
-        if (nd.isOuterTop && farFieldTopSpring > 0) {
-          addK(uyDof, uyDof, farFieldTopSpring * sectorAvgEdgeM);
-        }
+      if (isShallowNearSurface && nd.isOuterTop && !nd.isOuterLeft && !nd.isOuterRight) {
+        continue; // Free ground surface for shallow tunnels
       }
+      addK(uxDof, uxDof, kPenalty);
+      addK(uyDof, uyDof, kPenalty);
     }
 
     // Solve [K]{u} = {fTotal}
-    const { x: uSol, iters } = solveSparseSymmetricPCG(nDof, rows, fTotal, 220, 1e-6);
+    const { x: uSol, iters } = solveSparseSymmetricPCG(nDof, rows, fTotal, 650, 1e-7);
     lastU = uSol;
     totalPcgIters += iters;
 
@@ -1148,9 +1142,16 @@ export function solveFemPlaneStrain2D(params: {
     const dB = nodeDispMm[edge.nodeB];
     const d = Math.max(dA, dB);
     if (d > maxDispMm) maxDispMm = d;
-    if (edge.isCrown && d > crownDispMm) crownDispMm = d;
-    if (edge.isWall && d > wallDispMm) wallDispMm = d;
-    if (edge.isInvert && d > invertHeaveMm) invertHeaveMm = d;
+    if (isVertShaft) {
+      // Classify shaft perimeter by orientation so crown/wall/invert metrics stay comparable
+      if (edge.nyIntoVoid < -0.5 && d > crownDispMm) crownDispMm = d;
+      if (Math.abs(edge.nxIntoVoid) > 0.5 && d > wallDispMm) wallDispMm = d;
+      if (edge.nyIntoVoid > 0.5 && d > invertHeaveMm) invertHeaveMm = d;
+    } else {
+      if (edge.isCrown && d > crownDispMm) crownDispMm = d;
+      if (edge.isWall && d > wallDispMm) wallDispMm = d;
+      if (edge.isInvert && d > invertHeaveMm) invertHeaveMm = d;
+    }
   }
 
   let maxSigmaThetaMpa = 0;
