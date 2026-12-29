@@ -100,6 +100,18 @@ async function startServer() {
 
   const { requireFirebaseAuth, requireFirebaseAdmin } = createFirebaseAuthMiddleware();
 
+  app.get('/api/auth/admin-status', requireFirebaseAdmin, (req, res) => {
+    const authCtx = (req as AuthenticatedRequest).auth;
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      ok: true,
+      isAdmin: true,
+      uid: authCtx?.uid ?? null,
+      email: authCtx?.email ?? null,
+      method: authCtx?.adminMethod ?? 'custom_claim',
+    });
+  });
+
   app.use('/api/ai', aiRateLimit, requireFirebaseAuth);
   app.use('/api/geometry', requireFirebaseAuth);
   app.use('/api/email', integrationAdminRateLimit, requireFirebaseAdmin);

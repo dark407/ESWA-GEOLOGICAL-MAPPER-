@@ -8,6 +8,7 @@ export interface VerifiedAuthContext {
   uid: string;
   email: string | null;
   isAdmin: boolean;
+  adminMethod?: 'custom_claim' | 'verified_owner_email';
   claims: Record<string, unknown>;
 }
 
@@ -53,11 +54,46 @@ export const defaultVerifyFirebaseIdToken: VerifyIdTokenFn = async (token: strin
   return decoded as Pick<DecodedIdToken, 'uid'> & Record<string, unknown>;
 };
 
+const DEFAULT_ADMIN_OWNER_EMAILS = ['akashdhanusheswar@gmail.com'];
+const ADMIN_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function parseAllowedAdminOwnerEmails(raw?: string): string[] {
+  const source = raw !== undefined ? raw : process.env.MASTER_OWNER_EMAILS || '';
+  const parsed = Array.from(
+    new Set(
+      source
+        .split(',')
+        .map((entry) => entry.trim().toLowerCase())
+        .filter((entry) => ADMIN_EMAIL_REGEX.test(entry))
+    )
+  );
+  if (parsed.length > 0) return parsed;
+  return raw !== undefined ? [] : [...DEFAULT_ADMIN_OWNER_EMAILS];
+}
+
 export function isAdminClaim(claims: Record<string, unknown>): boolean {
   if (claims.admin === true) return true;
   if (claims.eswaAdmin === true) return true;
   if (claims.role === 'admin' || claims.role === 'master') return true;
   return false;
+}
+
+export function isVerifiedOwnerAdmin(
+  claims: Record<string, unknown>,
+  allowedOwnerEmails?: string[]
+): { isAdmin: boolean; method?: 'custom_claim' | 'verified_owner_email' } {
+  if (isAdminClaim(claims)) {
+    return { isAdmin: true, method: 'custom_claim' };
+  }
+  const emailVerified = claims.email_verified === true;
+  const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
+  if (emailVerified && email) {
+    const allowList = allowedOwnerEmails ?? parseAllowedAdminOwnerEmails();
+    if (allowList.includes(email)) {
+      return { isAdmin: true, method: 'verified_owner_email' };
+    }
+  }
+  return { isAdmin: false };
 }
 
 export function extractBearerToken(req: express.Request): string | null {
@@ -120,6 +156,7 @@ export function resolveAuthorizedEngineeringScope(
 
 export function createFirebaseAuthMiddleware(options?: {
   verifyIdToken?: VerifyIdTokenFn;
+  allowedOwnerEmails?: string[];
 }) {
   const verifyIdToken = options?.verifyIdToken ?? defaultVerifyFirebaseIdToken;
 
@@ -153,10 +190,12 @@ export function createFirebaseAuthMiddleware(options?: {
         return null;
       }
 
+      const adminCheck = isVerifiedOwnerAdmin(decoded, options?.allowedOwnerEmails);
       const authCtx: VerifiedAuthContext = {
         uid,
         email: typeof decoded.email === 'string' ? decoded.email : null,
-        isAdmin: isAdminClaim(decoded),
+        isAdmin: adminCheck.isAdmin,
+        adminMethod: adminCheck.method,
         claims: decoded,
       };
       req.auth = authCtx;

@@ -14,23 +14,21 @@ import {
   recallAllLiveSoftwareBroadcastsAdmin,
   rejectAccessRequestAdmin,
   saveGoogleDriveSyncConfig,
+  setLocalMasterPcBypass,
   SoftwareLicenseRecord,
   SoftwareReleaseRecord,
   subscribeAdminLicensingData,
   updateSoftwareLicenseAdmin,
+  verifyMasterAdminWithServer,
 } from '../engine/softwareLicensingEngine';
 import {
   clearMasterLocalVerification,
   deleteFeedbackItem,
-  isAllowedMasterEmail,
-  isMasterLocallyVerified,
-  saveMasterLocallyVerified,
   subscribeToAllFeedback,
-  TARGET_MASTER_EMAIL,
   updateFeedbackStatus,
   UserFeedbackItem,
-  verifyMasterFixedCredentials,
 } from '../engine/userFeedbackEngine';
+import { googleSignIn, initAuth, logout } from '../firebase';
 import {
   downloadMasterAndroidApk,
   downloadMasterEditionDesktopExe,
@@ -72,11 +70,10 @@ interface MasterAdminPortalWebsiteProps {
 export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> = ({
   onSwitchToSoftware,
 }) => {
-  // 1. Direct Master Gmail + Fixed Password Login Gate State (Asked only once per calendar day)
-  const [isVerified, setIsVerified] = useState<boolean>(() => isMasterLocallyVerified());
+  // 1. Firebase Authentication Owner Gate (requires verified admin custom claim)
+  const [isVerified, setIsVerified] = useState<boolean>(false);
   const [emailInput, setEmailInput] = useState<string>('');
-  const [passwordInput, setPasswordInput] = useState<string>('');
-  const [showPassword, setShowPassword] = useState<boolean>(false);
+  const [signedInEmail, setSignedInEmail] = useState<string>('');
   const [authStatusMessage, setAuthStatusMessage] = useState<string>('');
   const [isAuthBusy, setIsAuthBusy] = useState<boolean>(false);
 
@@ -86,6 +83,29 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
     } catch {
       // Ignore
     }
+    const unsubAuth = initAuth(
+      async (user) => {
+        const currentEmail = String(user?.email || '').trim().toLowerCase();
+        setSignedInEmail(currentEmail);
+        const check = await verifyMasterAdminWithServer(false);
+        if (check.isAdmin) {
+          setIsVerified(true);
+          setAuthStatusMessage('');
+        } else {
+          setIsVerified(false);
+          setAuthStatusMessage(
+            check.message ||
+              'This signed-in Google account is not authorized for Master access.'
+          );
+        }
+      },
+      () => {
+        setSignedInEmail('');
+        setLocalMasterPcBypass(false);
+        setIsVerified(false);
+      }
+    );
+    return () => unsubAuth();
   }, []);
 
   // 2. Navigation Tabs: Manage Users, User Feedback, and Auto-Updates & Google Drive Sync
@@ -224,40 +244,65 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
     return () => unsub();
   }, [isVerified]);
 
-  // Direct Master Gmail ID + Fixed Password Login (No OTP)
-  const handleMasterPasswordLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanEmail = emailInput.trim().toLowerCase();
-    const cleanPass = passwordInput.trim();
-
-    if (!isAllowedMasterEmail(cleanEmail)) {
-      setAuthStatusMessage(
-        'Invalid Gmail Username. Access is restricted to authorized Master Owner accounts.'
-      );
-      return;
-    }
-
+  // Owner Sign-In via Firebase Authentication (Google)
+  const handleFirebaseOwnerSignIn = async () => {
     setIsAuthBusy(true);
-    const valid = verifyMasterFixedCredentials(cleanEmail, cleanPass);
-    setIsAuthBusy(false);
-
-    if (valid) {
-      saveMasterLocallyVerified(cleanEmail);
-      setIsVerified(true);
-      setAuthStatusMessage('');
-      setPasswordInput('');
-    } else {
+    setAuthStatusMessage('');
+    try {
+      const result = await googleSignIn();
+      if (!result) {
+        setAuthStatusMessage('Sign-in was cancelled. Please try again.');
+        return;
+      }
+      const userEmail = String(result.user?.email || '').trim().toLowerCase();
+      setSignedInEmail(userEmail);
+      const check = await verifyMasterAdminWithServer(true);
+      if (check.isAdmin) {
+        setIsVerified(true);
+        setAuthStatusMessage('');
+      } else {
+        setIsVerified(false);
+        setAuthStatusMessage(
+          check.message ||
+            'Signed in with Google, but this account is not authorized for Master access.'
+        );
+      }
+    } catch (err: unknown) {
       setAuthStatusMessage(
-        'Direct password login is disabled. Please sign in with Firebase Authentication or use the server verification code.'
+        err instanceof Error ? err.message : 'Firebase Authentication sign-in failed.'
       );
+    } finally {
+      setIsAuthBusy(false);
     }
   };
 
-  // Sign out master (clears persistent token)
-  const handleMasterSignOut = () => {
+  const handleRefreshAdminClaim = async () => {
+    setIsAuthBusy(true);
+    try {
+      const check = await verifyMasterAdminWithServer(true);
+      if (check.isAdmin) {
+        setIsVerified(true);
+        setAuthStatusMessage('');
+      } else {
+        setIsVerified(false);
+        setAuthStatusMessage(
+          check.message ||
+            'Master access is not enabled for this Google account.'
+        );
+      }
+    } finally {
+      setIsAuthBusy(false);
+    }
+  };
+
+  // Sign out owner from Firebase Authentication
+  const handleMasterSignOut = async () => {
     clearMasterLocalVerification();
+    setLocalMasterPcBypass(false);
+    await logout();
+    setSignedInEmail('');
+    setEmailInput('');
     setIsVerified(false);
-    setPasswordInput('');
     setAuthStatusMessage('');
   };
 
@@ -577,7 +622,7 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
   }, [feedbackItems, feedbackFilterStatus, feedbackSearchTerm]);
 
   // =========================================================================
-  // VIEW: MASTER LOGIN GATE (Direct Gmail ID + Fixed Password — No OTP)
+  // VIEW: MASTER LOGIN GATE (Firebase Google Sign-In + Admin Custom Claim)
   // =========================================================================
   if (!isVerified) {
     return (
@@ -591,57 +636,30 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
               ESWA Software Access Control
             </h1>
             <p className="text-xs text-slate-400 max-w-xs leading-relaxed">
-              Master Owner Sign-In (Direct Gmail Username &amp; Fixed Password — No OTP Required)
+              Sign in with Google to verify your owner account and admin custom claim.
             </p>
           </div>
 
-          <form onSubmit={handleMasterPasswordLogin} className="space-y-4">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-bold text-slate-300">Username (Gmail ID)</span>
-              <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 pointer-events-none" />
-                <input
-                  type="email"
-                  value={emailInput}
-                  onChange={(e) => {
-                    setEmailInput(e.target.value);
-                    if (authStatusMessage) setAuthStatusMessage('');
-                  }}
-                  placeholder="Enter authorized email"
-                  autoComplete="username"
-                  autoFocus
-                  required
-                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-amber-400 font-mono"
-                />
-              </div>
-            </label>
-
-            <label className="block space-y-1.5">
-              <span className="text-xs font-bold text-slate-300">Master Password</span>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 pointer-events-none" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  value={passwordInput}
-                  onChange={(e) => {
-                    setPasswordInput(e.target.value);
-                    if (authStatusMessage) setAuthStatusMessage('');
-                  }}
-                  placeholder="Enter Master Password"
-                  autoComplete="current-password"
-                  required
-                  className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-amber-400 font-mono"
-                />
+          <div className="space-y-3">
+            {signedInEmail && (
+              <div className="p-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-300 flex items-center justify-between gap-2">
+                <div className="min-w-0 truncate">
+                  <span className="text-slate-500 block text-[10px] uppercase tracking-wider">
+                    Signed in as
+                  </span>
+                  <span className="font-mono text-white truncate block">{signedInEmail}</span>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  className="absolute right-3 top-2.5 text-slate-400 hover:text-amber-300 transition-colors cursor-pointer"
-                  title={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => {
+                    void handleMasterSignOut();
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold shrink-0 cursor-pointer"
                 >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  Sign Out
                 </button>
               </div>
-            </label>
+            )}
 
             {authStatusMessage && (
               <p className="text-xs font-mono text-amber-300 bg-amber-950/40 p-2.5 rounded-xl border border-amber-800/60 leading-relaxed">
@@ -650,23 +668,40 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
             )}
 
             <button
-              type="submit"
-              disabled={isAuthBusy || !passwordInput.trim()}
+              type="button"
+              onClick={() => {
+                void handleFirebaseOwnerSignIn();
+              }}
+              disabled={isAuthBusy}
               className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs sm:text-sm tracking-wide shadow-lg shadow-amber-500/20 transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
             >
               {isAuthBusy ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>Signing In...</span>
+                  <span>Verifying Account...</span>
                 </>
               ) : (
                 <>
                   <KeyRound className="w-4 h-4" />
-                  <span>Login to Master Access Control</span>
+                  <span>Sign in with Google</span>
                 </>
               )}
             </button>
-          </form>
+
+            {signedInEmail && (
+              <button
+                type="button"
+                onClick={() => {
+                  void handleRefreshAdminClaim();
+                }}
+                disabled={isAuthBusy}
+                className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isAuthBusy ? 'animate-spin' : ''}`} />
+                <span>Refresh Admin Claim</span>
+              </button>
+            )}
+          </div>
 
           <div className="pt-2 text-center border-t border-slate-800">
             <button
@@ -710,7 +745,7 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
                 ESWA Software Access Control
               </h2>
               <span className="text-[10px] text-slate-400 font-mono">
-                Master: {TARGET_MASTER_EMAIL}
+                Owner: {signedInEmail || 'Verified Admin'}
               </span>
             </div>
           </div>

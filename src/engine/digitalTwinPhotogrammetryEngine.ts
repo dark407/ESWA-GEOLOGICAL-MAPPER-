@@ -26,6 +26,7 @@ import type {
   DigitalTwinRawTunnelPhoto,
 } from './fieldMappingEngine';
 import { getEswaApiSecurityHeaders } from './softwareLicensingEngine';
+import { authenticatedFetch } from '../firebase';
 import {
   type Vec3D,
   type TunnelSpatialGeometry,
@@ -2003,7 +2004,7 @@ export async function runDeepMultiStagePhotogrammetryReconstruction(
   } | null = null;
 
   try {
-    const resp = await fetch('/api/ai/reconstruct-digital-twin', {
+    const resp = await authenticatedFetch('/api/ai/reconstruct-digital-twin', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

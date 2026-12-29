@@ -42,6 +42,7 @@ import {
   useTheme,
 } from '../context/ThemeContext';
 import { getEswaApiSecurityHeaders } from '../engine/softwareLicensingEngine';
+import { authenticatedFetch } from '../firebase';
 
 export type EngineeringExportTemplateId =
   | 'AUTO_BEST_TEMPLATE'
@@ -1131,7 +1132,7 @@ export const EswaAiExecutiveChatbot: React.FC<EswaAiExecutiveChatbotProps> = ({
     };
 
     try {
-      const res = await fetch('/api/ai/eswa-chat', {
+      const res = await authenticatedFetch('/api/ai/eswa-chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1144,6 +1145,18 @@ export const EswaAiExecutiveChatbot: React.FC<EswaAiExecutiveChatbotProps> = ({
           selectedTemplate,
         }),
       });
+
+      if (res.status === 401) {
+        const aiMsg: EswaAiChatMessage = {
+          id: `ai-${Date.now()}`,
+          role: 'model',
+          text: 'Please sign in with Google (Firebase Authentication) to use ESWA AI Chat.',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          engineLabel: 'ESWA AI',
+        };
+        setMessages((prev) => [...prev, aiMsg]);
+        return;
+      }
 
       const data = await res.json();
 

@@ -14,6 +14,7 @@ import {
 } from '../types/tunnel';
 import { calibrateAndUndistortPhotograph } from './cameraCalibration';
 import { getEswaApiSecurityHeaders } from './softwareLicensingEngine';
+import { authenticatedFetch } from '../firebase';
 import {
   clipPolylineToSurface,
   createDefaultSurfaceTransform,
@@ -3341,7 +3342,7 @@ export async function executeHybridJointTracingPipeline(
   }[] = [];
 
   try {
-    const response = await fetch('/api/ai/trace-joints', {
+    const response = await authenticatedFetch('/api/ai/trace-joints', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

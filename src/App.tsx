@@ -141,6 +141,7 @@ import {
   getEswaApiSecurityHeaders,
   subscribeAdminLicensingData,
 } from './engine/softwareLicensingEngine';
+import { authenticatedFetch } from './firebase';
 import { useResponsiveLayout } from './hooks/useResponsiveLayout';
 import { FieldMappingModeWorkspace, FieldWorkflowStage } from './components/FieldMappingModeWorkspace';
 import { CoreLoggingWorkspace } from './components/CoreLoggingWorkspace';
@@ -3460,7 +3461,7 @@ export default function App({
       }
       const contentBase64 = btoa(binary);
 
-      const res = await fetch('/api/geometry/parse-cad', {
+      const res = await authenticatedFetch('/api/geometry/parse-cad', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -3469,6 +3470,9 @@ export default function App({
         body: JSON.stringify({ fileName: file.name, contentBase64 }),
       });
 
+      if (res.status === 401) {
+        throw new Error('Sign in with Google (Firebase Authentication) to import CAD files.');
+      }
       if (!res.ok) throw new Error('Backend CAD conversion failed');
       const data = await res.json();
 

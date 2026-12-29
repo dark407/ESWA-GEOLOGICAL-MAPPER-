@@ -40,6 +40,7 @@ import {
 import { triggerSafeBlobDownload } from '../engine/safeDownload';
 import { EswaTunnelLogo } from './EswaBrandIdentity';
 import { useTheme, ThemeToggleButton } from '../context/ThemeContext';
+import { auth, googleSignIn, initAuth, logout } from '../firebase';
 import {
   PWAInstallBannerAndModal,
   PWAInstallButton,
@@ -101,12 +102,63 @@ export const SoftwareAccessGate: React.FC<SoftwareAccessGateProps> = ({
   const [submittingReq, setSubmittingReq] = useState<boolean>(false);
   const [registerError, setRegisterError] = useState<string | null>(null);
 
-  // Existing User ID / Master Admin Login Form State
+  // Existing User ID / Licence Activation State
   const [userId, setUserId] = useState<string>('');
-  const [password, setPassword] = useState<string>('');
   const [licenseKey, setLicenseKey] = useState<string>('');
   const [loginBusy, setLoginBusy] = useState<boolean>(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [firebaseUserEmail, setFirebaseUserEmail] = useState<string>(
+    () => String(auth.currentUser?.email || '').trim().toLowerCase()
+  );
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
+
+  useEffect(() => {
+    const unsubAuth = initAuth(
+      (user) => {
+        const nextEmail = String(user?.email || '').trim().toLowerCase();
+        setFirebaseUserEmail(nextEmail);
+        if (nextEmail) {
+          setEmail((prev) => prev || nextEmail);
+          setUserId((prev) => prev || nextEmail);
+        }
+      },
+      () => {
+        setFirebaseUserEmail('');
+      }
+    );
+    return () => unsubAuth();
+  }, []);
+
+  const handleGoogleSignIn = async () => {
+    setAuthBusy(true);
+    setLoginError(null);
+    setRegisterError(null);
+    try {
+      const result = await googleSignIn();
+      if (result?.user?.email) {
+        const nextEmail = String(result.user.email).trim().toLowerCase();
+        setFirebaseUserEmail(nextEmail);
+        setEmail((prev) => prev || nextEmail);
+        setUserId((prev) => prev || nextEmail);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      setLoginError(msg);
+      setRegisterError(msg);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    setAuthBusy(true);
+    try {
+      await logout();
+      setFirebaseUserEmail('');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   // Runtime Cryptographic Tamper Lockout State
   const [tamperLockout, setTamperLockout] = useState<boolean>(() => isTamperViolationLockoutActive());
@@ -242,11 +294,14 @@ export const SoftwareAccessGate: React.FC<SoftwareAccessGateProps> = ({
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
+    if (!auth.currentUser) {
+      setLoginError('Please sign in with Google above before activating this license.');
+      return;
+    }
     setLoginBusy(true);
     try {
       const res = await verifyAndActivateOnePcLogin({
         userId,
-        password,
         licenseKey,
       });
       if (!res.ok || !res.session) {
@@ -398,6 +453,45 @@ export const SoftwareAccessGate: React.FC<SoftwareAccessGateProps> = ({
             </div>
           )}
 
+          {/* Firebase Authentication Status Strip */}
+          <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Account Sign-In
+              </div>
+              <div className="text-xs font-mono text-white truncate">
+                {firebaseUserEmail ? firebaseUserEmail : 'Not signed in yet'}
+              </div>
+            </div>
+            {firebaseUserEmail ? (
+              <button
+                type="button"
+                onClick={() => {
+                  void handleGoogleSignOut();
+                }}
+                disabled={authBusy}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Sign Out
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  void handleGoogleSignIn();
+                }}
+                disabled={authBusy}
+                className="px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-50 transition-all"
+                style={{
+                  backgroundColor: palette.primaryHex,
+                  color: palette.buttonTextColor,
+                }}
+              >
+                {authBusy ? 'Signing In...' : 'Sign in with Google'}
+              </button>
+            )}
+          </div>
+
           {/* Mode Switcher Tabs: First-Time User Registration (Default) + Existing ID Login */}
           <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-950 rounded-xl border border-slate-800">
             <button
@@ -424,7 +518,7 @@ export const SoftwareAccessGate: React.FC<SoftwareAccessGateProps> = ({
               }}
             >
               <KeyRound className="w-4 h-4 shrink-0" />
-              <span>2. Existing ID / Master Login</span>
+              <span>2. Activate License</span>
             </button>
           </div>
 
@@ -580,24 +674,9 @@ export const SoftwareAccessGate: React.FC<SoftwareAccessGateProps> = ({
                 />
               </label>
 
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-300">
-                  Password / Position / Mobile Number
-                </span>
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your Password, Position, or Mobile Number"
-                  className="w-full px-3.5 py-2.5 rounded-lg border text-sm font-mono focus:outline-none"
-                  style={{
-                    backgroundColor: '#0F172A',
-                    borderColor: palette.accentHex + '60',
-                    color: '#FFFFFF',
-                  }}
-                />
-              </label>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Identity is verified via Google Sign-In above. Enter your licensed User ID (and optional 1-PC license key) to bind this device.
+              </p>
 
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-300">

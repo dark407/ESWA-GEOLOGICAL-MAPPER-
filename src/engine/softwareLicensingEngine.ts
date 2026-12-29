@@ -1,4 +1,4 @@
-import { auth } from '../firebase';
+import { auth, getFirebaseAuthHeaders } from '../firebase';
 import {
   getConfiguredGithubRepo,
   getGithubUserExeDownloadUrl,
@@ -221,22 +221,7 @@ function getServerRelayUrls(subpath: string): string[] {
 }
 
 async function getLicensingAuthHeaders(includeJson = false): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {};
-  if (includeJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  const userWithToken = auth.currentUser as { getIdToken?: () => Promise<string> } | null;
-  if (userWithToken && typeof userWithToken.getIdToken === 'function') {
-    try {
-      const idToken = await userWithToken.getIdToken();
-      if (idToken) {
-        headers.Authorization = `Bearer ${idToken}`;
-      }
-    } catch {
-      // Leave unauthenticated; server will respond with 401
-    }
-  }
-  return headers;
+  return getFirebaseAuthHeaders(includeJson, getEswaApiSecurityHeaders());
 }
 
 async function serverRelayUpsert(
@@ -772,6 +757,91 @@ export async function refreshVerifiedAdminClaim(forceRefresh = false): Promise<b
     verifiedFirebaseAdminClaim = false;
     verifiedFirebaseAdminUid = null;
     return false;
+  }
+}
+
+/**
+ * Verifies Master admin access first via Firebase custom claim, then via the server-side
+ * /api/auth/admin-status check (which verifies the Firebase ID token and server owner allow-list).
+ * Works on free Starter Tier projects without IAM or client-side email/localStorage bypasses.
+ */
+export async function verifyMasterAdminWithServer(forceRefresh = false): Promise<{
+  ok: boolean;
+  isAdmin: boolean;
+  method?: string;
+  message?: string;
+}> {
+  const userWithToken = auth.currentUser as {
+    uid?: string;
+    getIdToken?: (forceRefresh?: boolean) => Promise<string>;
+  } | null;
+
+  if (!userWithToken?.uid) {
+    verifiedFirebaseAdminClaim = false;
+    verifiedFirebaseAdminUid = null;
+    return {
+      ok: false,
+      isAdmin: false,
+      message: 'Please sign in with Google to access Master Software Access Control.',
+    };
+  }
+
+  const hasClaim = await refreshVerifiedAdminClaim(forceRefresh);
+  if (hasClaim) {
+    return { ok: true, isAdmin: true, method: 'custom_claim' };
+  }
+
+  try {
+    const token =
+      typeof userWithToken.getIdToken === 'function'
+        ? await userWithToken.getIdToken(forceRefresh)
+        : '';
+    if (!token) {
+      return {
+        ok: false,
+        isAdmin: false,
+        message: 'Could not obtain a valid Firebase ID token. Please sign in again.',
+      };
+    }
+    const resp = await fetch(getServerRelayUrls('/api/auth/admin-status')[0], {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    if (resp.ok) {
+      const data = (await resp.json().catch(() => ({}))) as { method?: string };
+      verifiedFirebaseAdminClaim = true;
+      verifiedFirebaseAdminUid = userWithToken.uid;
+      return {
+        ok: true,
+        isAdmin: true,
+        method: data.method || 'verified_owner_email',
+      };
+    }
+    verifiedFirebaseAdminClaim = false;
+    verifiedFirebaseAdminUid = null;
+    if (resp.status === 403) {
+      return {
+        ok: true,
+        isAdmin: false,
+        message: 'This signed-in Google account is not authorized for Master access.',
+      };
+    }
+    return {
+      ok: false,
+      isAdmin: false,
+      message: 'Could not verify Master access with the server. Please try again.',
+    };
+  } catch {
+    verifiedFirebaseAdminClaim = false;
+    verifiedFirebaseAdminUid = null;
+    return {
+      ok: false,
+      isAdmin: false,
+      message: 'Unable to reach the server to verify Master access.',
+    };
   }
 }
 
@@ -1898,8 +1968,8 @@ export async function verifyAndActivateOnePcLogin(input: {
 
   const bindLicenseViaServer = async (
     targetUserId: string,
-    updated: SoftwareLicenseRecord
-  ): Promise<{ ok: boolean; message?: string }> => {
+    updated: Pick<SoftwareLicenseRecord, 'boundPcHardwareId' | 'boundPcName' | 'installedVersion'>
+  ): Promise<{ ok: boolean; license?: SoftwareLicenseRecord; status?: number; message?: string }> => {
     const urls = getServerRelayUrls('/api/licensing/bind-pc');
     const headers = await getLicensingAuthHeaders(true);
     for (const url of urls) {
@@ -1915,19 +1985,30 @@ export async function verifyAndActivateOnePcLogin(input: {
           }),
         });
         if (resp.ok) {
-          return { ok: true };
+          const data = (await resp.json().catch(() => ({}))) as {
+            license?: SoftwareLicenseRecord;
+          };
+          return { ok: true, license: data.license };
         }
         if (resp.status === 409) {
           return {
             ok: false,
+            status: 409,
             message: 'This license is already bound to another workstation.',
           };
         }
-        if (resp.status === 401 || resp.status === 403) {
-          const data = (await resp.json().catch(() => ({}))) as { message?: string };
+        if (resp.status === 401 || resp.status === 403 || resp.status === 404 || resp.status === 400) {
+          const data = (await resp.json().catch(() => ({}))) as { message?: string; error?: string };
           return {
             ok: false,
-            message: data.message || 'Sign in with Firebase Authentication to bind this license.',
+            status: resp.status,
+            message:
+              data.message ||
+              (resp.status === 401
+                ? 'Sign in with Google (Firebase Authentication) to activate and bind this license.'
+                : resp.status === 404
+                ? 'License record was not found for this ID.'
+                : 'Sign in with the licensed account to bind this device.'),
           };
         }
       } catch {
@@ -1984,10 +2065,54 @@ export async function verifyAndActivateOnePcLogin(input: {
       return result;
     }
 
+    // Non-admin signed-in users cannot list /api/licensing/state; bind directly via /api/licensing/bind-pc
+    const directCandidateIds = Array.from(
+      new Set([cleanUserId, sanitizeIdentifier(auth.currentUser?.uid || '')].filter(Boolean))
+    );
+    for (const candidateId of directCandidateIds) {
+      const directBind = await bindLicenseViaServer(candidateId, {
+        boundPcHardwareId: pcHardwareId,
+        boundPcName: pcName.slice(0, 120),
+        installedVersion: getInstalledSoftwareVersion(),
+      });
+      if (directBind.ok && directBind.license) {
+        const bound = directBind.license;
+        const resolvedPosition =
+          bound.roleTitle ||
+          (bound.boundPcName && bound.boundPcName.includes('·')
+            ? bound.boundPcName.split('·').slice(1).join('·').trim()
+            : 'Geologist');
+        const session: ActivatedClientSession = {
+          userId: bound.userId,
+          fullName: bound.fullName,
+          email: bound.email,
+          phone: bound.phone,
+          roleTitle: resolvedPosition,
+          organization: bound.organization,
+          licenseKey: bound.licenseKey,
+          pcHardwareId,
+          activatedAtIso: new Date().toISOString(),
+        };
+        upsertMirrorItem(LOCAL_MIRROR_LICENSES_KEY, bound, (x) => x.userId);
+        saveLocalActivatedSession(session);
+        return {
+          ok: true,
+          message: `Verified & hardware-locked to this device (${pcHardwareId}).`,
+          session,
+        };
+      }
+      if (directBind.status === 401 || directBind.status === 403 || directBind.status === 409) {
+        return {
+          ok: false,
+          message: directBind.message || 'License activation was denied by the server.',
+        };
+      }
+    }
+
     return {
       ok: false,
       message:
-        'Account not found. Please enter your registered Email or User ID, or use "1. First-Time User Registration" to register.',
+        'Account not found. Please sign in with Google (Firebase Authentication) and enter your registered User ID, or register as a new user.',
     };
   } catch {
     const localLic = readLocalMirror<SoftwareLicenseRecord>(
@@ -1999,7 +2124,7 @@ export async function verifyAndActivateOnePcLogin(input: {
     return {
       ok: false,
       message:
-        'Account not found locally. Master Owner can log in directly with akashdhanusheswar@gmail.com and the Master Password.',
+        'Unable to verify license right now. Please sign in with Google (Firebase Authentication) and try again.',
     };
   }
 }
@@ -2678,7 +2803,7 @@ export async function performInAppOtaAutoUpdate(
       const resp = await fetch(url, {
         method: 'GET',
         cache: 'no-store',
-        headers: isExternalGithub ? undefined : getEswaApiSecurityHeaders(),
+        headers: isExternalGithub ? undefined : await getLicensingAuthHeaders(false),
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
@@ -3408,7 +3533,7 @@ export async function overwriteAllGoogleDriveInstallersInPlace(params: {
     try {
       const resp = await fetch(srvUrl, {
         method: 'POST',
-        headers: await getLicensingAuthHeaders(),
+        headers: await getLicensingAuthHeaders(true),
         body: JSON.stringify({
           userApkFileId: cleanApkId,
           userExeFileId: cleanExeId,

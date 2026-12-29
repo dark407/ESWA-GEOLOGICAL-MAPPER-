@@ -86,9 +86,20 @@ export default defineConfig(({command}) => {
       }),
     ],
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(import.meta.dirname || __dirname, '.'),
       },
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+      ],
     },
     esbuild: {
       drop: command === 'build' ? ['console', 'debugger'] : [],

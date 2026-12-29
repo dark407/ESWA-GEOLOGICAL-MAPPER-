@@ -14,6 +14,7 @@ import {
   solveCircularArcFromCurveLengthAndHeight,
 } from '../engine/customProfileEngine';
 import { getEswaApiSecurityHeaders } from '../engine/softwareLicensingEngine';
+import { authenticatedFetch } from '../firebase';
 import {
   AlertCircle,
   Check,
@@ -2575,7 +2576,7 @@ export const QuickSketchShapeSolver: React.FC<QuickSketchShapeSolverProps> = ({
       const parsedPins = parseAnnotationsWithSpatialContext(textAnnotations, geomMetrics);
       const userParameters = getLockedUserParametersPayload();
 
-      const res = await fetch('/api/ai/analyze-sketch-shape', {
+      const res = await authenticatedFetch('/api/ai/analyze-sketch-shape', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
