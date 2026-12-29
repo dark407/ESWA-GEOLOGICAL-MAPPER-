@@ -86,6 +86,7 @@ import {
   getTunnelRelativeDirectionLabel,
   calculateJointFractureIntensityAndArea,
   buildTunnelCrossSectionProfileMetric,
+  getTunnelWallYAtZ,
   JointFractureIntensityAndAreaResult,
   pointToTunnel3DMetric,
   constructCurvedCrownPlaneAndTrace,
@@ -276,6 +277,56 @@ function createBillboardLabel(
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(scaleX, scaleY, 1);
   return sprite;
+}
+
+// WebGL clamps LineBasicMaterial linewidth to 1px on most GPUs; use real 3D tubes for crisp CAD traces.
+function createTubeTrace(
+  points: THREE.Vector3[],
+  radius: number,
+  color: number,
+  opacity = 1
+): THREE.Object3D | null {
+  if (points.length < 2) return null;
+  const cleaned: THREE.Vector3[] = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    if (points[i].distanceTo(cleaned[cleaned.length - 1]) > 1e-3) {
+      cleaned.push(points[i]);
+    }
+  }
+  if (cleaned.length < 2) return null;
+  const path = new THREE.CurvePath<THREE.Vector3>();
+  for (let i = 0; i < cleaned.length - 1; i++) {
+    path.add(new THREE.LineCurve3(cleaned[i], cleaned[i + 1]));
+  }
+  const tubularSegments = Math.max(4, Math.min(96, (cleaned.length - 1) * 2));
+  const geo = new THREE.TubeGeometry(path, tubularSegments, radius, 6, false);
+  const mat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: opacity < 1,
+    opacity,
+    depthWrite: opacity >= 0.99,
+  });
+  return new THREE.Mesh(geo, mat);
+}
+
+function createDashedRefLine(
+  points: THREE.Vector3[],
+  color: number,
+  dashSize = 0.25,
+  gapSize = 0.16,
+  opacity = 0.9
+): THREE.Line {
+  const geo = new THREE.BufferGeometry().setFromPoints(points);
+  const mat = new THREE.LineDashedMaterial({
+    color,
+    dashSize,
+    gapSize,
+    transparent: opacity < 1,
+    opacity,
+  });
+  const line = new THREE.Line(geo, mat);
+  line.computeLineDistances();
+  return line;
 }
 
 let CACHED_VALIDATION_REPORT: ReturnType<typeof runJointEngineValidationTests> | null = null;
@@ -2294,15 +2345,31 @@ const NatmJoint3DInspectorModalContent: React.FC<
         (pt) => new THREE.Vector2(pt.y, pt.z)
       );
       const isProfileClosed = profileData.isClosed;
+      const leftHw = Math.max(0.2, Math.min(h * 0.95, tunnelGeometry.leftWallHeightM ?? hw));
+      const rightHw = Math.max(0.2, Math.min(h * 0.95, tunnelGeometry.rightWallHeightM ?? hw));
+      const leftSplY = getTunnelWallYAtZ(tunnelGeometry, 'left_wall', leftHw);
+      const rightSplY = getTunnelWallYAtZ(tunnelGeometry, 'right_wall', rightHw);
+      const crownApexZ = profileData.getRoofZAtY(cx);
 
-      // 5. Clean Excavation Invert Floor (only when invert is present)
+      // Subtle CAD drafting grid beneath the tunnel footprint for clear spatial orientation
+      const gridSpan = Math.max(w, pullL) + 4;
+      const gridDivs = Math.max(8, Math.round(gridSpan));
+      const baseGrid = new THREE.GridHelper(gridSpan, gridDivs, 0xcbd5e1, 0xe2e8f0);
+      baseGrid.position.set(cx, -0.02, cz);
+      tunnelGroup.add(baseGrid);
+
+      // 5. Clean Excavation Invert Floor fitted to actual bottom wall endpoints (never pokes outside horseshoe walls)
       if (tunnelGeometry.hasInvert !== false) {
-        const floorGeo = new THREE.PlaneGeometry(w, pullL);
+        const floorLeftY = getTunnelWallYAtZ(tunnelGeometry, 'left_wall', 0);
+        const floorRightY = getTunnelWallYAtZ(tunnelGeometry, 'right_wall', 0);
+        const floorW = Math.max(0.2, floorRightY - floorLeftY);
+        const floorCx = (floorLeftY + floorRightY) / 2;
+        const floorGeo = new THREE.PlaneGeometry(floorW, pullL);
         floorGeo.rotateX(-Math.PI / 2);
-        floorGeo.translate(cx, 0.001, cz);
+        floorGeo.translate(floorCx, 0.002, cz);
         const floorMat = new THREE.MeshStandardMaterial({
-          color: 0xf8fafc,
-          roughness: 0.65,
+          color: 0xf1f5f9,
+          roughness: 0.72,
           metalness: 0.02,
           side: THREE.DoubleSide,
         });
@@ -2339,17 +2406,18 @@ const NatmJoint3DInspectorModalContent: React.FC<
       tunnelGeo.computeVertexNormals();
 
       const tunnelMat = new THREE.MeshStandardMaterial({
-        color: 0xf1f5f9,
+        color: 0xe2e8f0,
         transparent: true,
-        opacity: 0.28,
-        roughness: 0.22,
+        opacity: 0.22,
+        roughness: 0.35,
         metalness: 0.02,
         side: THREE.DoubleSide,
+        depthWrite: false,
       });
       const tunnelMesh = new THREE.Mesh(tunnelGeo, tunnelMat);
       tunnelGroup.add(tunnelMesh);
 
-      // B. Excavation Face Rock Cap at z = 0 (at the BACK of the tunnel, with Crown & Walls in FRONT)
+      // B. Excavation Face Rock Cap at z = 0 (BACK)
       if (numPts >= 3) {
         const facePositions: number[] = [];
         const faceIndices: number[] = [];
@@ -2389,57 +2457,146 @@ const NatmJoint3DInspectorModalContent: React.FC<
         faceCapGeo.computeVertexNormals();
 
         const faceCapMat = new THREE.MeshStandardMaterial({
-          color: 0xe0f2fe,
+          color: 0xdbeafe,
           transparent: true,
-          opacity: 0.24,
-          roughness: 0.3,
-          metalness: 0.05,
+          opacity: 0.28,
+          roughness: 0.4,
+          metalness: 0.04,
           side: THREE.DoubleSide,
+          depthWrite: false,
         });
         const faceMesh = new THREE.Mesh(faceCapGeo, faceCapMat);
         tunnelGroup.add(faceMesh);
       }
 
-      // C. Excavation Face Contour at z = 0 (BACK) in Electric Cyan/Blue
-      const faceContourPoints: THREE.Vector3[] = [];
-      for (const pt of profilePts) {
-        faceContourPoints.push(new THREE.Vector3(pt.x, pt.y, 0));
-      }
+      // C. Excavation Face Contour at z = 0 (BACK) in crisp Electric Blue tube
+      const faceContourPoints: THREE.Vector3[] = profilePts.map(
+        (pt) => new THREE.Vector3(pt.x, pt.y, 0)
+      );
       if (isProfileClosed && profilePts.length > 0) {
         faceContourPoints.push(new THREE.Vector3(profilePts[0].x, profilePts[0].y, 0));
       }
-      const faceContourGeo = new THREE.BufferGeometry().setFromPoints(faceContourPoints);
-      const faceContourMat = new THREE.LineBasicMaterial({ color: 0x0284c7, linewidth: 3 });
-      const faceContourLine = new THREE.Line(faceContourGeo, faceContourMat);
-      tunnelGroup.add(faceContourLine);
+      const faceContourTube = createTubeTrace(faceContourPoints, 0.032, 0x0369a1, 0.95);
+      if (faceContourTube) tunnelGroup.add(faceContourTube);
 
       // D. Portal / Collar Entrance Outline at z = pullL (FRONT)
-      const prevContourPoints: THREE.Vector3[] = [];
-      for (const pt of profilePts) {
-        prevContourPoints.push(new THREE.Vector3(pt.x, pt.y, pullL));
-      }
+      const prevContourPoints: THREE.Vector3[] = profilePts.map(
+        (pt) => new THREE.Vector3(pt.x, pt.y, pullL)
+      );
       if (isProfileClosed && profilePts.length > 0) {
         prevContourPoints.push(new THREE.Vector3(profilePts[0].x, profilePts[0].y, pullL));
       }
-      const prevContourGeo = new THREE.BufferGeometry().setFromPoints(prevContourPoints);
-      const prevContourMat = new THREE.LineBasicMaterial({ color: 0x94a3b8, linewidth: 1.5 });
-      const prevContourLine = new THREE.Line(prevContourGeo, prevContourMat);
-      tunnelGroup.add(prevContourLine);
+      const portalContourGeo = new THREE.BufferGeometry().setFromPoints(prevContourPoints);
+      const portalContourMat = new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.85 });
+      tunnelGroup.add(new THREE.Line(portalContourGeo, portalContourMat));
 
-      // E. Longitudinal Generator Rails along Key Shape Vertices
-      const railPositions: number[] = [];
-      const railStep = numPts <= 12 ? 1 : Math.max(1, Math.floor(numPts / 8));
-      for (let idx = 0; idx < numPts; idx += railStep) {
-        const pt = profilePts[idx];
-        if (pt) {
-          railPositions.push(pt.x, pt.y, 0, pt.x, pt.y, pullL);
+      // E. Intermediate Cross-Section Station Ribs along Pull Length for crisp 3D depth perception
+      const ribStep = pullL <= 2.6 ? pullL / 2 : 1.0;
+      for (let rx = ribStep; rx < pullL - 0.15; rx += ribStep) {
+        const ribPts = profilePts.map((pt) => new THREE.Vector3(pt.x, pt.y, rx));
+        if (isProfileClosed && profilePts.length > 0) {
+          ribPts.push(new THREE.Vector3(profilePts[0].x, profilePts[0].y, rx));
         }
+        const ribGeo = new THREE.BufferGeometry().setFromPoints(ribPts);
+        tunnelGroup.add(
+          new THREE.Line(
+            ribGeo,
+            new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.32 })
+          )
+        );
       }
-      const railsGeo = new THREE.BufferGeometry();
-      railsGeo.setAttribute('position', new THREE.Float32BufferAttribute(railPositions, 3));
-      const railsMat = new THREE.LineBasicMaterial({ color: 0x64748b, linewidth: 1.5 });
-      const railsLines = new THREE.LineSegments(railsGeo, railsMat);
-      tunnelGroup.add(railsLines);
+
+      // F. Exact Springline (L-SPL / R-SPL) Longitudinal & Face Datum Lines (Amber)
+      if (tunnelGeometry.hasLeftWall !== false) {
+        const leftSplLine = createTubeTrace(
+          [new THREE.Vector3(leftSplY, leftHw, 0), new THREE.Vector3(leftSplY, leftHw, pullL)],
+          0.022,
+          0xd97706,
+          0.95
+        );
+        if (leftSplLine) tunnelGroup.add(leftSplLine);
+      }
+      if (tunnelGeometry.hasRightWall !== false) {
+        const rightSplLine = createTubeTrace(
+          [new THREE.Vector3(rightSplY, rightHw, 0), new THREE.Vector3(rightSplY, rightHw, pullL)],
+          0.022,
+          0xd97706,
+          0.95
+        );
+        if (rightSplLine) tunnelGroup.add(rightSplLine);
+      }
+      // Face Horizontal SPL Datum Line connecting L-SPL to R-SPL at z = 0
+      tunnelGroup.add(
+        createDashedRefLine(
+          [new THREE.Vector3(leftSplY, leftHw, 0.015), new THREE.Vector3(rightSplY, rightHw, 0.015)],
+          0xd97706,
+          0.28,
+          0.16,
+          0.95
+        )
+      );
+
+      // G. Exact Centerline (CL): Crown Apex CL, Invert Floor CL, and Vertical Face CL (Blue/Slate)
+      if (tunnelGeometry.hasCrown !== false) {
+        const crownClTube = createTubeTrace(
+          [new THREE.Vector3(cx, crownApexZ, 0), new THREE.Vector3(cx, crownApexZ, pullL)],
+          0.022,
+          0x0284c7,
+          0.9
+        );
+        if (crownClTube) tunnelGroup.add(crownClTube);
+      }
+      if (tunnelGeometry.hasInvert !== false) {
+        tunnelGroup.add(
+          createDashedRefLine(
+            [new THREE.Vector3(cx, 0.012, 0), new THREE.Vector3(cx, 0.012, pullL)],
+            0x475569,
+            0.28,
+            0.16,
+            0.85
+          )
+        );
+      }
+      // Face Vertical Centerline (CL) at z = 0
+      tunnelGroup.add(
+        createDashedRefLine(
+          [new THREE.Vector3(cx, 0.01, 0.015), new THREE.Vector3(cx, crownApexZ, 0.015)],
+          0x0284c7,
+          0.28,
+          0.16,
+          0.95
+        )
+      );
+
+      // H. Compact Spatial Orientation Labels (Face / Portal / L-SPL / R-SPL / CL)
+      const faceTag = createBillboardLabel(`FACE (${pullL.toFixed(1)}m)`, '#0369a1', '#ffffff', 1.55, 0.28);
+      faceTag.position.set(cx, crownApexZ + 0.42, 0);
+      tunnelGroup.add(faceTag);
+
+      const portalTag = createBillboardLabel('PORTAL (0m)', '#475569', '#ffffff', 1.45, 0.26);
+      portalTag.position.set(cx, 0.35, pullL + 0.25);
+      tunnelGroup.add(portalTag);
+
+      const lSplTag = createBillboardLabel('L-SPL', '#b45309', '#ffffff', 0.85, 0.23);
+      lSplTag.position.set(leftSplY - 0.52, leftHw, cz);
+      tunnelGroup.add(lSplTag);
+
+      const rSplTag = createBillboardLabel('R-SPL', '#b45309', '#ffffff', 0.85, 0.23);
+      rSplTag.position.set(rightSplY + 0.52, rightHw, cz);
+      tunnelGroup.add(rSplTag);
+
+      // I. Drive Direction Arrow on the floor pointing from Portal (z=pullL) toward Excavation Face (z=0)
+      const driveArrowStart = new THREE.Vector3(cx, 0.03, Math.min(pullL - 0.2, pullL * 0.88));
+      const driveArrowLen = Math.max(0.5, Math.min(2.2, pullL * 0.55));
+      const driveArrow = new THREE.ArrowHelper(
+        new THREE.Vector3(0, 0, -1),
+        driveArrowStart,
+        driveArrowLen,
+        0x0369a1,
+        Math.min(0.35, driveArrowLen * 0.3),
+        0.2
+      );
+      tunnelGroup.add(driveArrow);
     }
 
     requestRenderRef.current();
@@ -2903,9 +3060,8 @@ const NatmJoint3DInspectorModalContent: React.FC<
             const editedPts = crownCurvedData.editedCurve3D.map(
               (m) => new THREE.Vector3(m.y, m.z, toThreeZ(m.x))
             );
-            const editedGeo = new THREE.BufferGeometry().setFromPoints(editedPts);
-            const editedMat = new THREE.LineBasicMaterial({ color: 0x06b6d4, linewidth: 4.5 });
-            group.add(new THREE.Line(editedGeo, editedMat));
+            const editedTube = createTubeTrace(editedPts, 0.044, 0x0891b2, 1);
+            if (editedTube) group.add(editedTube);
 
             // 2. Original Drawn Trace on Crown (for visual reference)
             const drawnPts = crownCurvedData.drawnCurve3D.map(
@@ -2914,19 +3070,20 @@ const NatmJoint3DInspectorModalContent: React.FC<
             const drawnGeo = new THREE.BufferGeometry().setFromPoints(drawnPts);
             const drawnMat = new THREE.LineBasicMaterial({
               color: 0x38bdf8,
-              linewidth: 2.5,
               transparent: true,
-              opacity: 0.65,
+              opacity: 0.72,
             });
             group.add(new THREE.Line(drawnGeo, drawnMat));
           } else if (activeTracePoints && activeTracePoints.length >= 2) {
+            const pPanel = currentJoint.panel || 'face';
+            const insetY = pPanel === 'left_wall' ? 0.015 : pPanel === 'right_wall' ? -0.015 : 0;
+            const insetZ = pPanel === 'face' && !isVertShaft3D ? 0.018 : 0;
             const polyPts = activeTracePoints.map((pt) => {
-              const m = pointToTunnel3DMetric(pt, currentJoint.panel || 'face', tunnelGeometry);
-              return new THREE.Vector3(m.y, m.z, toThreeZ(m.x));
+              const m = pointToTunnel3DMetric(pt, pPanel, tunnelGeometry);
+              return new THREE.Vector3(m.y + insetY, m.z, toThreeZ(m.x) + insetZ);
             });
-            const polyGeo = new THREE.BufferGeometry().setFromPoints(polyPts);
-            const polyMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, linewidth: 4 });
-            group.add(new THREE.Line(polyGeo, polyMat));
+            const obsTube = createTubeTrace(polyPts, 0.044, 0x0284c7, 1);
+            if (obsTube) group.add(obsTube);
           }
         }
       } else if (effectivePlaneDisplayMode === 'EXTENDED') {
@@ -3197,7 +3354,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
 
     // 4. Plane Normal Vector Arrow (Forest Green)
     const normalArrowLen =
-      planeDisplayMode === 'TRACED_LENGTH'
+      effectivePlaneDisplayMode === 'TRACED_LENGTH'
         ? Math.max(0.55, Math.min(1.8, tracedHalfLen * 0.95))
         : 1.9;
     const rawNormalDir = new THREE.Vector3(nx, ny, nz);
@@ -3342,72 +3499,101 @@ const NatmJoint3DInspectorModalContent: React.FC<
           const face3D = surfaceIntersections.face.curvedPoints3D;
           const pts3D =
             face3D && face3D.length >= 2
-              ? face3D.map((pt) => new THREE.Vector3(pt.y, pt.z, toThreeZ(pt.x)))
+              ? face3D.map((pt) => new THREE.Vector3(pt.y, pt.z, toThreeZ(pt.x) + 0.015))
               : [
-                  new THREE.Vector3(surfaceIntersections.face.p1.x, surfaceIntersections.face.p1.y, 0),
-                  new THREE.Vector3(surfaceIntersections.face.p2.x, surfaceIntersections.face.p2.y, 0),
+                  new THREE.Vector3(surfaceIntersections.face.p1.x, surfaceIntersections.face.p1.y, 0.015),
+                  new THREE.Vector3(surfaceIntersections.face.p2.x, surfaceIntersections.face.p2.y, 0.015),
                 ];
-          const faceTraceGeo = new THREE.BufferGeometry().setFromPoints(pts3D);
-          const faceTraceMat = new THREE.LineBasicMaterial({ color: 0x0284c7, linewidth: 3.5 });
-          group.add(new THREE.Line(faceTraceGeo, faceTraceMat));
+          const faceTube = createTubeTrace(pts3D, 0.042, 0x0284c7, 1);
+          if (faceTube) group.add(faceTube);
         }
 
-        // Left Wall Intersection Trace (at x = 0) in Amber
+        // Left Wall Intersection Trace (follows exact curved wall profile y(z) on horseshoe/circular) in Amber
         if (effectiveEnabledCutPanels.left_wall !== false && surfaceIntersections.leftWall) {
-          const l1 = surfaceIntersections.leftWall.p1;
-          const l2 = surfaceIntersections.leftWall.p2;
-          const leftTraceGeo = new THREE.BufferGeometry().setFromPoints([
-            new THREE.Vector3(0, l1.y, toThreeZ(l1.x)),
-            new THREE.Vector3(0, l2.y, toThreeZ(l2.x)),
-          ]);
-          const leftTraceMat = new THREE.LineBasicMaterial({ color: 0xd97706, linewidth: 3.5 });
-          group.add(new THREE.Line(leftTraceGeo, leftTraceMat));
+          const left3D = surfaceIntersections.leftWall.curvedPoints3D;
+          const leftPts =
+            left3D && left3D.length >= 2
+              ? left3D.map((pt) => new THREE.Vector3(pt.y + 0.014, pt.z, toThreeZ(pt.x)))
+              : [
+                  new THREE.Vector3(0.014, surfaceIntersections.leftWall.p1.y, toThreeZ(surfaceIntersections.leftWall.p1.x)),
+                  new THREE.Vector3(0.014, surfaceIntersections.leftWall.p2.y, toThreeZ(surfaceIntersections.leftWall.p2.x)),
+                ];
+          const leftTube = createTubeTrace(leftPts, 0.042, 0xd97706, 1);
+          if (leftTube) group.add(leftTube);
+          surfaceIntersections.leftWall.secondaryCurvedSegments?.forEach((sec) => {
+            if (sec.points3D.length >= 2) {
+              const sTube = createTubeTrace(
+                sec.points3D.map((pt) => new THREE.Vector3(pt.y + 0.014, pt.z, toThreeZ(pt.x))),
+                0.042,
+                0xd97706,
+                1
+              );
+              if (sTube) group.add(sTube);
+            }
+          });
         }
 
-        // Right Wall Intersection Trace (at x = w) in Amber
+        // Right Wall Intersection Trace (follows exact curved wall profile y(z) on horseshoe/circular) in Amber
         if (effectiveEnabledCutPanels.right_wall !== false && surfaceIntersections.rightWall) {
-          const r1 = surfaceIntersections.rightWall.p1;
-          const r2 = surfaceIntersections.rightWall.p2;
-          const rightTraceGeo = new THREE.BufferGeometry().setFromPoints([
-            new THREE.Vector3(w, r1.y, toThreeZ(r1.x)),
-            new THREE.Vector3(w, r2.y, toThreeZ(r2.x)),
-          ]);
-          const rightTraceMat = new THREE.LineBasicMaterial({ color: 0xd97706, linewidth: 3.5 });
-          group.add(new THREE.Line(rightTraceGeo, rightTraceMat));
+          const right3D = surfaceIntersections.rightWall.curvedPoints3D;
+          const rightPts =
+            right3D && right3D.length >= 2
+              ? right3D.map((pt) => new THREE.Vector3(pt.y - 0.014, pt.z, toThreeZ(pt.x)))
+              : [
+                  new THREE.Vector3(w - 0.014, surfaceIntersections.rightWall.p1.y, toThreeZ(surfaceIntersections.rightWall.p1.x)),
+                  new THREE.Vector3(w - 0.014, surfaceIntersections.rightWall.p2.y, toThreeZ(surfaceIntersections.rightWall.p2.x)),
+                ];
+          const rightTube = createTubeTrace(rightPts, 0.042, 0xd97706, 1);
+          if (rightTube) group.add(rightTube);
+          surfaceIntersections.rightWall.secondaryCurvedSegments?.forEach((sec) => {
+            if (sec.points3D.length >= 2) {
+              const sTube = createTubeTrace(
+                sec.points3D.map((pt) => new THREE.Vector3(pt.y - 0.014, pt.z, toThreeZ(pt.x))),
+                0.042,
+                0xd97706,
+                1
+              );
+              if (sTube) group.add(sTube);
+            }
+          });
         }
 
         // Crown Arch Intersection Trace in Emerald Green (Curved along arched crown roof)
         if (effectiveEnabledCutPanels.crown !== false && surfaceIntersections.crown) {
           const curved3D = surfaceIntersections.crown.curvedPoints3D;
           if (curved3D && curved3D.length >= 2) {
-            const crownTraceGeo = new THREE.BufferGeometry().setFromPoints(
-              curved3D.map((pt) => new THREE.Vector3(pt.y, pt.z, toThreeZ(pt.x)))
+            const crownTube = createTubeTrace(
+              curved3D.map((pt) => new THREE.Vector3(pt.y, pt.z, toThreeZ(pt.x))),
+              0.044,
+              0x059669,
+              1
             );
-            const crownTraceMat = new THREE.LineBasicMaterial({ color: 0x10b981, linewidth: 3.8 });
-            group.add(new THREE.Line(crownTraceGeo, crownTraceMat));
+            if (crownTube) group.add(crownTube);
           } else {
             const c1 = surfaceIntersections.crown.p1;
             const c2 = surfaceIntersections.crown.p2;
-            const getCrownY = (xVal: number) => {
-              const dx = (xVal - cx) / (w / 2);
-              const clamped = Math.max(-1, Math.min(1, dx));
-              return hw + archRise * Math.sqrt(Math.max(0, 1 - clamped * clamped));
-            };
-            const crownTraceGeo = new THREE.BufferGeometry().setFromPoints([
-              new THREE.Vector3(c1.y, getCrownY(c1.y), toThreeZ(c1.x)),
-              new THREE.Vector3(c2.y, getCrownY(c2.y), toThreeZ(c2.x)),
-            ]);
-            const crownTraceMat = new THREE.LineBasicMaterial({ color: 0x10b981, linewidth: 3.5 });
-            group.add(new THREE.Line(crownTraceGeo, crownTraceMat));
+            const getCrownY = (xVal: number) => roofProfile.getRoofZAtY(xVal);
+            const crownTube = createTubeTrace(
+              [
+                new THREE.Vector3(c1.y, getCrownY(c1.y), toThreeZ(c1.x)),
+                new THREE.Vector3(c2.y, getCrownY(c2.y), toThreeZ(c2.x)),
+              ],
+              0.044,
+              0x059669,
+              1
+            );
+            if (crownTube) group.add(crownTube);
           }
           if (surfaceIntersections.crown.secondaryCurvedSegments) {
             surfaceIntersections.crown.secondaryCurvedSegments.forEach((sec) => {
               if (sec.points3D.length >= 2) {
-                const secGeo = new THREE.BufferGeometry().setFromPoints(
-                  sec.points3D.map((pt) => new THREE.Vector3(pt.y, pt.z, toThreeZ(pt.x)))
+                const secTube = createTubeTrace(
+                  sec.points3D.map((pt) => new THREE.Vector3(pt.y, pt.z, toThreeZ(pt.x))),
+                  0.044,
+                  0x059669,
+                  1
                 );
-                const secMat = new THREE.LineBasicMaterial({ color: 0x10b981, linewidth: 3.5 });
-                group.add(new THREE.Line(secGeo, secMat));
+                if (secTube) group.add(secTube);
               }
             });
           }
@@ -4148,7 +4334,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
                         <line x1="560" y1="16" x2="560" y2="294" stroke="#1e293b" strokeWidth="1.5" strokeDasharray="4,4" />
                       )}
 
-                      {/* Left Unrolled Strip Panels (Walls & Crown) */}
+                      {/* Left Unrolled Strip Panels (Walls & Crown) with SPL / CL / Orientation Marks */}
                       {stripPanels.map((p) => {
                         const b = stripBoxMap[p.id]!;
                         const isCutEnabled = effectiveEnabledCutPanels[p.id] !== false;
@@ -4163,6 +4349,29 @@ const NatmJoint3DInspectorModalContent: React.FC<
                               stroke={isCutEnabled ? '#475569' : '#1e293b'}
                               strokeWidth="1.6"
                             />
+                            {/* Crown Centerline (CL) & SPL Springline Seam Highlights */}
+                            {!isShaft && p.id === 'crown' && (
+                              <>
+                                <line x1={b.x + b.w / 2} y1={b.y} x2={b.x + b.w / 2} y2={b.y + b.h} stroke="#0284c7" strokeWidth="1" strokeDasharray="4,3" opacity="0.85" />
+                                <line x1={b.x} y1={b.y} x2={b.x} y2={b.y + b.h} stroke="#d97706" strokeWidth="2" opacity="0.9" />
+                                <line x1={b.x + b.w} y1={b.y} x2={b.x + b.w} y2={b.y + b.h} stroke="#d97706" strokeWidth="2" opacity="0.9" />
+                                <text x={b.x + b.w / 2} y={b.y + b.h + 11} fill="#38bdf8" fontSize="8" fontWeight="bold" textAnchor="middle">CL</text>
+                              </>
+                            )}
+                            {!isShaft && p.id === 'left_wall' && (
+                              <>
+                                <line x1={b.x + b.w} y1={b.y} x2={b.x + b.w} y2={b.y + b.h} stroke="#d97706" strokeWidth="2" opacity="0.9" />
+                                <text x={b.x + b.w} y={b.y + b.h + 11} fill="#fbbf24" fontSize="7.5" fontWeight="bold" textAnchor="middle">L-SPL</text>
+                                <text x={b.x} y={b.y + b.h + 11} fill="#64748b" fontSize="7" textAnchor="start">0m</text>
+                              </>
+                            )}
+                            {!isShaft && p.id === 'right_wall' && (
+                              <>
+                                <line x1={b.x} y1={b.y} x2={b.x} y2={b.y + b.h} stroke="#d97706" strokeWidth="2" opacity="0.9" />
+                                <text x={b.x} y={b.y + b.h + 11} fill="#fbbf24" fontSize="7.5" fontWeight="bold" textAnchor="middle">R-SPL</text>
+                                <text x={b.x + b.w} y={b.y + b.h + 11} fill="#64748b" fontSize="7" textAnchor="end">0m</text>
+                              </>
+                            )}
                             <text
                               x={b.x + b.w / 2}
                               y={b.y - 8}
@@ -4180,6 +4389,13 @@ const NatmJoint3DInspectorModalContent: React.FC<
                           </g>
                         );
                       })}
+                      {/* Face / Portal longitudinal axis label */}
+                      {!isShaft && hasStrips && (
+                        <g>
+                          <text x="12" y={stripY + 6} fill="#38bdf8" fontSize="7.5" fontWeight="bold">FACE</text>
+                          <text x="12" y={stripY + stripH} fill="#64748b" fontSize="7">PORTAL</text>
+                        </g>
+                      )}
 
                       {/* Right Profiled Excavation Face / Shaft Bottom */}
                       <g>
@@ -4210,6 +4426,34 @@ const NatmJoint3DInspectorModalContent: React.FC<
                           <polygon points={facePolyPts} fill="#0f172a" stroke="#0ea5e9" strokeWidth="2" />
                         ) : (
                           <polyline points={facePolyPts} fill="none" stroke="#0ea5e9" strokeWidth="2.4" />
+                        )}
+                        {/* Face Vertical Centerline (CL) & Horizontal SPL Reference */}
+                        {!isShaft && (
+                          <g clipPath="url(#emb-strip-clip-face)" pointerEvents="none">
+                            <line
+                              x1={faceBoxX + faceBoxW / 2}
+                              y1={faceBoxY}
+                              x2={faceBoxX + faceBoxW / 2}
+                              y2={faceBoxY + faceBoxH}
+                              stroke="#0284c7"
+                              strokeWidth="1"
+                              strokeDasharray="4,3"
+                              opacity="0.85"
+                            />
+                            <line
+                              x1={faceBoxX}
+                              y1={faceBoxY + faceBoxH - (lwH / hProf) * faceBoxH}
+                              x2={faceBoxX + faceBoxW}
+                              y2={faceBoxY + faceBoxH - (rwH / hProf) * faceBoxH}
+                              stroke="#d97706"
+                              strokeWidth="1.2"
+                              strokeDasharray="4,3"
+                              opacity="0.9"
+                            />
+                          </g>
+                        )}
+                        {!isShaft && (
+                          <text x={faceBoxX + faceBoxW / 2} y={faceBoxY + faceBoxH + 11} fill="#38bdf8" fontSize="8" fontWeight="bold" textAnchor="middle">CL</text>
                         )}
                         <g clipPath="url(#emb-strip-clip-face)">
                           {renderObservedPanelItems('face', faceBoxX, faceBoxY, faceBoxW, faceBoxH)}
@@ -6507,6 +6751,53 @@ const NatmJoint3DInspectorModalContent: React.FC<
                                 )
                               )}
 
+                              {/* Axis Orientation & SPL / Centerline Reference Guides */}
+                              {activeTab === 'VIEW_FACE' && !tunnelGeometry.isVerticalShaft && (
+                                <g pointerEvents="none">
+                                  <line x1="250" y1="30" x2="250" y2="310" stroke="#0284c7" strokeWidth="1.2" strokeDasharray="5,4" opacity="0.85" />
+                                  <line
+                                    x1="50"
+                                    y1={310 - (lwH / hProf) * 280}
+                                    x2="450"
+                                    y2={310 - (rwH / hProf) * 280}
+                                    stroke="#d97706"
+                                    strokeWidth="1.4"
+                                    strokeDasharray="6,4"
+                                    opacity="0.9"
+                                  />
+                                  <text x="250" y="328" fill="#38bdf8" fontSize="9.5" fontWeight="bold" textAnchor="middle">CL ({(wProf / 2).toFixed(1)}m)</text>
+                                  <text x="44" y={313 - (lwH / hProf) * 280} fill="#fbbf24" fontSize="8.5" fontWeight="bold" textAnchor="end">L-SPL</text>
+                                  <text x="456" y={313 - (rwH / hProf) * 280} fill="#fbbf24" fontSize="8.5" fontWeight="bold" textAnchor="start">R-SPL</text>
+                                </g>
+                              )}
+                              {activeTab === 'VIEW_LEFT_WALL' && (
+                                <g pointerEvents="none">
+                                  <line x1="50" y1="30" x2="450" y2="30" stroke="#d97706" strokeWidth="2" />
+                                  <text x="250" y="21" fill="#fbbf24" fontSize="9.5" fontWeight="bold" textAnchor="middle">L-SPL ({lwH.toFixed(1)}m)</text>
+                                  <text x="50" y="328" fill="#94a3b8" fontSize="9" textAnchor="start">PORTAL (0m)</text>
+                                  <text x="450" y="328" fill="#38bdf8" fontSize="9" fontWeight="bold" textAnchor="end">FACE ({pullProf.toFixed(1)}m)</text>
+                                </g>
+                              )}
+                              {activeTab === 'VIEW_RIGHT_WALL' && (
+                                <g pointerEvents="none">
+                                  <line x1="50" y1="30" x2="450" y2="30" stroke="#d97706" strokeWidth="2" />
+                                  <text x="250" y="21" fill="#fbbf24" fontSize="9.5" fontWeight="bold" textAnchor="middle">R-SPL ({rwH.toFixed(1)}m)</text>
+                                  <text x="50" y="328" fill="#38bdf8" fontSize="9" fontWeight="bold" textAnchor="start">FACE ({pullProf.toFixed(1)}m)</text>
+                                  <text x="450" y="328" fill="#94a3b8" fontSize="9" textAnchor="end">PORTAL (0m)</text>
+                                </g>
+                              )}
+                              {activeTab === 'VIEW_CROWN' && (
+                                <g pointerEvents="none">
+                                  <line x1="250" y1="30" x2="250" y2="310" stroke="#0284c7" strokeWidth="1.2" strokeDasharray="5,4" />
+                                  <line x1="50" y1="30" x2="50" y2="310" stroke="#d97706" strokeWidth="2" />
+                                  <line x1="450" y1="30" x2="450" y2="310" stroke="#d97706" strokeWidth="2" />
+                                  <text x="50" y="328" fill="#fbbf24" fontSize="9" fontWeight="bold" textAnchor="middle">L-SPL</text>
+                                  <text x="250" y="328" fill="#38bdf8" fontSize="9.5" fontWeight="bold" textAnchor="middle">CL</text>
+                                  <text x="450" y="328" fill="#fbbf24" fontSize="9" fontWeight="bold" textAnchor="middle">R-SPL</text>
+                                  <text x="250" y="21" fill="#38bdf8" fontSize="9" fontWeight="bold" textAnchor="middle">FACE ({pullProf.toFixed(1)}m)</text>
+                                </g>
+                              )}
+
                               <g clipPath="url(#single-surface-box-clip)">
                                 {surfaceIntersections.face && activeTab === 'VIEW_FACE' && (
                                   <g>
@@ -6532,27 +6823,56 @@ const NatmJoint3DInspectorModalContent: React.FC<
                                 )}
 
                                 {surfaceIntersections.leftWall && activeTab === 'VIEW_LEFT_WALL' && (
-                                  <line
-                                    x1={50 + (surfaceIntersections.leftWall.p1.x / pullProf) * 400}
-                                    y1={310 - (surfaceIntersections.leftWall.p1.y / lwH) * 280}
-                                    x2={50 + (surfaceIntersections.leftWall.p2.x / pullProf) * 400}
-                                    y2={310 - (surfaceIntersections.leftWall.p2.y / lwH) * 280}
-                                    stroke="#F59E0B"
-                                    strokeWidth="3"
-                                    strokeDasharray="6,4"
-                                  />
+                                  <g>
+                                    {surfaceIntersections.leftWall.curvedPoints && surfaceIntersections.leftWall.curvedPoints.length >= 2 ? (
+                                      <polyline
+                                        points={surfaceIntersections.leftWall.curvedPoints
+                                          .map((pt) => `${(50 + (pt.x / pullProf) * 400).toFixed(1)},${(310 - (pt.y / lwH) * 280).toFixed(1)}`)
+                                          .join(' ')}
+                                        fill="none"
+                                        stroke="#F59E0B"
+                                        strokeWidth="3"
+                                        strokeDasharray="6,4"
+                                      />
+                                    ) : (
+                                      <line
+                                        x1={50 + (surfaceIntersections.leftWall.p1.x / pullProf) * 400}
+                                        y1={310 - (surfaceIntersections.leftWall.p1.y / lwH) * 280}
+                                        x2={50 + (surfaceIntersections.leftWall.p2.x / pullProf) * 400}
+                                        y2={310 - (surfaceIntersections.leftWall.p2.y / lwH) * 280}
+                                        stroke="#F59E0B"
+                                        strokeWidth="3"
+                                        strokeDasharray="6,4"
+                                      />
+                                    )}
+                                  </g>
                                 )}
 
                                 {surfaceIntersections.rightWall && activeTab === 'VIEW_RIGHT_WALL' && (
-                                  <line
-                                    x1={50 + (surfaceIntersections.rightWall.p1.x / pullProf) * 400}
-                                    y1={310 - (surfaceIntersections.rightWall.p1.y / rwH) * 280}
-                                    x2={50 + (surfaceIntersections.rightWall.p2.x / pullProf) * 400}
-                                    y2={310 - (surfaceIntersections.rightWall.p2.y / rwH) * 280}
-                                    stroke="#F59E0B"
-                                    strokeWidth="3"
-                                    strokeDasharray="6,4"
-                                  />
+                                  <g>
+                                    {/* Right Wall canvas orientation: Left = Face (pullProf), Right = Portal (0m) */}
+                                    {surfaceIntersections.rightWall.curvedPoints && surfaceIntersections.rightWall.curvedPoints.length >= 2 ? (
+                                      <polyline
+                                        points={surfaceIntersections.rightWall.curvedPoints
+                                          .map((pt) => `${(50 + (1 - pt.x / pullProf) * 400).toFixed(1)},${(310 - (pt.y / rwH) * 280).toFixed(1)}`)
+                                          .join(' ')}
+                                        fill="none"
+                                        stroke="#F59E0B"
+                                        strokeWidth="3"
+                                        strokeDasharray="6,4"
+                                      />
+                                    ) : (
+                                      <line
+                                        x1={50 + (1 - surfaceIntersections.rightWall.p1.x / pullProf) * 400}
+                                        y1={310 - (surfaceIntersections.rightWall.p1.y / rwH) * 280}
+                                        x2={50 + (1 - surfaceIntersections.rightWall.p2.x / pullProf) * 400}
+                                        y2={310 - (surfaceIntersections.rightWall.p2.y / rwH) * 280}
+                                        stroke="#F59E0B"
+                                        strokeWidth="3"
+                                        strokeDasharray="6,4"
+                                      />
+                                    )}
+                                  </g>
                                 )}
 
                                 {surfaceIntersections.crown && activeTab === 'VIEW_CROWN' && (() => {
@@ -6607,42 +6927,45 @@ const NatmJoint3DInspectorModalContent: React.FC<
                                   );
                                 })()}
 
-                                {activeJoint.panel.toUpperCase() === activeTab.replace('VIEW_', '') && activePts.length >= 2 && (
-                                  <polyline
-                                    points={activePts
-                                      .map((p) => {
-                                        const m = pointToTunnel3DMetric(p, activeJoint.panel, tunnelGeometry);
-                                        if (activeTab === 'VIEW_FACE') {
-                                          const clampedZ = !tunnelGeometry.isVerticalShaft
-                                            ? Math.min(m.z, prof.getRoofZAtY(m.y))
-                                            : m.x;
-                                          const sx = 50 + (m.y / wProf) * 400;
-                                          const sy = tunnelGeometry.isVerticalShaft
-                                            ? 30 + (m.x / wProf) * 280
-                                            : 310 - (clampedZ / hProf) * 280;
+                                {activeJoint.panel.toUpperCase() === activeTab.replace('VIEW_', '') && activePts.length >= 2 && (() => {
+                                  const archTableObs = computeRoofArchArcLengthTable(tunnelGeometry);
+                                  return (
+                                    <polyline
+                                      points={activePts
+                                        .map((p) => {
+                                          const m = pointToTunnel3DMetric(p, activeJoint.panel, tunnelGeometry);
+                                          if (activeTab === 'VIEW_FACE') {
+                                            const clampedZ = !tunnelGeometry.isVerticalShaft
+                                              ? Math.min(m.z, prof.getRoofZAtY(m.y))
+                                              : m.x;
+                                            const sx = 50 + (m.y / wProf) * 400;
+                                            const sy = tunnelGeometry.isVerticalShaft
+                                              ? 30 + (m.x / wProf) * 280
+                                              : 310 - (clampedZ / hProf) * 280;
+                                            return `${sx.toFixed(1)},${sy.toFixed(1)}`;
+                                          }
+                                          if (activeTab === 'VIEW_LEFT_WALL') {
+                                            const sx = 50 + (m.x / pullProf) * 400;
+                                            const sy = 310 - (m.z / lwH) * 280;
+                                            return `${sx.toFixed(1)},${sy.toFixed(1)}`;
+                                          }
+                                          if (activeTab === 'VIEW_RIGHT_WALL') {
+                                            const sx = 50 + (1 - m.x / pullProf) * 400;
+                                            const sy = 310 - (m.z / rwH) * 280;
+                                            return `${sx.toFixed(1)},${sy.toFixed(1)}`;
+                                          }
+                                          const sx = 50 + archTableObs.yToArcU(m.y) * 400;
+                                          const sy = 310 - (m.x / pullProf) * 280;
                                           return `${sx.toFixed(1)},${sy.toFixed(1)}`;
-                                        }
-                                        if (activeTab === 'VIEW_LEFT_WALL') {
-                                          const sx = 50 + (m.x / pullProf) * 400;
-                                          const sy = 310 - (m.z / lwH) * 280;
-                                          return `${sx.toFixed(1)},${sy.toFixed(1)}`;
-                                        }
-                                        if (activeTab === 'VIEW_RIGHT_WALL') {
-                                          const sx = 50 + (m.x / pullProf) * 400;
-                                          const sy = 310 - (m.z / rwH) * 280;
-                                          return `${sx.toFixed(1)},${sy.toFixed(1)}`;
-                                        }
-                                        const sx = 50 + (m.y / wProf) * 400;
-                                        const sy = 310 - (m.x / pullProf) * 280;
-                                        return `${sx.toFixed(1)},${sy.toFixed(1)}`;
-                                      })
-                                      .join(' ')}
-                                    fill="none"
-                                    stroke="#38BDF8"
-                                    strokeWidth="4"
-                                    strokeLinecap="round"
-                                  />
-                                )}
+                                        })
+                                        .join(' ')}
+                                      fill="none"
+                                      stroke="#38BDF8"
+                                      strokeWidth="4"
+                                      strokeLinecap="round"
+                                    />
+                                  );
+                                })()}
                               </g>
                             </>
                           );
@@ -6804,7 +7127,7 @@ const NatmJoint3DInspectorModalContent: React.FC<
                               return `${sx.toFixed(1)},${sy.toFixed(1)}`;
                             }
                             if (panel === 'right_wall') {
-                              const sx = boxX + Math.max(0, Math.min(1, m.x / pullProf)) * boxW;
+                              const sx = boxX + Math.max(0, Math.min(1, 1 - m.x / pullProf)) * boxW;
                               const sy = boxY + boxH - Math.max(0, Math.min(1, m.z / rwH)) * boxH;
                               return `${sx.toFixed(1)},${sy.toFixed(1)}`;
                             }
@@ -6883,15 +7206,27 @@ const NatmJoint3DInspectorModalContent: React.FC<
                                     {/* Calculated Plane Intersection on Left Wall */}
                                     {surfaceIntersections.leftWall && (
                                       <g>
-                                        <line
-                                          x1={20 + (surfaceIntersections.leftWall.p1.x / pullProf) * 180}
-                                          y1={220 - (surfaceIntersections.leftWall.p1.y / lwH) * 180}
-                                          x2={20 + (surfaceIntersections.leftWall.p2.x / pullProf) * 180}
-                                          y2={220 - (surfaceIntersections.leftWall.p2.y / lwH) * 180}
-                                          stroke="#F59E0B"
-                                          strokeWidth="2.8"
-                                          strokeDasharray="6,3"
-                                        />
+                                        {surfaceIntersections.leftWall.curvedPoints && surfaceIntersections.leftWall.curvedPoints.length >= 2 ? (
+                                          <polyline
+                                            points={surfaceIntersections.leftWall.curvedPoints
+                                              .map((pt) => `${(20 + (pt.x / pullProf) * 180).toFixed(1)},${(220 - (pt.y / lwH) * 180).toFixed(1)}`)
+                                              .join(' ')}
+                                            fill="none"
+                                            stroke="#F59E0B"
+                                            strokeWidth="2.8"
+                                            strokeDasharray="6,3"
+                                          />
+                                        ) : (
+                                          <line
+                                            x1={20 + (surfaceIntersections.leftWall.p1.x / pullProf) * 180}
+                                            y1={220 - (surfaceIntersections.leftWall.p1.y / lwH) * 180}
+                                            x2={20 + (surfaceIntersections.leftWall.p2.x / pullProf) * 180}
+                                            y2={220 - (surfaceIntersections.leftWall.p2.y / lwH) * 180}
+                                            stroke="#F59E0B"
+                                            strokeWidth="2.8"
+                                            strokeDasharray="6,3"
+                                          />
+                                        )}
                                         <text
                                           x={20 + ((surfaceIntersections.leftWall.p1.x + surfaceIntersections.leftWall.p2.x) / (2 * pullProf)) * 180}
                                           y={215 - ((surfaceIntersections.leftWall.p1.y + surfaceIntersections.leftWall.p2.y) / (2 * lwH)) * 180}
@@ -7039,18 +7374,18 @@ const NatmJoint3DInspectorModalContent: React.FC<
                                       : `3. RIGHT WALL (0..${tunnelGeometry.pullLengthM}m)`}
                                   </text>
                                   <line x1="460" y1="220" x2="640" y2="220" stroke="#64748b" strokeWidth="1" />
-                                  <text x="460" y="235" fill="#64748b" fontSize="8.5" textAnchor="middle">
-                                    {tunnelGeometry.isVerticalShaft ? '◀ 2.ES (180°S)' : '0m'}
+                                  <text x="460" y="235" fill="#38bdf8" fontSize="8.5" fontWeight="bold" textAnchor="middle">
+                                    {tunnelGeometry.isVerticalShaft ? '◀ 2.ES (180°S)' : `${tunnelGeometry.pullLengthM}m (Face)`}
                                   </text>
                                   <text x="640" y="235" fill="#64748b" fontSize="8.5" textAnchor="middle">
-                                    {tunnelGeometry.isVerticalShaft ? '4.WN ▶ (270°W)' : `${tunnelGeometry.pullLengthM}m`}
+                                    {tunnelGeometry.isVerticalShaft ? '4.WN ▶ (270°W)' : '0m (Portal)'}
                                   </text>
                                   <text x="550" y="248" fill="#64748b" fontSize="8.5" textAnchor="middle">
                                     {tunnelGeometry.isVerticalShaft
                                       ? 'Pull 0m Bottom → Pull Top'
                                       : isSurfaceMapping
                                       ? `${domainPanelMap.rightWall.shortLabel} Span`
-                                      : 'Drive Advance (+X)'}
+                                      : 'Face ← Portal (Matched to Canvas)'}
                                   </text>
 
                                   <g clipPath="url(#unrolled-rw-clip)">
@@ -7070,20 +7405,32 @@ const NatmJoint3DInspectorModalContent: React.FC<
                                         />
                                       ))}
 
-                                    {/* Calculated Plane Intersection on Right Wall */}
+                                    {/* Calculated Plane Intersection on Right Wall (Face left -> Portal right) */}
                                     {surfaceIntersections.rightWall && (
                                       <g>
-                                        <line
-                                          x1={460 + (surfaceIntersections.rightWall.p1.x / pullProf) * 180}
-                                          y1={220 - (surfaceIntersections.rightWall.p1.y / rwH) * 180}
-                                          x2={460 + (surfaceIntersections.rightWall.p2.x / pullProf) * 180}
-                                          y2={220 - (surfaceIntersections.rightWall.p2.y / rwH) * 180}
-                                          stroke="#F59E0B"
-                                          strokeWidth="2.8"
-                                          strokeDasharray="6,3"
-                                        />
+                                        {surfaceIntersections.rightWall.curvedPoints && surfaceIntersections.rightWall.curvedPoints.length >= 2 ? (
+                                          <polyline
+                                            points={surfaceIntersections.rightWall.curvedPoints
+                                              .map((pt) => `${(460 + (1 - pt.x / pullProf) * 180).toFixed(1)},${(220 - (pt.y / rwH) * 180).toFixed(1)}`)
+                                              .join(' ')}
+                                            fill="none"
+                                            stroke="#F59E0B"
+                                            strokeWidth="2.8"
+                                            strokeDasharray="6,3"
+                                          />
+                                        ) : (
+                                          <line
+                                            x1={460 + (1 - surfaceIntersections.rightWall.p1.x / pullProf) * 180}
+                                            y1={220 - (surfaceIntersections.rightWall.p1.y / rwH) * 180}
+                                            x2={460 + (1 - surfaceIntersections.rightWall.p2.x / pullProf) * 180}
+                                            y2={220 - (surfaceIntersections.rightWall.p2.y / rwH) * 180}
+                                            stroke="#F59E0B"
+                                            strokeWidth="2.8"
+                                            strokeDasharray="6,3"
+                                          />
+                                        )}
                                         <text
-                                          x={460 + ((surfaceIntersections.rightWall.p1.x + surfaceIntersections.rightWall.p2.x) / (2 * pullProf)) * 180}
+                                          x={460 + (1 - (surfaceIntersections.rightWall.p1.x + surfaceIntersections.rightWall.p2.x) / (2 * pullProf)) * 180}
                                           y={215 - ((surfaceIntersections.rightWall.p1.y + surfaceIntersections.rightWall.p2.y) / (2 * rwH)) * 180}
                                           fill="#F59E0B"
                                           fontSize="8"
@@ -7129,7 +7476,20 @@ const NatmJoint3DInspectorModalContent: React.FC<
                                   : `4. EXCAVATION FACE (X = ${tunnelGeometry.pullLengthM}m)`}
                               </text>
                               {!tunnelGeometry.isVerticalShaft && (
-                                <line x1="790" y1="40" x2="790" y2="220" stroke="#0284c7" strokeWidth="1" strokeDasharray="4,4" />
+                                <g pointerEvents="none">
+                                  <line x1="790" y1="40" x2="790" y2="220" stroke="#0284c7" strokeWidth="1" strokeDasharray="4,4" />
+                                  <line
+                                    x1="670"
+                                    y1={220 - (lwH / hProf) * 180}
+                                    x2="910"
+                                    y2={220 - (rwH / hProf) * 180}
+                                    stroke="#d97706"
+                                    strokeWidth="1.2"
+                                    strokeDasharray="4,3"
+                                  />
+                                  <text x="665" y={223 - (lwH / hProf) * 180} fill="#fbbf24" fontSize="7.5" fontWeight="bold" textAnchor="end">L-SPL</text>
+                                  <text x="915" y={223 - (rwH / hProf) * 180} fill="#fbbf24" fontSize="7.5" fontWeight="bold" textAnchor="start">R-SPL</text>
+                                </g>
                               )}
                               <line x1="670" y1="220" x2="910" y2="220" stroke="#64748b" strokeWidth="1" />
                               <text x="670" y="235" fill="#64748b" fontSize="8.5" textAnchor="middle">

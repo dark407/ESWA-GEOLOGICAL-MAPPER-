@@ -332,6 +332,29 @@ export function validateIntactRockProperties(props: {
     }
   }
 
+  // Young's modulus Ei / Erm
+  if (props.youngsModulusGpa !== undefined && props.youngsModulusGpa !== null) {
+    if (isNaN(props.youngsModulusGpa) || props.youngsModulusGpa <= 0) {
+      issues.push({
+        field: 'youngsModulusGpa',
+        value: props.youngsModulusGpa,
+        severity: 'ERROR',
+        message: `Young's modulus (${props.youngsModulusGpa} GPa) must be strictly positive.`,
+        theoreticalRange: '0.1 to 150 GPa',
+        referenceStandard: 'Theory of Elasticity / ISRM Suggested Methods',
+      });
+    } else if (props.youngsModulusGpa > 150) {
+      issues.push({
+        field: 'youngsModulusGpa',
+        value: props.youngsModulusGpa,
+        severity: 'WARNING',
+        message: `Young's modulus ${props.youngsModulusGpa} GPa exceeds typical terrestrial silicate rocks (~100–120 GPa). Verify lab testing.`,
+        theoreticalRange: '0.1 to 120 GPa',
+        referenceStandard: 'ISRM Rock Mechanics Guidelines',
+      });
+    }
+  }
+
   // Poisson's ratio ν
   if (props.poissonsRatio !== undefined && props.poissonsRatio !== null) {
     if (props.poissonsRatio < 0.05 || props.poissonsRatio > 0.49) {
@@ -504,6 +527,31 @@ export function validateBieniawskiRmrParameters(params?: RmrParameters | null): 
       ],
       warnings: [],
     };
+  }
+
+  // Individual Bieniawski RMR89 / RMR76 parameter rating checks
+  const isRmr76 = params.version === 'RMR76';
+  const rChecks: { field: string; val: number | null | undefined; min: number; max: number; label: string }[] = [
+    { field: 'intactStrengthRating', val: params.intactStrengthRating, min: 0, max: 15, label: 'R1 (Intact Strength)' },
+    { field: 'rqdRating', val: params.rqdRating, min: 0, max: 20, label: 'R2 (RQD)' },
+    { field: 'spacingRating', val: params.spacingRating, min: 0, max: isRmr76 ? 30 : 20, label: 'R3 (Spacing)' },
+    { field: 'conditionRating', val: params.conditionRating, min: 0, max: isRmr76 ? 25 : 30, label: 'R4 (Condition)' },
+    { field: 'groundwaterRating', val: params.groundwaterRating, min: 0, max: isRmr76 ? 10 : 15, label: 'R5 (Groundwater)' },
+    { field: 'orientationAdjustmentRating', val: params.orientationAdjustmentRating, min: -12, max: 0, label: 'R6 (Orientation Adjustment)' },
+  ];
+  for (const rc of rChecks) {
+    if (rc.val !== null && rc.val !== undefined) {
+      if (isNaN(rc.val) || rc.val < rc.min || rc.val > rc.max) {
+        issues.push({
+          field: rc.field,
+          value: rc.val,
+          severity: 'ERROR',
+          message: `${rc.label} rating (${rc.val}) is outside valid ${isRmr76 ? 'RMR76' : 'RMR89'} bounds (${rc.min} to ${rc.max}).`,
+          theoreticalRange: `${rc.min} to ${rc.max}`,
+          referenceStandard: isRmr76 ? 'Bieniawski (1976)' : 'Bieniawski (1989)',
+        });
+      }
+    }
   }
 
   // Total RMR: 0 to 100
@@ -1054,15 +1102,15 @@ export function clampBartonJw(raw: number | string | null | undefined): ClampedR
 }
 
 /**
- * Clamps Barton Stress Reduction Factor SRF (0.5 to 200.0)
+ * Clamps Barton Stress Reduction Factor SRF (0.5 to 400.0, Barton 1974 Table 6)
  */
 export function clampBartonSrf(raw: number | string | null | undefined): ClampedResult<number> {
   const num = typeof raw === 'string' ? parseFloat(raw) : Number(raw);
   if (raw === null || raw === undefined || isNaN(num)) {
-    return { value: 1.0, clamped: false, theoreticalRange: '0.5 to 200.0' };
+    return { value: 1.0, clamped: false, theoreticalRange: '0.5 to 400.0' };
   }
-  if (num < 0.5) return { value: 0.5, clamped: true, originalValue: raw, warning: 'SRF clamped to 0.5 (Competent medium stress).', theoreticalRange: '0.5 to 200.0' };
-  if (num > 200.0) return { value: 200.0, clamped: true, originalValue: raw, warning: 'SRF clamped to 200.0 (Heavy swelling/squeezing).', theoreticalRange: '0.5 to 200.0' };
-  return { value: Number(num.toFixed(1)), clamped: false, theoreticalRange: '0.5 to 200.0' };
+  if (num < 0.5) return { value: 0.5, clamped: true, originalValue: raw, warning: 'SRF clamped to 0.5 (Competent medium stress).', theoreticalRange: '0.5 to 400.0' };
+  if (num > 400.0) return { value: 400.0, clamped: true, originalValue: raw, warning: 'SRF clamped to 400.0 (Heavy rockburst / extreme squeezing).', theoreticalRange: '0.5 to 400.0' };
+  return { value: Number(num.toFixed(1)), clamped: false, theoreticalRange: '0.5 to 400.0' };
 }
 

@@ -552,6 +552,8 @@ export function deriveAnchorPointFromPoints(
   const pullL = geom.pullLengthM || 3.0;
   const quadrantArcM = Number(((Math.PI * D) / 4).toFixed(2));
 
+  const leftWallH = Math.max(0.5, geom.leftWallHeightM ?? geom.wallHeightM ?? (geom.heightM || 6.5) * 0.55);
+  const rightWallH = Math.max(0.5, geom.rightWallHeightM ?? geom.wallHeightM ?? (geom.heightM || 6.5) * 0.55);
   let panelW = geom.widthM;
   let panelH = geom.heightM;
   if (isVertShaft) {
@@ -563,11 +565,14 @@ export function deriveAnchorPointFromPoints(
       panelH = pullL;
     }
   } else if (panel === 'crown') {
-    panelW = geom.widthM;
+    panelW = computeRoofArchArcLengthTable(geom).totalArcM;
     panelH = geom.pullLengthM;
-  } else if (panel === 'left_wall' || panel === 'right_wall') {
+  } else if (panel === 'left_wall') {
     panelW = geom.pullLengthM;
-    panelH = geom.wallHeightM;
+    panelH = leftWallH;
+  } else if (panel === 'right_wall') {
+    panelW = geom.pullLengthM;
+    panelH = rightWallH;
   }
   const maxBoxW = 845;
   const maxBoxH = 810;
@@ -630,27 +635,21 @@ export function deriveAnchorPointFromPoints(
       };
     }
     case 'left_wall': {
-      // Left wall: Y = 0
-      // Metric X: 0 to pullLengthM (along drive)
-      // Metric Z: 0 to wallHeightM (elevation from floor)
-      const mx = uNorm * geom.pullLengthM;
-      const mz = (1 - vNorm) * geom.wallHeightM;
-      return {
-        x: Math.max(0, Math.min(geom.pullLengthM, mx)),
-        y: 0,
-        z: Math.max(0.05, Math.min(geom.wallHeightM, mz)),
-      };
+      // Left wall: Y follows actual wall curve at elevation Z (0 for straight walls, curved for horseshoe/circular)
+      // Metric X: 0 (portal) to pullLengthM (face)
+      // Metric Z: 0 to leftWallH (elevation from floor)
+      const mx = Math.max(0, Math.min(geom.pullLengthM, uNorm * geom.pullLengthM));
+      const mz = Math.max(0.05, Math.min(leftWallH, (1 - vNorm) * leftWallH));
+      const my = getTunnelWallYAtZ(geom, 'left_wall', mz);
+      return { x: mx, y: my, z: mz };
     }
     case 'right_wall': {
-      // Right wall: Y = widthM
+      // Right wall: Y follows actual wall curve at elevation Z (widthM for straight walls, curved for horseshoe/circular)
       // On Right Wall 2D canvas, Left (uNorm = 0) is Face (pullLengthM) and Right (uNorm = 1) is Portal (0m)
-      const mx = (1 - uNorm) * geom.pullLengthM;
-      const mz = (1 - vNorm) * geom.wallHeightM;
-      return {
-        x: Math.max(0, Math.min(geom.pullLengthM, mx)),
-        y: geom.widthM,
-        z: Math.max(0.05, Math.min(geom.wallHeightM, mz)),
-      };
+      const mx = Math.max(0, Math.min(geom.pullLengthM, (1 - uNorm) * geom.pullLengthM));
+      const mz = Math.max(0.05, Math.min(rightWallH, (1 - vNorm) * rightWallH));
+      const my = getTunnelWallYAtZ(geom, 'right_wall', mz);
+      return { x: mx, y: my, z: mz };
     }
     case 'crown': {
       // Crown arch: X from 0 to pullLengthM, transverse arch parameterized by true unrolled arc-length uNorm in [0..1]
@@ -958,6 +957,50 @@ export function buildTunnelCrossSectionProfileMetric(
   }
 
   return { points: pts, isClosed, getRoofZAtY };
+}
+
+/**
+ * Returns the exact transverse Y coordinate of the tunnel's left or right wall
+ * at elevation `zVal` (in meters above invert floor).
+ * Matches `buildTunnelCrossSectionProfileMetric` exactly so wall traces hug curved
+ * horseshoe, modified-horseshoe, and circular walls without detaching in 3D.
+ */
+export function getTunnelWallYAtZ(
+  geom: TunnelSpatialGeometry,
+  side: 'left_wall' | 'right_wall',
+  zVal: number
+): number {
+  const w = Math.max(0.5, geom.widthM || 8.0);
+  const h = Math.max(0.5, geom.heightM || 6.5);
+  const shape = geom.tunnelShape || 'd_shaped';
+  const baseHw = Math.max(0.2, Math.min(h * 0.92, geom.wallHeightM || h * 0.55));
+  const wallH = Math.max(
+    0.2,
+    Math.min(h * 0.95, side === 'left_wall' ? geom.leftWallHeightM ?? baseHw : geom.rightWallHeightM ?? baseHw)
+  );
+  const z = Math.max(0, Math.min(wallH, zVal));
+
+  if (shape === 'circular') {
+    const rx = w / 2;
+    const ry = h / 2;
+    const norm = Math.max(-1, Math.min(1, (z - ry) / Math.max(0.1, ry)));
+    const dx = rx * Math.sqrt(Math.max(0, 1 - norm * norm));
+    return side === 'left_wall' ? Math.max(0, rx - dx) : Math.min(w, rx + dx);
+  }
+
+  if (shape === 'horseshoe' || shape === 'modified_horseshoe') {
+    const inset = shape === 'horseshoe' ? Math.min(0.45, w * 0.06) : Math.min(0.22, w * 0.03);
+    const ctrlOffset = shape === 'horseshoe' ? Math.min(0.16, w * 0.015) : Math.min(0.08, w * 0.008);
+    // In buildTunnelCrossSectionProfileMetric, Z(t) for both walls is linear: Z = t * wallH (since control z = wallH * 0.5)
+    const t = Math.max(0, Math.min(1, z / wallH));
+    const mt = 1 - t;
+    if (side === 'left_wall') {
+      return Math.max(0, mt * mt * inset + 2 * mt * t * -ctrlOffset);
+    }
+    return Math.min(w, mt * mt * (w - inset) + 2 * mt * t * (w + ctrlOffset) + t * t * w);
+  }
+
+  return side === 'left_wall' ? 0 : w;
 }
 
 /**
@@ -1375,51 +1418,166 @@ export function calculatePlaneSurfaceIntersections(
     totalM += len;
   }
 
-  // 2. LEFT WALL (Y = 0)
+  // Helper to solve exact plane intersection with a curved or straight tunnel sidewall y = y(z)
+  const solveSideWallIntersection = (
+    side: 'left_wall' | 'right_wall',
+    wallH: number
+  ): SurfaceIntersectionSegment | undefined => {
+    const shape = geom.tunnelShape || 'd_shaped';
+    const isCurvedWall =
+      shape === 'horseshoe' || shape === 'modified_horseshoe' || shape === 'circular';
+
+    if (!isCurvedWall) {
+      const yFixed = side === 'left_wall' ? 0 : geom.widthM;
+      const wallC = b * yFixed + d;
+      const clip = clipLineToRect(a, c, wallC, 0, geom.pullLengthM, 0, wallH);
+      if (!clip) return undefined;
+      const len = Math.hypot(clip.p2.x - clip.p1.x, clip.p2.y - clip.p1.y);
+      totalM += len;
+      return {
+        panel: side,
+        p1: clip.p1,
+        p2: clip.p2,
+        lengthM: Number(len.toFixed(2)),
+        isObserved: sourcePanel === side,
+        isInferredContinuation: sourcePanel !== side,
+        curvedPoints3D: [
+          { x: clip.p1.x, y: yFixed, z: clip.p1.y },
+          { x: clip.p2.x, y: yFixed, z: clip.p2.y },
+        ],
+      };
+    }
+
+    // Curved sidewall: evaluate f(x, z) = a*x + b*y(z) + c*z + d = 0 using exact Marching Squares / sampling
+    const pullL = Math.max(0.5, geom.pullLengthM || 3.0);
+    const nZ = 48;
+    const pts3D: Vec3D[] = [];
+    const segs3D: Vec3D[][] = [];
+    let current: Vec3D[] = [];
+
+    if (Math.abs(a) > 1e-6) {
+      const sampleAt = (z: number) => {
+        const y = getTunnelWallYAtZ(geom, side, z);
+        const x = -(b * y + c * z + d) / a;
+        return { x, y, z };
+      };
+      const samples = Array.from({ length: nZ + 1 }, (_, i) => sampleAt((i / nZ) * wallH));
+      for (let i = 0; i < nZ; i++) {
+        const p0 = samples[i];
+        const p1 = samples[i + 1];
+        const dx = p1.x - p0.x;
+        let t0 = 0;
+        let t1 = 1;
+        if (Math.abs(dx) < 1e-9) {
+          if (p0.x < -1e-4 || p0.x > pullL + 1e-4) {
+            if (current.length >= 2) segs3D.push(current);
+            current = [];
+            continue;
+          }
+        } else {
+          const tx0 = (0 - p0.x) / dx;
+          const tx1 = (pullL - p0.x) / dx;
+          t0 = Math.max(t0, Math.min(tx0, tx1));
+          t1 = Math.min(t1, Math.max(tx0, tx1));
+          if (t0 > t1 + 1e-9) {
+            if (current.length >= 2) segs3D.push(current);
+            current = [];
+            continue;
+          }
+        }
+        const zA = p0.z + t0 * (p1.z - p0.z);
+        const ptA: Vec3D = {
+          x: Number(Math.max(0, Math.min(pullL, p0.x + t0 * dx)).toFixed(3)),
+          y: Number(getTunnelWallYAtZ(geom, side, zA).toFixed(3)),
+          z: Number(zA.toFixed(3)),
+        };
+        const zB = p0.z + t1 * (p1.z - p0.z);
+        const ptB: Vec3D = {
+          x: Number(Math.max(0, Math.min(pullL, p0.x + t1 * dx)).toFixed(3)),
+          y: Number(getTunnelWallYAtZ(geom, side, zB).toFixed(3)),
+          z: Number(zB.toFixed(3)),
+        };
+        if (current.length === 0) {
+          current.push(ptA, ptB);
+        } else {
+          const last = current[current.length - 1];
+          if (Math.hypot(last.x - ptA.x, last.y - ptA.y, last.z - ptA.z) > 1e-2) {
+            if (current.length >= 2) segs3D.push(current);
+            current = [ptA, ptB];
+          } else {
+            current.push(ptB);
+          }
+        }
+        if (t1 < 1 - 1e-5) {
+          if (current.length >= 2) segs3D.push(current);
+          current = [];
+        }
+      }
+      if (current.length >= 2) segs3D.push(current);
+    } else {
+      // Plane nearly parallel to X-axis (a ≈ 0): find root(s) of b*y(z) + c*z + d = 0
+      for (let i = 0; i < nZ; i++) {
+        const z0 = (i / nZ) * wallH;
+        const z1 = ((i + 1) / nZ) * wallH;
+        const f0 = b * getTunnelWallYAtZ(geom, side, z0) + c * z0 + d;
+        const f1 = b * getTunnelWallYAtZ(geom, side, z1) + c * z1 + d;
+        if (f0 * f1 <= 0 && Math.abs(f1 - f0) > 1e-9) {
+          const t = Math.max(0, Math.min(1, -f0 / (f1 - f0)));
+          const zHit = z0 + t * (z1 - z0);
+          const yHit = getTunnelWallYAtZ(geom, side, zHit);
+          segs3D.push([
+            { x: 0, y: Number(yHit.toFixed(3)), z: Number(zHit.toFixed(3)) },
+            { x: pullL, y: Number(yHit.toFixed(3)), z: Number(zHit.toFixed(3)) },
+          ]);
+        }
+      }
+    }
+
+    if (segs3D.length === 0) return undefined;
+    const chainLen = (ch: Vec3D[]) => {
+      let s = 0;
+      for (let i = 0; i < ch.length - 1; i++) {
+        s += Math.hypot(ch[i + 1].x - ch[i].x, ch[i + 1].y - ch[i].y, ch[i + 1].z - ch[i].z);
+      }
+      return s;
+    };
+    segs3D.sort((ca, cb) => chainLen(cb) - chainLen(ca));
+    pts3D.push(...segs3D[0]);
+    const totalLen = segs3D.reduce((acc, ch) => acc + chainLen(ch), 0);
+    if (totalLen < 0.04 || pts3D.length < 2) return undefined;
+    totalM += totalLen;
+
+    const primary2D = pts3D.map((p) => ({ x: p.x, y: p.z }));
+    const secondary = segs3D.slice(1).map((ch) => ({
+      points2D: ch.map((p) => ({ x: p.x, y: p.z })),
+      points3D: ch,
+    }));
+
+    return {
+      panel: side,
+      p1: primary2D[0],
+      p2: primary2D[primary2D.length - 1],
+      lengthM: Number(totalLen.toFixed(2)),
+      isObserved: sourcePanel === side,
+      isInferredContinuation: sourcePanel !== side,
+      curvedPoints: primary2D,
+      curvedPoints3D: pts3D,
+      secondaryCurvedSegments: secondary.length > 0 ? secondary : undefined,
+    };
+  };
+
+  // 2. LEFT WALL
   let leftSeg: SurfaceIntersectionSegment | undefined;
   if (geom.hasLeftWall !== false) {
     const leftH = geom.leftWallHeightM || geom.wallHeightM;
-    const leftClip = clipLineToRect(a, c, d, 0, geom.pullLengthM, 0, leftH);
-    if (leftClip) {
-      const len = Math.hypot(leftClip.p2.x - leftClip.p1.x, leftClip.p2.y - leftClip.p1.y);
-      leftSeg = {
-        panel: 'left_wall',
-        p1: leftClip.p1,
-        p2: leftClip.p2,
-        lengthM: Number(len.toFixed(2)),
-        isObserved: sourcePanel === 'left_wall',
-        isInferredContinuation: sourcePanel !== 'left_wall',
-        curvedPoints3D: [
-          { x: leftClip.p1.x, y: 0, z: leftClip.p1.y },
-          { x: leftClip.p2.x, y: 0, z: leftClip.p2.y },
-        ],
-      };
-      totalM += len;
-    }
+    leftSeg = solveSideWallIntersection('left_wall', leftH);
   }
 
-  // 3. RIGHT WALL (Y = widthM)
+  // 3. RIGHT WALL
   let rightSeg: SurfaceIntersectionSegment | undefined;
   if (geom.hasRightWall !== false) {
     const rightH = geom.rightWallHeightM || geom.wallHeightM;
-    const rightC = b * geom.widthM + d;
-    const rightClip = clipLineToRect(a, c, rightC, 0, geom.pullLengthM, 0, rightH);
-    if (rightClip) {
-      const len = Math.hypot(rightClip.p2.x - rightClip.p1.x, rightClip.p2.y - rightClip.p1.y);
-      rightSeg = {
-        panel: 'right_wall',
-        p1: rightClip.p1,
-        p2: rightClip.p2,
-        lengthM: Number(len.toFixed(2)),
-        isObserved: sourcePanel === 'right_wall',
-        isInferredContinuation: sourcePanel !== 'right_wall',
-        curvedPoints3D: [
-          { x: rightClip.p1.x, y: geom.widthM, z: rightClip.p1.y },
-          { x: rightClip.p2.x, y: geom.widthM, z: rightClip.p2.y },
-        ],
-      };
-      totalM += len;
-    }
+    rightSeg = solveSideWallIntersection('right_wall', rightH);
   }
 
   // 4. CROWN ARCH (Curved Vault Surface Z = Z_arch(Y), or flat Berm/Floor in Surface Mapping)
@@ -2281,6 +2439,8 @@ export function pointToTunnel3DMetric(
   const pullL = geom.pullLengthM || 3.0;
   const quadrantArcM = Number(((Math.PI * D) / 4).toFixed(2));
 
+  const leftWallH = Math.max(0.5, geom.leftWallHeightM ?? geom.wallHeightM ?? (geom.heightM || 6.5) * 0.55);
+  const rightWallH = Math.max(0.5, geom.rightWallHeightM ?? geom.wallHeightM ?? (geom.heightM || 6.5) * 0.55);
   let panelW = geom.widthM || 8.0;
   let panelH = geom.heightM || 6.5;
   if (isVertShaft) {
@@ -2292,11 +2452,14 @@ export function pointToTunnel3DMetric(
       panelH = pullL;
     }
   } else if (panel === 'crown') {
-    panelW = geom.widthM || 8.0;
+    panelW = computeRoofArchArcLengthTable(geom).totalArcM;
     panelH = geom.pullLengthM || 3.0;
-  } else if (panel === 'left_wall' || panel === 'right_wall') {
+  } else if (panel === 'left_wall') {
     panelW = geom.pullLengthM || 3.0;
-    panelH = geom.wallHeightM || 3.8;
+    panelH = leftWallH;
+  } else if (panel === 'right_wall') {
+    panelW = geom.pullLengthM || 3.0;
+    panelH = rightWallH;
   }
   const maxBoxW = 845;
   const maxBoxH = 810;
@@ -2343,17 +2506,21 @@ export function pointToTunnel3DMetric(
       };
     }
     case 'left_wall': {
+      const mx = Math.max(0, Math.min(geom.pullLengthM || 3.0, uNorm * (geom.pullLengthM || 3.0)));
+      const mz = Math.max(0.05, Math.min(leftWallH, (1 - vNorm) * leftWallH));
       return {
-        x: Math.max(0, Math.min(geom.pullLengthM || 3.0, uNorm * (geom.pullLengthM || 3.0))),
-        y: 0,
-        z: Math.max(0.05, Math.min(geom.wallHeightM || 3.8, (1 - vNorm) * (geom.wallHeightM || 3.8))),
+        x: mx,
+        y: getTunnelWallYAtZ(geom, 'left_wall', mz),
+        z: mz,
       };
     }
     case 'right_wall': {
+      const mx = Math.max(0, Math.min(geom.pullLengthM || 3.0, (1 - uNorm) * (geom.pullLengthM || 3.0)));
+      const mz = Math.max(0.05, Math.min(rightWallH, (1 - vNorm) * rightWallH));
       return {
-        x: Math.max(0, Math.min(geom.pullLengthM || 3.0, (1 - uNorm) * (geom.pullLengthM || 3.0))),
-        y: geom.widthM || 8.0,
-        z: Math.max(0.05, Math.min(geom.wallHeightM || 3.8, (1 - vNorm) * (geom.wallHeightM || 3.8))),
+        x: mx,
+        y: getTunnelWallYAtZ(geom, 'right_wall', mz),
+        z: mz,
       };
     }
     case 'crown': {
@@ -2450,12 +2617,8 @@ export function constructPlaneFromTraceHinge(
     }
 
     // Recompute true arch roof elevation at midPoint.y so the horizontal strike axis is anchored on the crown arch:
-    const w = geom.widthM || 8.0;
-    const cx = w / 2;
-    const hw = geom.wallHeightM || ((geom.heightM || 6.5) * 0.55);
-    const archRise = Math.max(0.5, (geom.heightM || 6.5) - hw);
-    const normDy = Math.max(-1, Math.min(1, (midPoint.y - cx) / Math.max(0.1, w / 2)));
-    midPoint.z = Number((hw + archRise * Math.sqrt(Math.max(0, 1 - normDy * normDy))).toFixed(3));
+    const roofProfile = buildTunnelCrossSectionProfileMetric(geom);
+    midPoint.z = Number(roofProfile.getRoofZAtY(midPoint.y).toFixed(3));
 
     const halfLen = traceLen / 2;
     traceStartPt = {
@@ -2901,12 +3064,8 @@ export function constructTraceAnchoredPlaneFromOrientation(
     uy = dy / horizMetricLen;
     uz = 0;
 
-    const w = geom.widthM || 8.0;
-    const cx = w / 2;
-    const hw = geom.wallHeightM || (geom.heightM || 6.5) * 0.55;
-    const archRise = Math.max(0.5, (geom.heightM || 6.5) - hw);
-    const normDy = Math.max(-1, Math.min(1, (midPoint.y - cx) / Math.max(0.1, w / 2)));
-    midPoint.z = Number((hw + archRise * Math.sqrt(Math.max(0, 1 - normDy * normDy))).toFixed(3));
+    const roofProfile = buildTunnelCrossSectionProfileMetric(geom);
+    midPoint.z = Number(roofProfile.getRoofZAtY(midPoint.y).toFixed(3));
 
     traceStartPt = {
       x: Number(p1.x.toFixed(3)),
@@ -3342,6 +3501,8 @@ export function tunnel3DMetricToCanvasPoint(
   const pullL = geom.pullLengthM || 3.0;
   const quadrantArcM = Number(((Math.PI * D) / 4).toFixed(2));
 
+  const leftWallH = Math.max(0.5, geom.leftWallHeightM ?? geom.wallHeightM ?? (geom.heightM || 6.5) * 0.55);
+  const rightWallH = Math.max(0.5, geom.rightWallHeightM ?? geom.wallHeightM ?? (geom.heightM || 6.5) * 0.55);
   let panelW = geom.widthM || 8.0;
   let panelH = geom.heightM || 6.5;
   if (isVertShaft) {
@@ -3353,11 +3514,14 @@ export function tunnel3DMetricToCanvasPoint(
       panelH = pullL;
     }
   } else if (panel === 'crown') {
-    panelW = geom.widthM || 8.0;
+    panelW = computeRoofArchArcLengthTable(geom).totalArcM;
     panelH = geom.pullLengthM || 3.0;
-  } else if (panel === 'left_wall' || panel === 'right_wall') {
+  } else if (panel === 'left_wall') {
     panelW = geom.pullLengthM || 3.0;
-    panelH = geom.wallHeightM || 4.0;
+    panelH = leftWallH;
+  } else if (panel === 'right_wall') {
+    panelW = geom.pullLengthM || 3.0;
+    panelH = rightWallH;
   }
 
   const maxBoxW = 845;
@@ -3400,10 +3564,10 @@ export function tunnel3DMetricToCanvasPoint(
     vNorm = Math.max(0.004, Math.min(0.996, 1 - pt3D.z / Math.max(0.5, geom.heightM || 6.5)));
   } else if (panel === 'left_wall') {
     uNorm = Math.max(0.004, Math.min(0.996, pt3D.x / Math.max(0.5, geom.pullLengthM || 3.0)));
-    vNorm = Math.max(0.004, Math.min(0.996, 1 - pt3D.z / Math.max(0.5, geom.wallHeightM || 4.0)));
+    vNorm = Math.max(0.004, Math.min(0.996, 1 - pt3D.z / leftWallH));
   } else if (panel === 'right_wall') {
     uNorm = Math.max(0.004, Math.min(0.996, 1 - pt3D.x / Math.max(0.5, geom.pullLengthM || 3.0)));
-    vNorm = Math.max(0.004, Math.min(0.996, 1 - pt3D.z / Math.max(0.5, geom.wallHeightM || 4.0)));
+    vNorm = Math.max(0.004, Math.min(0.996, 1 - pt3D.z / rightWallH));
   }
 
   return {
@@ -3450,8 +3614,8 @@ export function constructCurvedCrownPlaneAndTrace(
   const last3D = drawnCurve3D[drawnCurve3D.length - 1];
   const midX = (first3D.x + last3D.x) / 2;
   const midY = (first3D.y + last3D.y) / 2;
-  const normDy0 = Math.max(-1, Math.min(1, (midY - w / 2) / (w / 2)));
-  const archZ0 = hw + archRise * Math.sqrt(Math.max(0, 1 - normDy0 * normDy0));
+  const roofProfile = buildTunnelCrossSectionProfileMetric(geom);
+  const archZ0 = roofProfile.getRoofZAtY(midY);
   const anchor3D: Vec3D = {
     x: Number(midX.toFixed(3)),
     y: Number(midY.toFixed(3)),
@@ -3493,8 +3657,7 @@ export function constructCurvedCrownPlaneAndTrace(
     const baseX = first3D.x + t * (last3D.x - first3D.x);
     const baseY = first3D.y + t * (last3D.y - first3D.y);
 
-    const normDyBase = Math.max(-1, Math.min(1, (baseY - w / 2) / (w / 2)));
-    const zAtBase = hw + archRise * Math.sqrt(Math.max(0, 1 - normDyBase * normDyBase));
+    const zAtBase = roofProfile.getRoofZAtY(baseY);
     const transDrop = Math.max(0, archZ0 - zAtBase);
     const vaultDrop = archRise * 0.28 * (1 - tau * tau);
 
@@ -3503,8 +3666,7 @@ export function constructCurvedCrownPlaneAndTrace(
 
     const cx = Math.max(0.04, Math.min(pullL - 0.04, baseX + dipDirX * archCurveOffset));
     const cy = Math.max(0.06, Math.min(w - 0.06, baseY + dipDirY * archCurveOffset));
-    const normDy = Math.max(-1, Math.min(1, (cy - w / 2) / (w / 2)));
-    const cz = hw + archRise * Math.sqrt(Math.max(0, 1 - normDy * normDy));
+    const cz = roofProfile.getRoofZAtY(cy);
 
     const pt3: Vec3D = {
       x: Number(cx.toFixed(3)),
@@ -4266,28 +4428,54 @@ export function buildPanelProjectedCutPolylines(params: {
   }
 
   if (inter.leftWall && inter.leftWall.lengthM > 0.04 && panelBoxes.left_wall) {
-    const line3D = sampleLinear3D(
-      { x: inter.leftWall.p1.x, y: 0, z: inter.leftWall.p1.y },
-      { x: inter.leftWall.p2.x, y: 0, z: inter.leftWall.p2.y }
-    );
-    const clipped = clip3DChainByTracedRadius(line3D);
-    if (clipped.length > 0) {
-      out.left_wall = clipped.map((ch) =>
-        ch.map((p3) => tunnel3DMetricToPanelBoxPoint(p3, 'left_wall', geom, panelBoxes))
-      );
+    const rawChains: Vec3D[][] =
+      inter.leftWall.curvedPoints3D && inter.leftWall.curvedPoints3D.length >= 2
+        ? [inter.leftWall.curvedPoints3D]
+        : [
+            sampleLinear3D(
+              { x: inter.leftWall.p1.x, y: 0, z: inter.leftWall.p1.y },
+              { x: inter.leftWall.p2.x, y: 0, z: inter.leftWall.p2.y }
+            ),
+          ];
+    if (inter.leftWall.secondaryCurvedSegments) {
+      for (const sec of inter.leftWall.secondaryCurvedSegments) {
+        if (sec.points3D && sec.points3D.length >= 2) rawChains.push(sec.points3D);
+      }
+    }
+    const polys: FieldPoint2D[][] = [];
+    for (const ch of rawChains) {
+      for (const subCh of clip3DChainByTracedRadius(ch)) {
+        polys.push(subCh.map((p3) => tunnel3DMetricToPanelBoxPoint(p3, 'left_wall', geom, panelBoxes)));
+      }
+    }
+    if (polys.length > 0) {
+      out.left_wall = polys;
     }
   }
 
   if (inter.rightWall && inter.rightWall.lengthM > 0.04 && panelBoxes.right_wall) {
-    const line3D = sampleLinear3D(
-      { x: inter.rightWall.p1.x, y: w, z: inter.rightWall.p1.y },
-      { x: inter.rightWall.p2.x, y: w, z: inter.rightWall.p2.y }
-    );
-    const clipped = clip3DChainByTracedRadius(line3D);
-    if (clipped.length > 0) {
-      out.right_wall = clipped.map((ch) =>
-        ch.map((p3) => tunnel3DMetricToPanelBoxPoint(p3, 'right_wall', geom, panelBoxes))
-      );
+    const rawChains: Vec3D[][] =
+      inter.rightWall.curvedPoints3D && inter.rightWall.curvedPoints3D.length >= 2
+        ? [inter.rightWall.curvedPoints3D]
+        : [
+            sampleLinear3D(
+              { x: inter.rightWall.p1.x, y: w, z: inter.rightWall.p1.y },
+              { x: inter.rightWall.p2.x, y: w, z: inter.rightWall.p2.y }
+            ),
+          ];
+    if (inter.rightWall.secondaryCurvedSegments) {
+      for (const sec of inter.rightWall.secondaryCurvedSegments) {
+        if (sec.points3D && sec.points3D.length >= 2) rawChains.push(sec.points3D);
+      }
+    }
+    const polys: FieldPoint2D[][] = [];
+    for (const ch of rawChains) {
+      for (const subCh of clip3DChainByTracedRadius(ch)) {
+        polys.push(subCh.map((p3) => tunnel3DMetricToPanelBoxPoint(p3, 'right_wall', geom, panelBoxes)));
+      }
+    }
+    if (polys.length > 0) {
+      out.right_wall = polys;
     }
   }
 

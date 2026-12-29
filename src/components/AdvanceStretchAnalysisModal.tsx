@@ -30,7 +30,7 @@ import {
   normalizeAzimuth,
   TUNNEL_BRANCH_COLORS,
 } from '../engine/advanceTunnelStretchEngine';
-import { AdvanceStretch3DViewport } from './AdvanceStretch3DViewport';
+import { AdvanceStretch3DViewport, PickedTunnelPoint } from './AdvanceStretch3DViewport';
 import { AdvanceStretch2DView } from './AdvanceStretch2DView';
 import { AdvanceStretchA3ReportModal } from './AdvanceStretchA3ReportModal';
 
@@ -88,6 +88,7 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
     () => state.tunnels[0]?.id || 'tunnel-main'
   );
   const [focusedJointId, setFocusedJointId] = useState<string | null>(null);
+  const [pickedPoint, setPickedPoint] = useState<PickedTunnelPoint | null>(null);
   const [statusNotice, setStatusNotice] = useState<string>('');
 
   // Keep active tunnel valid
@@ -151,6 +152,10 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
     const dip = parseFloat(draftDip);
     const dd = parseFloat(draftDipDir);
     if (!Number.isFinite(ch) || !Number.isFinite(dip) || !Number.isFinite(dd)) return null;
+    const activePicked =
+      pickedPoint && pickedPoint.tunnelId === (draftHostId || network[0].branch.id)
+        ? pickedPoint
+        : null;
     return {
       id: '__draft__',
       label: draftLabel.trim() || `J${state.joints.length + 1}`,
@@ -160,6 +165,10 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
       dipDeg: Math.max(0, Math.min(90, dip)),
       dipDirectionDeg: normalizeAzimuth(dd),
       anchorPoint: draftAnchor,
+      customAnchorWorldPos: activePicked ? activePicked.worldPos : undefined,
+      customAnchorLabel: activePicked
+        ? `Picked ${activePicked.zone.replace('_', ' ')} (u=${activePicked.uPerimeter.toFixed(1)}m)`
+        : undefined,
       extendToOtherTunnels: draftExtend,
       targetTunnelIds: draftTargets,
       color: draftColor,
@@ -181,6 +190,7 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
     draftTargets,
     draftColor,
     draftNotes,
+    pickedPoint,
     state.joints.length,
   ]);
 
@@ -308,6 +318,18 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
     });
   };
 
+  const handlePickTunnelPoint = (pt: PickedTunnelPoint) => {
+    setPickedPoint(pt);
+    setDraftHostId(pt.tunnelId);
+    setActiveTunnelId(pt.tunnelId);
+    setDraftCh(pt.rd.toFixed(2));
+    setDraftAnchor(pt.suggestedAnchor);
+    setRailTab('JOINTS');
+    setStatusNotice(
+      `Picked ${pt.tunnelName} · RD ${pt.rd.toFixed(2)}m · ${pt.zone.replace('_', ' ')} (E ${pt.worldPos.x.toFixed(1)}, N ${pt.worldPos.y.toFixed(1)}, Z ${pt.worldPos.z.toFixed(1)}m)`
+    );
+  };
+
   // Joint commit / OK & Add Next
   const handleCommitJoint = () => {
     const ch = parseFloat(draftCh);
@@ -319,6 +341,7 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
     }
 
     const hostId = draftHostId || state.tunnels[0].id;
+    const activePicked = pickedPoint && pickedPoint.tunnelId === hostId ? pickedPoint : null;
     const newJoint: AdvanceJointPlane = {
       id: editingJointId || makeId('joint'),
       label: draftLabel.trim() || `J${state.joints.length + 1}`,
@@ -328,6 +351,10 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
       dipDeg: Math.max(0, Math.min(90, dip)),
       dipDirectionDeg: normalizeAzimuth(dd),
       anchorPoint: draftAnchor,
+      customAnchorWorldPos: activePicked ? activePicked.worldPos : undefined,
+      customAnchorLabel: activePicked
+        ? `Picked ${activePicked.zone.replace('_', ' ')} (u=${activePicked.uPerimeter.toFixed(1)}m)`
+        : undefined,
       extendToOtherTunnels: draftExtend,
       targetTunnelIds: draftExtend ? draftTargets : [],
       color: draftColor,
@@ -346,6 +373,7 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
     });
 
     setFocusedJointId(newJoint.id);
+    setPickedPoint(null);
     setStatusNotice(
       editingJointId
         ? `Updated ${newJoint.label} (${newJoint.dipDeg}°/${newJoint.dipDirectionDeg}°).`
@@ -373,6 +401,7 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
     setDraftExtend(j.extendToOtherTunnels);
     setDraftTargets(j.targetTunnelIds || []);
     setDraftNotes(j.notes || '');
+    setPickedPoint(null);
     setRailTab('JOINTS');
     setFocusedJointId(j.id);
   };
@@ -1033,6 +1062,35 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
                   </label>
                 </div>
 
+                {pickedPoint && (
+                  <div className="px-2.5 py-2 rounded-md bg-rose-950/60 border border-rose-500/50 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-rose-200 truncate">
+                        3D Point Locked · {pickedPoint.tunnelName}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPickedPoint(null)}
+                        className="text-[10px] font-semibold text-rose-200 hover:text-white underline cursor-pointer shrink-0"
+                      >
+                        Clear picked point
+                      </button>
+                    </div>
+                    <div className="text-[10.5px] font-mono tabular-nums text-rose-100">
+                      RD {pickedPoint.rd.toFixed(2)}m · {pickedPoint.zone.replace('_', ' ')} · u={pickedPoint.uPerimeter.toFixed(1)}m
+                    </div>
+                    <div className="text-[10px] font-mono tabular-nums text-rose-200/80">
+                      E {pickedPoint.worldPos.x.toFixed(2)} · N {pickedPoint.worldPos.y.toFixed(2)} · Z {pickedPoint.worldPos.z.toFixed(2)}m
+                    </div>
+                  </div>
+                )}
+
+                {!pickedPoint && (
+                  <div className="px-2.5 py-1.5 rounded-md bg-slate-950/80 border border-slate-800 text-[10.5px] text-slate-400">
+                    Click any point on the 3D tunnel shell to inspect RD details and lock the exact joint plane location.
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-2">
                   <label className="col-span-2 space-y-0.5">
                     <span className="text-[10px] text-slate-400">Host Tunnel</span>
@@ -1041,6 +1099,7 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
                       onChange={(e) => {
                         setDraftHostId(e.target.value);
                         setActiveTunnelId(e.target.value);
+                        setPickedPoint(null);
                       }}
                       className="w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-xs text-white"
                     >
@@ -1073,7 +1132,10 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
                       type="number"
                       step="0.5"
                       value={draftCh}
-                      onChange={(e) => setDraftCh(e.target.value)}
+                      onChange={(e) => {
+                        setDraftCh(e.target.value);
+                        setPickedPoint(null);
+                      }}
                       className="w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-xs font-mono tabular-nums text-white"
                     />
                   </label>
@@ -1081,7 +1143,10 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
                     <span className="text-[10px] text-slate-400">Anchor Point</span>
                     <select
                       value={draftAnchor}
-                      onChange={(e) => setDraftAnchor(e.target.value as JointAnchorPoint)}
+                      onChange={(e) => {
+                        setDraftAnchor(e.target.value as JointAnchorPoint);
+                        setPickedPoint(null);
+                      }}
                       className="w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-xs text-white"
                     >
                       {ANCHOR_OPTIONS.map((o) => (
@@ -1309,7 +1374,7 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
                         </div>
 
                         <div className="text-[10.5px] font-mono tabular-nums text-slate-400">
-                          {hc?.hostTunnelName} @ Ch {je.joint.chainageRd.toFixed(1)}m ({formatAnchorLabel(je.joint.anchorPoint)})
+                          {hc?.hostTunnelName} @ Ch {je.joint.chainageRd.toFixed(1)}m ({je.joint.customAnchorLabel || formatAnchorLabel(je.joint.anchorPoint)})
                         </div>
 
                         {hc && (
@@ -1350,6 +1415,8 @@ export const AdvanceStretchAnalysisModal: React.FC<AdvanceStretchAnalysisModalPr
               draftJointEval={draftJointEval}
               focusedJointId={focusedJointId}
               activeTunnelId={activeTunnelId}
+              pickedPoint={pickedPoint}
+              onPickTunnelPoint={handlePickTunnelPoint}
               onSelectJoint={setFocusedJointId}
             />
           ) : (

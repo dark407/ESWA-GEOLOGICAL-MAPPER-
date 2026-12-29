@@ -1,5 +1,5 @@
 import type express from 'express';
-import type { AuthenticatedRequest } from './firebaseAuthMiddleware';
+import type { AuthenticatedRequest } from './firebaseAuthMiddleware.ts';
 
 export interface LicensingStoreShape {
   access_requests: Record<string, Record<string, unknown>>;

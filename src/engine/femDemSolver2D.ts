@@ -98,6 +98,9 @@ export interface FemStageSolution {
   nodeFos: Float64Array;
   elemSigma1Mpa: Float64Array;
   elemSigma3Mpa: Float64Array;
+  elemSigmaXMpa: Float64Array;
+  elemSigmaYMpa: Float64Array;
+  elemTauXYMpa: Float64Array;
   elemSigmaThetaMpa: Float64Array;
   elemSigmaRadialMpa: Float64Array;
   elemTauMaxMpa: Float64Array;
@@ -562,6 +565,72 @@ export function buildConformalTunnelMesh(params: {
 }
 
 /**
+ * Evaluates 2D triangular FEM mesh quality (Jacobian sign, aspect ratio, far-field boundary ratio)
+ * per tunnel-fem-modeling verification requirements.
+ */
+export function evaluateTunnelMeshQuality(mesh: TunnelMeshDomain): {
+  nodeCount: number;
+  elementCount: number;
+  invertedCount: number;
+  minTriangleAreaM2: number;
+  maxAspectRatio: number;
+  meanAspectRatio: number;
+  farFieldRatioD: number;
+  meetsFarFieldCriterion: boolean;
+} {
+  let invertedCount = 0;
+  let minArea = Infinity;
+  let maxAspect = 0;
+  let sumAspect = 0;
+
+  let perimMinX = Infinity;
+  let perimMaxX = -Infinity;
+  let perimMinY = Infinity;
+  let perimMaxY = -Infinity;
+  for (const pt of mesh.perimeterMeters) {
+    if (pt.x < perimMinX) perimMinX = pt.x;
+    if (pt.x > perimMaxX) perimMaxX = pt.x;
+    if (pt.y < perimMinY) perimMinY = pt.y;
+    if (pt.y > perimMaxY) perimMaxY = pt.y;
+  }
+  const tunnelDimD = Math.max(0.5, perimMaxX - perimMinX, perimMaxY - perimMinY);
+  const farFieldHalf = Math.min(mesh.domHalfW, mesh.domTopY, mesh.domBotY);
+  const farFieldRatioD = Number((farFieldHalf / tunnelDimD).toFixed(2));
+
+  for (const el of mesh.elements) {
+    const [i0, i1, i2] = el.nodeIndices;
+    const n0 = mesh.nodes[i0];
+    const n1 = mesh.nodes[i1];
+    const n2 = mesh.nodes[i2];
+    const twoA = (n1.xM - n0.xM) * (n2.yM - n0.yM) - (n2.xM - n0.xM) * (n1.yM - n0.yM);
+    if (twoA <= 0) invertedCount++;
+    const area = Math.abs(twoA) * 0.5;
+    if (area < minArea) minArea = area;
+
+    const a = Math.hypot(n1.xM - n0.xM, n1.yM - n0.yM);
+    const b = Math.hypot(n2.xM - n1.xM, n2.yM - n1.yM);
+    const c = Math.hypot(n0.xM - n2.xM, n0.yM - n2.yM);
+    const s = 0.5 * (a + b + c);
+    const inRadius = area / Math.max(1e-12, s);
+    const circumRadius = (a * b * c) / Math.max(1e-12, 4 * area);
+    const aspectRatio = circumRadius / Math.max(1e-12, 2 * inRadius); // 1.0 = equilateral
+    if (aspectRatio > maxAspect) maxAspect = aspectRatio;
+    sumAspect += aspectRatio;
+  }
+
+  return {
+    nodeCount: mesh.nodes.length,
+    elementCount: mesh.elements.length,
+    invertedCount,
+    minTriangleAreaM2: Number((Number.isFinite(minArea) ? minArea : 0).toFixed(6)),
+    maxAspectRatio: Number(maxAspect.toFixed(2)),
+    meanAspectRatio: Number((sumAspect / Math.max(1, mesh.elements.length)).toFixed(2)),
+    farFieldRatioD,
+    meetsFarFieldCriterion: farFieldRatioD >= 5.0,
+  };
+}
+
+/**
  * Solves a symmetric positive-definite linear system Ax = b stored in sparse map rows
  * via Jacobi-Preconditioned Conjugate Gradient (PCG).
  */
@@ -752,6 +821,7 @@ export function solveFemPlaneStrain2D(params: {
     }
   }
 
+  const PORE_PRESSURE_FACTOR = 0.45;
   // Excavation unloading force vector {F_exc} in MN per meter out-of-plane
   const fExc = new Float64Array(nDof);
   for (const edge of mesh.boundaryEdges) {
@@ -786,8 +856,8 @@ export function solveFemPlaneStrain2D(params: {
       if (onClosedSide) edgeActiveMult = 0.25;
     }
 
-    const effSigX = Math.max(0.02, (edgeSigmaX + uwMpa * 0.45 - supportTractionMpa) * edgeActiveMult);
-    const effSigY = Math.max(0.02, (edgeSigmaY + uwMpa * 0.45 - supportTractionMpa) * edgeActiveMult);
+    const effSigX = Math.max(0.02, (edgeSigmaX + uwMpa * PORE_PRESSURE_FACTOR - supportTractionMpa) * edgeActiveMult);
+    const effSigY = Math.max(0.02, (edgeSigmaY + uwMpa * PORE_PRESSURE_FACTOR - supportTractionMpa) * edgeActiveMult);
 
     const tx = effSigX * edge.nxIntoVoid;
     const ty = effSigY * edge.nyIntoVoid;
@@ -808,6 +878,9 @@ export function solveFemPlaneStrain2D(params: {
 
   const elemSigma1 = new Float64Array(nElem);
   const elemSigma3 = new Float64Array(nElem);
+  const elemSigmaX = new Float64Array(nElem);
+  const elemSigmaY = new Float64Array(nElem);
+  const elemTauXY = new Float64Array(nElem);
   const elemSigmaTheta = new Float64Array(nElem);
   const elemSigmaRadial = new Float64Array(nElem);
   const elemTauMax = new Float64Array(nElem);
@@ -1021,7 +1094,7 @@ export function solveFemPlaneStrain2D(params: {
       const gammaMax = Math.sqrt(Math.pow(epsX - epsY, 2) + gamXY * gamXY);
 
       // Non-linear Generalized Hoek-Brown (2002) or Mohr-Coulomb Failure Criterion
-      const effS3 = Math.max(0, s3 - uwMpa * 0.4);
+      const effS3 = Math.max(0, s3 - uwMpa * PORE_PRESSURE_FACTOR);
       let strengthCap: number;
       let tensileLimitMpa: number;
       if (
@@ -1054,6 +1127,9 @@ export function solveFemPlaneStrain2D(params: {
 
       elemSigma1[e] = Number(s1.toFixed(2));
       elemSigma3[e] = Number(s3.toFixed(2));
+      elemSigmaX[e] = Number(sx.toFixed(3));
+      elemSigmaY[e] = Number(sy.toFixed(3));
+      elemTauXY[e] = Number(txy.toFixed(3));
       elemSigmaTheta[e] = Number(Math.max(0.02, Math.abs(sigTheta)).toFixed(2));
       elemSigmaRadial[e] = Number(Math.max(0, sigR).toFixed(2));
       elemTauMax[e] = Number(radiusStress.toFixed(2));
@@ -1192,6 +1268,9 @@ export function solveFemPlaneStrain2D(params: {
     nodeFos,
     elemSigma1Mpa: elemSigma1,
     elemSigma3Mpa: elemSigma3,
+    elemSigmaXMpa: elemSigmaX,
+    elemSigmaYMpa: elemSigmaY,
+    elemTauXYMpa: elemTauXY,
     elemSigmaThetaMpa: elemSigmaTheta,
     elemSigmaRadialMpa: elemSigmaRadial,
     elemTauMaxMpa: elemTauMax,

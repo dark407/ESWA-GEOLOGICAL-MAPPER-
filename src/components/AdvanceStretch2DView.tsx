@@ -68,24 +68,27 @@ export const NetworkPlanSvg: React.FC<{
     };
   }, [network, height]);
 
-  const bg = printMode ? '#FFFFFF' : '#0F172A';
-  const gridCol = printMode ? '#E2E8F0' : '#1E293B';
-  const inkCol = printMode ? '#0F172A' : '#E2E8F0';
-  const mutedCol = printMode ? '#475569' : '#94A3B8';
+  const bg = '#FFFFFF';
+  const gridCol = '#E2E8F0';
+  const borderCol = '#334155';
+  const inkCol = '#0F172A';
+  const mutedCol = '#475569';
 
-  const eTicks = 5;
+  const eTicks = 6;
   const nTicks = 4;
 
   return (
     <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto block" style={{ backgroundColor: bg }}>
+      {/* Drafting frame */}
+      <rect x={pad - 12} y={pad - 14} width={width - pad * 2 + 24} height={height - pad * 2 + 24} fill="#FCFDFF" stroke={borderCol} strokeWidth={1.2} />
       {/* Coordinate grid */}
       {Array.from({ length: eTicks + 1 }).map((_, i) => {
         const eVal = minE + ((maxE - minE) * i) / eTicks;
         const x = toX(eVal);
         return (
           <g key={`e-${i}`}>
-            <line x1={x} y1={pad - 12} x2={x} y2={height - pad + 8} stroke={gridCol} strokeWidth={1} />
-            <text x={x} y={height - 10} textAnchor="middle" fill={mutedCol} fontSize={9.5} fontFamily="monospace">
+            <line x1={x} y1={pad - 14} x2={x} y2={height - pad + 10} stroke={gridCol} strokeWidth={0.9} />
+            <text x={x} y={height - 10} textAnchor="middle" fill={mutedCol} fontSize={9.5} fontWeight={600} fontFamily="ui-monospace, monospace">
               {eVal.toFixed(0)}E
             </text>
           </g>
@@ -96,8 +99,8 @@ export const NetworkPlanSvg: React.FC<{
         const y = toY(nVal);
         return (
           <g key={`n-${i}`}>
-            <line x1={pad - 12} y1={y} x2={width - pad + 12} y2={y} stroke={gridCol} strokeWidth={1} />
-            <text x={6} y={y + 3} fill={mutedCol} fontSize={9.5} fontFamily="monospace">
+            <line x1={pad - 12} y1={y} x2={width - pad + 12} y2={y} stroke={gridCol} strokeWidth={0.9} />
+            <text x={pad - 16} y={y + 3} textAnchor="end" fill={mutedCol} fontSize={9} fontWeight={600} fontFamily="ui-monospace, monospace">
               {nVal.toFixed(0)}N
             </text>
           </g>
@@ -128,36 +131,39 @@ export const NetworkPlanSvg: React.FC<{
               <polygon
                 points={`${leftWall} ${rightWall}`}
                 fill={built.branch.color}
-                fillOpacity={printMode ? 0.16 : 0.25}
-                stroke={printMode ? '#334155' : '#94A3B8'}
-                strokeWidth={1.25}
+                fillOpacity={0.14}
+                stroke="#334155"
+                strokeWidth={1.35}
               />
               <polyline
                 points={centerLine}
                 fill="none"
                 stroke={built.branch.color}
-                strokeWidth={1.2}
+                strokeWidth={1.25}
                 strokeDasharray="6 4"
               />
               {/* Start / End labels */}
               <text
                 x={toX(startS.pos.x)}
-                y={toY(startS.pos.y) - 8}
+                y={toY(startS.pos.y) - 9}
                 fill={inkCol}
                 fontSize={9}
                 fontWeight={700}
                 textAnchor="middle"
-                fontFamily="monospace"
+                fontFamily="ui-monospace, monospace"
+                style={{ paintOrder: 'stroke', stroke: '#FFFFFF', strokeWidth: 3 }}
               >
                 {built.branch.name} (Ch {built.startRd.toFixed(0)})
               </text>
               <text
                 x={toX(endS.pos.x)}
-                y={toY(endS.pos.y) + 12}
+                y={toY(endS.pos.y) + 13}
                 fill={mutedCol}
                 fontSize={8.5}
+                fontWeight={600}
                 textAnchor="middle"
-                fontFamily="monospace"
+                fontFamily="ui-monospace, monospace"
+                style={{ paintOrder: 'stroke', stroke: '#FFFFFF', strokeWidth: 3 }}
               >
                 Ch {built.endRd.toFixed(0)}m
               </text>
@@ -226,20 +232,25 @@ export const NetworkPlanSvg: React.FC<{
                 strokeDasharray={je.joint.extendToOtherTunnels ? '5 3' : '2 2'}
                 opacity={isFocused ? 0.95 : 0.55}
               />
-              {/* Exact intersection footprints on each crossed tunnel */}
+              {/* Exact watertight intersection traces on each crossed tunnel */}
               {je.crossings.map((c) => {
-                if (c.planPoints.length < 2) return null;
-                const pts = c.planPoints.map((p) => `${toX(p.e).toFixed(1)},${toY(p.n).toFixed(1)}`).join(' ');
+                if (c.crossingSegments.length === 0) return null;
                 return (
-                  <polygon
-                    key={`${je.joint.id}-${c.tunnelId}`}
-                    points={pts}
-                    fill={je.joint.color}
-                    fillOpacity={isFocused ? 0.38 : 0.22}
-                    stroke={je.joint.color}
-                    strokeWidth={isFocused ? 2.2 : 1.4}
-                    strokeDasharray={c.isExtended ? '4 2' : undefined}
-                  />
+                  <g key={`${je.joint.id}-${c.tunnelId}`}>
+                    {c.crossingSegments.map((seg, si) => (
+                      <line
+                        key={si}
+                        x1={toX(seg.p1.x)}
+                        y1={toY(seg.p1.y)}
+                        x2={toX(seg.p2.x)}
+                        y2={toY(seg.p2.y)}
+                        stroke={je.joint.color}
+                        strokeWidth={isFocused ? 2.6 : 1.9}
+                        strokeDasharray={c.isExtended ? '5 3' : undefined}
+                        strokeLinecap="round"
+                      />
+                    ))}
+                  </g>
                 );
               })}
               <circle
@@ -256,7 +267,8 @@ export const NetworkPlanSvg: React.FC<{
                 fill={je.joint.color}
                 fontSize={9}
                 fontWeight={700}
-                fontFamily="monospace"
+                fontFamily="ui-monospace, monospace"
+                style={{ paintOrder: 'stroke', stroke: '#FFFFFF', strokeWidth: 3 }}
               >
                 {je.joint.label} ({je.joint.dipDeg}°/{je.joint.dipDirectionDeg}°)
               </text>
@@ -265,10 +277,11 @@ export const NetworkPlanSvg: React.FC<{
         })}
 
       {/* North arrow */}
-      <g transform={`translate(${width - 34}, 30)`}>
-        <line x1={0} y1={16} x2={0} y2={-10} stroke={inkCol} strokeWidth={1.6} />
-        <polygon points="0,-14 -4,-6 4,-6" fill={inkCol} />
-        <text x={0} y={26} textAnchor="middle" fill={inkCol} fontSize={9.5} fontWeight={700} fontFamily="monospace">
+      <g transform={`translate(${width - 36}, 32)`}>
+        <circle cx={0} cy={2} r={18} fill="#FFFFFF" stroke="#CBD5E1" strokeWidth={1} />
+        <line x1={0} y1={14} x2={0} y2={-8} stroke={inkCol} strokeWidth={1.6} />
+        <polygon points="0,-13 -4,-5 4,-5" fill="#0F172A" />
+        <text x={0} y={18} textAnchor="middle" fill={inkCol} fontSize={8} fontWeight={800} fontFamily="ui-monospace, monospace">
           N
         </text>
       </g>
@@ -314,18 +327,18 @@ export const TunnelProfileSvg: React.FC<{
     return { minRd: sRd, maxRd: eRd, minZ: mnZ, maxZ: mxZ, rdToX: rX, zToY: zY };
   }, [built, height]);
 
-  const bg = printMode ? '#FFFFFF' : '#0F172A';
-  const gridCol = printMode ? '#E2E8F0' : '#1E293B';
-  const inkCol = printMode ? '#0F172A' : '#E2E8F0';
-  const mutedCol = printMode ? '#475569' : '#94A3B8';
+  const bg = '#FFFFFF';
+  const gridCol = '#E2E8F0';
+  const inkCol = '#0F172A';
+  const mutedCol = '#475569';
 
   const halfH = built.section.heightM / 2;
   const crownPts = built.samples
-    .map((s) => `${rdToX(s.rd).toFixed(1)},${zToY(s.pos.z + halfH).toFixed(1)}`)
+    .map((s) => `${rdToX(s.rd).toFixed(1)},${zToY(s.pos.z + s.up.z * halfH).toFixed(1)}`)
     .join(' ');
   const invertPts = [...built.samples]
     .reverse()
-    .map((s) => `${rdToX(s.rd).toFixed(1)},${zToY(s.pos.z - halfH).toFixed(1)}`)
+    .map((s) => `${rdToX(s.rd).toFixed(1)},${zToY(s.pos.z - s.up.z * halfH).toFixed(1)}`)
     .join(' ');
   const axisPts = built.samples
     .map((s) => `${rdToX(s.rd).toFixed(1)},${zToY(s.pos.z).toFixed(1)}`)
@@ -335,7 +348,7 @@ export const TunnelProfileSvg: React.FC<{
     .filter((je) => je.joint.visible)
     .flatMap((je) =>
       je.crossings
-        .filter((c) => c.tunnelId === built.branch.id && c.profilePoints.length >= 1)
+        .filter((c) => c.tunnelId === built.branch.id && (c.crossingSegments.length > 0 || c.profilePoints.length >= 1))
         .map((c) => ({ je, c }))
     );
 
@@ -344,13 +357,14 @@ export const TunnelProfileSvg: React.FC<{
 
   return (
     <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto block" style={{ backgroundColor: bg }}>
+      <rect x={padL} y={padT} width={width - padL - padR} height={height - padT - padB} fill="#FCFDFF" stroke="#334155" strokeWidth={1.1} />
       {Array.from({ length: rdTicks + 1 }).map((_, i) => {
         const rd = minRd + ((maxRd - minRd) * i) / rdTicks;
         const x = rdToX(rd);
         return (
           <g key={`rd-${i}`}>
-            <line x1={x} y1={padT} x2={x} y2={height - padB} stroke={gridCol} strokeWidth={1} />
-            <text x={x} y={height - 10} textAnchor="middle" fill={mutedCol} fontSize={9.5} fontFamily="monospace">
+            <line x1={x} y1={padT} x2={x} y2={height - padB} stroke={gridCol} strokeWidth={0.9} />
+            <text x={x} y={height - 10} textAnchor="middle" fill={mutedCol} fontSize={9.5} fontWeight={600} fontFamily="ui-monospace, monospace">
               Ch {rd.toFixed(0)}m
             </text>
           </g>
@@ -361,8 +375,8 @@ export const TunnelProfileSvg: React.FC<{
         const y = zToY(z);
         return (
           <g key={`z-${i}`}>
-            <line x1={padL} y1={y} x2={width - padR} y2={y} stroke={gridCol} strokeWidth={1} />
-            <text x={padL - 6} y={y + 3} textAnchor="end" fill={mutedCol} fontSize={9} fontFamily="monospace">
+            <line x1={padL} y1={y} x2={width - padR} y2={y} stroke={gridCol} strokeWidth={0.9} />
+            <text x={padL - 7} y={y + 3} textAnchor="end" fill={mutedCol} fontSize={9} fontWeight={600} fontFamily="ui-monospace, monospace">
               {z.toFixed(1)}m
             </text>
           </g>
@@ -373,11 +387,11 @@ export const TunnelProfileSvg: React.FC<{
       <polygon
         points={`${crownPts} ${invertPts}`}
         fill={built.branch.color}
-        fillOpacity={printMode ? 0.14 : 0.22}
+        fillOpacity={0.14}
         stroke={inkCol}
-        strokeWidth={1.3}
+        strokeWidth={1.35}
       />
-      <polyline points={axisPts} fill="none" stroke={mutedCol} strokeWidth={1} strokeDasharray="5 4" />
+      <polyline points={axisPts} fill="none" stroke="#0284C7" strokeWidth={1.0} strokeDasharray="6 4" />
 
       {/* Bend markers */}
       {built.bends.map((b) => (
@@ -425,38 +439,48 @@ export const TunnelProfileSvg: React.FC<{
         FACE Ch {built.branch.currentFaceRd.toFixed(1)}m
       </text>
 
-      {/* Joint crossing lines */}
+      {/* Joint crossing lines (exact Marching-Quads 3D segments projected to Chainage vs Elevation) */}
       {relevantCrossings.map(({ je, c }) => {
         const isFocused = focusedJointId === je.joint.id;
-        const pts = c.profilePoints
-          .map((p) => `${rdToX(p.rd).toFixed(1)},${zToY(p.elev).toFixed(1)}`)
-          .join(' ');
-        const midPt = c.profilePoints[Math.floor(c.profilePoints.length / 2)];
+        const midSeg = c.crossingSegments[Math.floor(c.crossingSegments.length / 2)];
+        const labelX = midSeg
+          ? rdToX((midSeg.rd1 + midSeg.rd2) / 2)
+          : rdToX(c.profilePoints[0]?.rd || built.startRd);
+        const labelY = midSeg
+          ? zToY((midSeg.p1.z + midSeg.p2.z) / 2)
+          : zToY(c.profilePoints[0]?.elev || 0);
         return (
           <g
             key={`${je.joint.id}-${c.tunnelId}`}
             onClick={() => onSelectJoint?.(je.joint.id)}
             style={{ cursor: onSelectJoint ? 'pointer' : 'default' }}
           >
-            {c.profilePoints.length >= 2 ? (
-              <polyline
-                points={pts}
-                fill="none"
-                stroke={je.joint.color}
-                strokeWidth={isFocused ? 3 : 2}
-                strokeDasharray={c.isExtended ? '6 3' : undefined}
-              />
+            {c.crossingSegments.length > 0 ? (
+              c.crossingSegments.map((seg, si) => (
+                <line
+                  key={si}
+                  x1={rdToX(seg.rd1)}
+                  y1={zToY(seg.p1.z)}
+                  x2={rdToX(seg.rd2)}
+                  y2={zToY(seg.p2.z)}
+                  stroke={je.joint.color}
+                  strokeWidth={isFocused ? 2.6 : 1.9}
+                  strokeDasharray={c.isExtended ? '6 3' : undefined}
+                  strokeLinecap="round"
+                />
+              ))
             ) : (
-              <circle cx={rdToX(midPt.rd)} cy={zToY(midPt.elev)} r={4} fill={je.joint.color} />
+              <circle cx={labelX} cy={labelY} r={4} fill={je.joint.color} />
             )}
             <text
-              x={rdToX(midPt.rd)}
-              y={Math.max(padT + 14, zToY(midPt.elev) - 8)}
+              x={labelX}
+              y={Math.max(padT + 14, labelY - 8)}
               textAnchor="middle"
               fill={je.joint.color}
               fontSize={9}
               fontWeight={700}
-              fontFamily="monospace"
+              fontFamily="ui-monospace, monospace"
+              style={{ paintOrder: 'stroke', stroke: '#FFFFFF', strokeWidth: 3 }}
             >
               {je.joint.label}
               {c.isExtended ? ' (ext)' : ''}
@@ -492,16 +516,16 @@ export const TunnelUnrolledStripSvg: React.FC<{
   const rdToX = (rd: number) => padL + ((rd - startRd) / (endRd - startRd)) * plotW;
   const uToY = (u: number) => padT + (u / totalP) * plotH;
 
-  const bg = printMode ? '#FFFFFF' : '#0F172A';
-  const gridCol = printMode ? '#CBD5E1' : '#1E293B';
-  const inkCol = printMode ? '#0F172A' : '#E2E8F0';
-  const mutedCol = printMode ? '#475569' : '#94A3B8';
+  const bg = '#FFFFFF';
+  const gridCol = '#CBD5E1';
+  const inkCol = '#0F172A';
+  const mutedCol = '#475569';
 
-  const zones: Array<{ label: string; u0: number; u1: number; fill: string }> = [
-    { label: 'LEFT WALL', u0: 0, u1: section.leftWallEndU, fill: printMode ? '#F8FAFC' : '#0F172A' },
-    { label: 'CROWN / ARCH', u0: section.leftWallEndU, u1: section.crownEndU, fill: printMode ? '#F1F5F9' : '#131C31' },
-    { label: 'RIGHT WALL', u0: section.crownEndU, u1: section.rightWallEndU, fill: printMode ? '#F8FAFC' : '#0F172A' },
-    { label: 'INVERT', u0: section.rightWallEndU, u1: totalP, fill: printMode ? '#E2E8F0' : '#0B1220' },
+  const zones: Array<{ label: string; sub: string; u0: number; u1: number; fill: string }> = [
+    { label: 'LEFT WALL', sub: `${section.leftWallEndU.toFixed(1)}m`, u0: 0, u1: section.leftWallEndU, fill: '#F8FAFC' },
+    { label: 'CROWN / ARCH', sub: `${(section.crownEndU - section.leftWallEndU).toFixed(1)}m`, u0: section.leftWallEndU, u1: section.crownEndU, fill: '#EFF6FF' },
+    { label: 'RIGHT WALL', sub: `${(section.rightWallEndU - section.crownEndU).toFixed(1)}m`, u0: section.crownEndU, u1: section.rightWallEndU, fill: '#F8FAFC' },
+    { label: 'INVERT', sub: `${(totalP - section.rightWallEndU).toFixed(1)}m`, u0: section.rightWallEndU, u1: totalP, fill: '#F1F5F9' },
   ];
 
   const relevantCrossings = evaluatedJoints
@@ -513,6 +537,7 @@ export const TunnelUnrolledStripSvg: React.FC<{
     );
 
   const rdTicks = 10;
+  const crownClY = uToY((section.leftWallEndU + section.crownEndU) / 2);
 
   return (
     <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto block" style={{ backgroundColor: bg }}>
@@ -526,18 +551,36 @@ export const TunnelUnrolledStripSvg: React.FC<{
             <line x1={padL} y1={y0} x2={width - padR} y2={y0} stroke={gridCol} strokeWidth={1} strokeDasharray="4 3" />
             <text
               x={padL - 8}
-              y={(y0 + y1) / 2 + 3}
+              y={(y0 + y1) / 2}
               textAnchor="end"
-              fill={mutedCol}
+              fill={inkCol}
               fontSize={8.5}
               fontWeight={700}
-              fontFamily="monospace"
+              fontFamily="ui-monospace, monospace"
             >
               {z.label}
+            </text>
+            <text
+              x={padL - 8}
+              y={(y0 + y1) / 2 + 10}
+              textAnchor="end"
+              fill={mutedCol}
+              fontSize={7.5}
+              fontFamily="ui-monospace, monospace"
+            >
+              ({z.sub})
             </text>
           </g>
         );
       })}
+
+      {/* Springline (L-SPL / R-SPL) & Crown Centerline (CL) reference lines */}
+      <line x1={padL} y1={uToY(section.leftWallEndU)} x2={width - padR} y2={uToY(section.leftWallEndU)} stroke="#D97706" strokeWidth={1.15} strokeDasharray="6 3" opacity={0.85} />
+      <line x1={padL} y1={uToY(section.crownEndU)} x2={width - padR} y2={uToY(section.crownEndU)} stroke="#D97706" strokeWidth={1.15} strokeDasharray="6 3" opacity={0.85} />
+      <line x1={padL} y1={crownClY} x2={width - padR} y2={crownClY} stroke="#0284C7" strokeWidth={1} strokeDasharray="8 4" opacity={0.75} />
+      <text x={width - padR + 3} y={uToY(section.leftWallEndU) + 3} fill="#B45309" fontSize={7} fontWeight={700} fontFamily="ui-monospace, monospace">L-SPL</text>
+      <text x={width - padR + 3} y={crownClY + 3} fill="#0284C7" fontSize={7} fontWeight={700} fontFamily="ui-monospace, monospace">CL</text>
+      <text x={width - padR + 3} y={uToY(section.crownEndU) + 3} fill="#B45309" fontSize={7} fontWeight={700} fontFamily="ui-monospace, monospace">R-SPL</text>
 
       {/* Ahead-of-face subtle shading */}
       <rect
@@ -546,11 +589,11 @@ export const TunnelUnrolledStripSvg: React.FC<{
         width={Math.max(0, width - padR - rdToX(built.branch.currentFaceRd))}
         height={plotH}
         fill="#F59E0B"
-        fillOpacity={printMode ? 0.06 : 0.07}
+        fillOpacity={0.07}
       />
 
       {/* Outer border */}
-      <rect x={padL} y={padT} width={plotW} height={plotH} fill="none" stroke={inkCol} strokeWidth={1.2} />
+      <rect x={padL} y={padT} width={plotW} height={plotH} fill="none" stroke={inkCol} strokeWidth={1.3} />
 
       {/* Chainage grid ticks */}
       {Array.from({ length: rdTicks + 1 }).map((_, i) => {
@@ -558,8 +601,8 @@ export const TunnelUnrolledStripSvg: React.FC<{
         const x = rdToX(rd);
         return (
           <g key={`u-rd-${i}`}>
-            <line x1={x} y1={padT} x2={x} y2={padT + plotH} stroke={gridCol} strokeWidth={0.8} strokeOpacity={0.7} />
-            <text x={x} y={height - 10} textAnchor="middle" fill={mutedCol} fontSize={9.5} fontFamily="monospace">
+            <line x1={x} y1={padT} x2={x} y2={padT + plotH} stroke={gridCol} strokeWidth={0.85} strokeOpacity={0.8} />
+            <text x={x} y={height - 10} textAnchor="middle" fill={mutedCol} fontSize={9.5} fontWeight={600} fontFamily="ui-monospace, monospace">
               {rd.toFixed(0)}m
             </text>
           </g>
@@ -643,7 +686,8 @@ export const TunnelUnrolledStripSvg: React.FC<{
                 fill={je.joint.color}
                 fontSize={9}
                 fontWeight={700}
-                fontFamily="monospace"
+                fontFamily="ui-monospace, monospace"
+                style={{ paintOrder: 'stroke', stroke: '#FFFFFF', strokeWidth: 3 }}
               >
                 {je.joint.label} ({c.dipDeg}°/{c.dipDirectionDeg}°{c.isExtended ? ` · from ${c.hostTunnelName}` : ''})
               </text>
@@ -677,7 +721,7 @@ export const AdvanceStretch2DView: React.FC<AdvanceStretch2DViewProps> = ({
 
   if (!selectedTunnel) {
     return (
-      <div className="p-8 text-center text-sm text-slate-400">
+      <div className="p-8 text-center text-sm text-slate-600 bg-white">
         Build a tunnel stretch first to view the 2D Plan, Longitudinal Profile, and Unrolled Strip.
       </div>
     );
@@ -686,11 +730,11 @@ export const AdvanceStretch2DView: React.FC<AdvanceStretch2DViewProps> = ({
   const tunnelsToPlot = !forcedTunnelId && stackAll ? network.filter((b) => b.branch.visible) : [selectedTunnel];
 
   return (
-    <div className={printMode ? 'space-y-3' : 'h-full overflow-y-auto bg-slate-950 p-4 space-y-4'}>
+    <div className={printMode ? 'space-y-3 bg-white' : 'h-full overflow-y-auto bg-white p-4 space-y-4'}>
       {!printMode && (
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-medium text-slate-400 mr-1">Profile / Unrolled Tunnel:</span>
+            <span className="text-xs font-semibold text-slate-600 mr-1">Profile / Unrolled Tunnel:</span>
             {network.map((b) => (
               <button
                 key={b.branch.id}
@@ -699,10 +743,10 @@ export const AdvanceStretch2DView: React.FC<AdvanceStretch2DViewProps> = ({
                   setStackAll(false);
                   onSelectTunnel(b.branch.id);
                 }}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap border ${
                   !stackAll && b.branch.id === selectedTunnel.branch.id
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                 }`}
               >
                 {b.branch.name}
@@ -712,25 +756,41 @@ export const AdvanceStretch2DView: React.FC<AdvanceStretch2DViewProps> = ({
               <button
                 type="button"
                 onClick={() => setStackAll((p) => !p)}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                  stackAll ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap border ${
+                  stackAll
+                    ? 'bg-amber-500 text-slate-950 border-amber-600'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                 }`}
               >
                 All Tunnels Stacked
               </button>
             )}
           </div>
-          <div className="text-[11px] font-mono text-slate-400">
-            Solid = Host joint · Dashed = Extended from intersecting tunnel
+          <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-600">
+            <span className="flex items-center gap-1">
+              <span className="inline-block w-4 h-0.5 bg-slate-800" /> Host Joint
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="inline-block w-4 h-0 border-t-2 border-dashed border-slate-700" /> Extended
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="inline-block w-4 h-0 border-t-2 border-dashed border-amber-600" /> L/R-SPL
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="inline-block w-4 h-0 border-t-2 border-dashed border-sky-600" /> CL
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="inline-block w-4 h-0.5 bg-amber-500" /> Face
+            </span>
           </div>
         </div>
       )}
 
       {showPlan && (
-        <section className={`rounded-lg overflow-hidden ${printMode ? 'border border-slate-400' : 'border border-slate-800 bg-slate-900'}`}>
-          <div className={`px-3 py-1.5 text-xs font-semibold flex items-center justify-between ${printMode ? 'bg-slate-100 text-slate-900 border-b border-slate-300' : 'text-slate-200 border-b border-slate-800'}`}>
-            <span>Plan View — Easting vs. Northing (Full Tunnel Network &amp; Extended Joint Strikes)</span>
-            <span className="font-mono text-[11px] text-slate-500">
+        <section className={`rounded-lg overflow-hidden bg-white ${printMode ? 'border border-slate-400' : 'border border-slate-300 shadow-sm'}`}>
+          <div className="px-3.5 py-2 text-xs font-semibold flex items-center justify-between bg-slate-50 text-slate-900 border-b border-slate-200">
+            <span className="tracking-tight">PLAN VIEW — Easting vs. Northing (Full Tunnel Network &amp; Joint Strikes)</span>
+            <span className="font-mono text-[11px] text-slate-600">
               {network.filter((b) => b.branch.visible).length} tunnel{network.length === 1 ? '' : 's'}
             </span>
           </div>
@@ -745,12 +805,12 @@ export const AdvanceStretch2DView: React.FC<AdvanceStretch2DViewProps> = ({
       )}
 
       {tunnelsToPlot.map((built) => (
-        <div key={built.branch.id} className="space-y-3">
+        <div key={built.branch.id} className="space-y-4">
           {showProfile && (
-            <section className={`rounded-lg overflow-hidden ${printMode ? 'border border-slate-400' : 'border border-slate-800 bg-slate-900'}`}>
-              <div className={`px-3 py-1.5 text-xs font-semibold flex items-center justify-between ${printMode ? 'bg-slate-100 text-slate-900 border-b border-slate-300' : 'text-slate-200 border-b border-slate-800'}`}>
-                <span>Longitudinal Profile — {built.branch.name} (Chainage vs. Elevation)</span>
-                <span className="font-mono text-[11px] text-slate-500">
+            <section className={`rounded-lg overflow-hidden bg-white ${printMode ? 'border border-slate-400' : 'border border-slate-300 shadow-sm'}`}>
+              <div className="px-3.5 py-2 text-xs font-semibold flex items-center justify-between bg-slate-50 text-slate-900 border-b border-slate-200">
+                <span className="tracking-tight">LONGITUDINAL PROFILE — {built.branch.name} (Chainage vs. Elevation)</span>
+                <span className="font-mono text-[11px] text-slate-600">
                   Ch {built.startRd.toFixed(1)}–{built.endRd.toFixed(1)}m · Face {built.branch.currentFaceRd.toFixed(1)}m
                 </span>
               </div>
@@ -765,10 +825,10 @@ export const AdvanceStretch2DView: React.FC<AdvanceStretch2DViewProps> = ({
           )}
 
           {showUnrolled && (
-            <section className={`rounded-lg overflow-hidden ${printMode ? 'border border-slate-400' : 'border border-slate-800 bg-slate-900'}`}>
-              <div className={`px-3 py-1.5 text-xs font-semibold flex items-center justify-between ${printMode ? 'bg-slate-100 text-slate-900 border-b border-slate-300' : 'text-slate-200 border-b border-slate-800'}`}>
-                <span>2D Unrolled Strip (Left Wall – Crown – Right Wall – Invert) — {built.branch.name}</span>
-                <span className="font-mono text-[11px] text-slate-500">
+            <section className={`rounded-lg overflow-hidden bg-white ${printMode ? 'border border-slate-400' : 'border border-slate-300 shadow-sm'}`}>
+              <div className="px-3.5 py-2 text-xs font-semibold flex items-center justify-between bg-slate-50 text-slate-900 border-b border-slate-200">
+                <span className="tracking-tight">2D UNROLLED STRIP (Left Wall – Crown – Right Wall – Invert) — {built.branch.name}</span>
+                <span className="font-mono text-[11px] text-slate-600">
                   {built.branch.shape} {built.branch.widthM.toFixed(1)}×{built.branch.heightM.toFixed(1)}m · Perim {built.section.totalPerimeterM.toFixed(1)}m
                 </span>
               </div>

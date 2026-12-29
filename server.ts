@@ -7,14 +7,14 @@ import dotenv from 'dotenv';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import { GoogleGenAI, Type } from '@google/genai';
-import { createMasterAuthHandlers } from './server/masterAuth';
+import { createMasterAuthHandlers } from './server/masterAuth.ts';
 import {
   createFirebaseAuthMiddleware,
   resolveAuthorizedEngineeringScope,
   type AuthenticatedRequest,
-} from './server/firebaseAuthMiddleware';
-import { createBindPcHandler, stripPasswordField } from './server/licensingBindPc';
-import { createApiCorsMiddleware, createRateLimiter } from './server/apiSecurity';
+} from './server/firebaseAuthMiddleware.ts';
+import { createBindPcHandler, stripPasswordField } from './server/licensingBindPc.ts';
+import { createApiCorsMiddleware, createRateLimiter } from './server/apiSecurity.ts';
 
 dotenv.config();
 

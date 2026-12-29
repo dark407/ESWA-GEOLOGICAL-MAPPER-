@@ -57,6 +57,8 @@ export interface AdvanceJointPlane {
   dipDeg: number; // 0..90
   dipDirectionDeg: number; // 0..360
   anchorPoint: JointAnchorPoint;
+  customAnchorWorldPos?: Vec3;
+  customAnchorLabel?: string;
   extendToOtherTunnels: boolean;
   targetTunnelIds: string[];
   color: string;
@@ -902,10 +904,13 @@ export function buildMultiTunnelNetwork(
 
 /** Resolves the exact 3D world position of a joint anchor point on its host tunnel */
 export function resolveJointWorldAnchor(
-  joint: Pick<AdvanceJointPlane, 'chainageRd' | 'anchorPoint'>,
+  joint: Pick<AdvanceJointPlane, 'chainageRd' | 'anchorPoint' | 'customAnchorWorldPos'>,
   host: BuiltTunnelBranch
 ): { pos: Vec3; sample: TunnelCenterlineSample } {
   const sample = sampleCenterlineAtRd(host.samples, joint.chainageRd);
+  if (joint.customAnchorWorldPos) {
+    return { pos: { ...joint.customAnchorWorldPos }, sample };
+  }
   const off = host.section.anchors[joint.anchorPoint] || host.section.anchors.AXIS;
   const pos = vecAdd(
     sample.pos,
@@ -946,10 +951,39 @@ export function computeJointTunnelIntersection(
 
   const signedDist = (p: Vec3) => vecDot(unitNormal, vecSub(p, anchorWorldPos));
 
-  // Track signed distances across consecutive station rings
+  // Exact watertight Marching-Quads across every (station ring slice, perimeter edge) cell.
+  // Eliminates all gaps on diagonal, curved, inclined, and sharp-mitered joint traces.
+  interface QuadHit {
+    rd: number;
+    u: number;
+    zone: TunnelSectionZone;
+    p: Vec3;
+  }
+
   let prevPts: Vec3[] | null = null;
   let prevDists: number[] | null = null;
   let prevSample: TunnelCenterlineSample | null = null;
+
+  const nudgeZero = (d: number) => (d === 0 ? 1e-9 : d);
+  const interpEdge = (
+    rdA: number, uA: number, zA: TunnelSectionZone, pA: Vec3, dA: number,
+    rdB: number, uB: number, zB: TunnelSectionZone, pB: Vec3, dB: number
+  ): QuadHit | null => {
+    const sa = nudgeZero(dA);
+    const sb = nudgeZero(dB);
+    if ((sa < 0 && sb < 0) || (sa > 0 && sb > 0)) return null;
+    const t = Math.max(0, Math.min(1, sa / (sa - sb)));
+    return {
+      rd: rdA + (rdB - rdA) * t,
+      u: uA + (uB - uA) * t,
+      zone: t < 0.5 ? zA : zB,
+      p: {
+        x: pA.x + (pB.x - pA.x) * t,
+        y: pA.y + (pB.y - pA.y) * t,
+        z: pA.z + (pB.z - pA.z) * t,
+      },
+    };
+  };
 
   for (let si = 0; si < samples.length; si++) {
     const s = samples[si];
@@ -965,92 +999,71 @@ export function computeJointTunnelIntersection(
       if (d > maxSignedDistM) maxSignedDistM = d;
     }
 
-    // Check circumferential edges within the ring (produces continuous cross-section trace)
-    for (let vi = 0; vi < nVerts; vi++) {
-      const vj = (vi + 1) % nVerts;
-      const da = dists[vi];
-      const db = dists[vj];
-      if ((da < 0 && db > 0) || (da > 0 && db < 0) || (Math.abs(da) < 1e-6 && Math.abs(db) > 1e-6)) {
-        const t = Math.abs(da - db) < 1e-12 ? 0.5 : da / (da - db);
-        const tc = Math.max(0, Math.min(1, t));
-        const pHit: Vec3 = {
-          x: pts[vi].x + (pts[vj].x - pts[vi].x) * tc,
-          y: pts[vi].y + (pts[vj].y - pts[vi].y) * tc,
-          z: pts[vi].z + (pts[vj].z - pts[vi].z) * tc,
-        };
+    if (prevDists && prevPts && prevSample && Math.abs(s.rd - prevSample.rd) > 1e-5) {
+      const rd0 = prevSample.rd;
+      const rd1 = s.rd;
+      for (let vi = 0; vi < nVerts; vi++) {
+        const vj = (vi + 1) % nVerts;
         const uA = verts[vi].uPerimeter;
         const uB = vj === 0 ? target.section.totalPerimeterM : verts[vj].uPerimeter;
-        const uHit = uA + (uB - uA) * tc;
-        const zHit = tc < 0.5 ? verts[vi].zone : verts[vj].zone;
-        zoneSet.add(zHit);
-        if (s.rd < minRd) minRd = s.rd;
-        if (s.rd > maxRd) maxRd = s.rd;
-        // Pair ring hit with longitudinal match from previous ring by finding nearest edge or storing single points
-        if (prevDists && prevPts && prevSample && Math.abs(s.rd - prevSample.rd) > 1e-5) {
-          const pda = prevDists[vi];
-          const pdb = prevDists[vj];
-          if ((pda < 0 && pdb > 0) || (pda > 0 && pdb < 0)) {
-            const pt = Math.max(0, Math.min(1, pda / (pda - pdb)));
-            const pPrevHit: Vec3 = {
-              x: prevPts[vi].x + (prevPts[vj].x - prevPts[vi].x) * pt,
-              y: prevPts[vi].y + (prevPts[vj].y - prevPts[vi].y) * pt,
-              z: prevPts[vi].z + (prevPts[vj].z - prevPts[vi].z) * pt,
-            };
-            const uPrevHit = uA + (uB - uA) * pt;
-            crossingSegments.push({
-              rd1: prevSample.rd,
-              u1: uPrevHit,
-              zone1: pt < 0.5 ? verts[vi].zone : verts[vj].zone,
-              rd2: s.rd,
-              u2: uHit,
-              zone2: zHit,
-              p1: pPrevHit,
-              p2: pHit,
-            });
-          }
-        }
-      }
-    }
+        const zA = verts[vi].zone;
+        const zB = verts[vj].zone;
 
-    // Check longitudinal edges between previous ring and current ring (catches flat / near-vertical planes cleanly!)
-    if (prevDists && prevPts && prevSample && Math.abs(s.rd - prevSample.rd) > 1e-5) {
-      for (let vi = 0; vi < nVerts; vi++) {
-        const dPrev = prevDists[vi];
-        const dCurr = dists[vi];
-        if ((dPrev < 0 && dCurr > 0) || (dPrev > 0 && dCurr < 0)) {
-          const t = Math.max(0, Math.min(1, dPrev / (dPrev - dCurr)));
-          const rdHit = prevSample.rd + (s.rd - prevSample.rd) * t;
-          const pHit: Vec3 = {
-            x: prevPts[vi].x + (pts[vi].x - prevPts[vi].x) * t,
-            y: prevPts[vi].y + (pts[vi].y - prevPts[vi].y) * t,
-            z: prevPts[vi].z + (pts[vi].z - prevPts[vi].z) * t,
-          };
-          zoneSet.add(verts[vi].zone);
-          if (rdHit < minRd) minRd = rdHit;
-          if (rdHit > maxRd) maxRd = rdHit;
-          // Connect across adjacent vertex if it also crossed longitudinally in this slice
-          const vj = (vi + 1) % nVerts;
-          const dPrevJ = prevDists[vj];
-          const dCurrJ = dists[vj];
-          if ((dPrevJ < 0 && dCurrJ > 0) || (dPrevJ > 0 && dCurrJ < 0)) {
-            const tj = Math.max(0, Math.min(1, dPrevJ / (dPrevJ - dCurrJ)));
-            const rdHitJ = prevSample.rd + (s.rd - prevSample.rd) * tj;
-            const pHitJ: Vec3 = {
-              x: prevPts[vj].x + (pts[vj].x - prevPts[vj].x) * tj,
-              y: prevPts[vj].y + (pts[vj].y - prevPts[vj].y) * tj,
-              z: prevPts[vj].z + (pts[vj].z - prevPts[vj].z) * tj,
-            };
-            const uJ = vj === 0 ? target.section.totalPerimeterM : verts[vj].uPerimeter;
-            crossingSegments.push({
-              rd1: rdHit,
-              u1: verts[vi].uPerimeter,
-              zone1: verts[vi].zone,
-              rd2: rdHitJ,
-              u2: uJ,
-              zone2: verts[vj].zone,
-              p1: pHit,
-              p2: pHitJ,
-            });
+        const d00 = prevDists[vi];
+        const d01 = prevDists[vj];
+        const d11 = dists[vj];
+        const d10 = dists[vi];
+
+        // Quick reject if all 4 corners are strictly on the same side of the plane
+        if (
+          (d00 > 0 && d01 > 0 && d11 > 0 && d10 > 0) ||
+          (d00 < 0 && d01 < 0 && d11 < 0 && d10 < 0)
+        ) {
+          continue;
+        }
+
+        const p00 = prevPts[vi];
+        const p01 = prevPts[vj];
+        const p11 = pts[vj];
+        const p10 = pts[vi];
+
+        const e0 = interpEdge(rd0, uA, zA, p00, d00, rd0, uB, zB, p01, d01); // prev circumferential
+        const e1 = interpEdge(rd0, uB, zB, p01, d01, rd1, uB, zB, p11, d11); // right longitudinal
+        const e2 = interpEdge(rd1, uB, zB, p11, d11, rd1, uA, zA, p10, d10); // curr circumferential
+        const e3 = interpEdge(rd1, uA, zA, p10, d10, rd0, uA, zA, p00, d00); // left longitudinal
+
+        const hits = [e0, e1, e2, e3].filter((h): h is QuadHit => h !== null);
+
+        const pushSeg = (h1: QuadHit, h2: QuadHit) => {
+          zoneSet.add(h1.zone);
+          zoneSet.add(h2.zone);
+          if (h1.rd < minRd) minRd = h1.rd;
+          if (h1.rd > maxRd) maxRd = h1.rd;
+          if (h2.rd < minRd) minRd = h2.rd;
+          if (h2.rd > maxRd) maxRd = h2.rd;
+          crossingSegments.push({
+            rd1: h1.rd,
+            u1: h1.u,
+            zone1: h1.zone,
+            rd2: h2.rd,
+            u2: h2.u,
+            zone2: h2.zone,
+            p1: h1.p,
+            p2: h2.p,
+          });
+        };
+
+        if (hits.length === 2) {
+          pushSeg(hits[0], hits[1]);
+        } else if (hits.length === 4 && e0 && e1 && e2 && e3) {
+          // Asymptotic decider for saddle quad
+          const centerD = (d00 + d01 + d11 + d10) * 0.25;
+          if ((d00 > 0) === (centerD > 0)) {
+            pushSeg(e0, e1);
+            pushSeg(e2, e3);
+          } else {
+            pushSeg(e0, e3);
+            pushSeg(e1, e2);
           }
         }
       }
@@ -1307,7 +1320,7 @@ export function generateSolvedSumCalculation(
       number: '3',
       title: 'World Anchor Point & Plane Equation',
       formula: 'p₀ = p(s₀) + oᵣ·r + oᵤ·u   |   d(p) = n · (p − p₀) = 0',
-      substitution: `Host: ${host.branch.name}, Ch s₀ = ${fmt2(joint.chainageRd)} m, Anchor: ${formatAnchorLabel(joint.anchorPoint)}`,
+      substitution: `Host: ${host.branch.name}, Ch s₀ = ${fmt2(joint.chainageRd)} m, Anchor: ${joint.customAnchorLabel || formatAnchorLabel(joint.anchorPoint)}`,
       result: `p₀ = (${fmt2(p0.x)} E, ${fmt2(p0.y)} N, ${fmt2(p0.z)} Z) m`,
       note: 'Every point on the joint plane satisfies n · (p − p₀) = 0.',
     },
@@ -1368,7 +1381,7 @@ export function generateSolvedSumCalculation(
     jointLabel: joint.label,
     jointSet: joint.jointSet,
     hostTunnelName: host.branch.name,
-    anchorLabel: formatAnchorLabel(joint.anchorPoint),
+    anchorLabel: joint.customAnchorLabel || formatAnchorLabel(joint.anchorPoint),
     bendExampleLabel: bendRef
       ? `${bendRef.bendMode === 'SMOOTH' ? 'Smooth Circular Arc' : 'Sharp Miter'} (Δψ ${fmt2(bendRef.deflectionAngleDeg)}°)`
       : 'Straight Alignment',

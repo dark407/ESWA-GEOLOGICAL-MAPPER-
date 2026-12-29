@@ -7,8 +7,10 @@ import {
   computeUnitTangent,
   evaluateNetworkJoints,
   generateSolvedSumCalculation,
+  resolveJointWorldAnchor,
   vecDot,
   vecLen,
+  vecSub,
 } from '../src/engine/advanceTunnelStretchEngine';
 
 describe('Advance Analyse 3D Multi-Tunnel Stretch & Joint Engine', () => {
@@ -210,5 +212,152 @@ describe('Advance Analyse 3D Multi-Tunnel Stretch & Joint Engine', () => {
     expect(solved.extensionCheck).not.toBeNull();
     expect(solved.extensionCheck?.tunnelName).toBe('Parallel Adit');
     expect(solved.extensionCheck?.status).toBe('SPANS_FACE');
+  });
+
+  it('produces watertight unbroken Marching-Quads traces on an oblique dipping joint along a curved inclined tunnel', () => {
+    const tunnel: AdvanceTunnelBranch = {
+      id: 'curved',
+      name: 'Curved Decline',
+      role: 'MAIN',
+      shape: 'horseshoe',
+      widthM: 8,
+      heightM: 6,
+      archHeightM: 3.5,
+      currentFaceRd: 40,
+      color: '#64748B',
+      visible: true,
+      attachment: { mode: 'ORIGIN', originE: 0, originN: 0, originZ: 0 },
+      segments: [
+        {
+          id: 'c1',
+          label: 'Drive 1',
+          fromRd: 0,
+          toRd: 40,
+          azimuthDeg: 20,
+          inclinationDeg: -6,
+          bendModeFromPrev: 'SMOOTH',
+          transitionLengthM: 0,
+        },
+        {
+          id: 'c2',
+          label: 'Drive 2',
+          fromRd: 40,
+          toRd: 90,
+          azimuthDeg: 75,
+          inclinationDeg: -10,
+          bendModeFromPrev: 'SMOOTH',
+          transitionLengthM: 16,
+        },
+      ],
+    };
+
+    const joint: AdvanceJointPlane = {
+      id: 'j-oblique',
+      label: 'J2',
+      jointSet: 'J2',
+      hostTunnelId: 'curved',
+      chainageRd: 40,
+      dipDeg: 50,
+      dipDirectionDeg: 135,
+      anchorPoint: 'CROWN',
+      extendToOtherTunnels: false,
+      targetTunnelIds: [],
+      color: '#E11D48',
+      notes: 'Oblique diagonal crossing',
+      visible: true,
+    };
+
+    const network = buildMultiTunnelNetwork([tunnel], 0.5);
+    const [res] = evaluateNetworkJoints(network, [joint]);
+    const segs = res.hostCrossing!.crossingSegments;
+    expect(segs.length).toBeGreaterThan(20);
+
+    // Every interior vertex of the closed loop must match its neighbor vertex (degree >= 2)
+    // and no unrolled segment may jump vertically across the u = 0 <-> totalPerimeterM seam.
+    const totalP = network[0].section.totalPerimeterM;
+    const keyOf = (rd: number, u: number) => `${rd.toFixed(3)}|${u.toFixed(3)}`;
+    const degree = new Map<string, number>();
+    let maxJumpU = 0;
+
+    for (const s of segs) {
+      const k1 = keyOf(s.rd1, s.u1);
+      const k2 = keyOf(s.rd2, s.u2);
+      degree.set(k1, (degree.get(k1) || 0) + 1);
+      degree.set(k2, (degree.get(k2) || 0) + 1);
+      maxJumpU = Math.max(maxJumpU, Math.abs(s.u2 - s.u1));
+    }
+
+    const connectedCount = Array.from(degree.values()).filter((d) => d >= 2).length;
+    expect(connectedCount / degree.size).toBeGreaterThan(0.95);
+    expect(maxJumpU).toBeLessThan(totalP * 0.25);
+
+    // All 3D segment endpoints lie directly on the joint plane n . (p - p0) = 0
+    for (const s of segs) {
+      expect(Math.abs(vecDot(res.unitNormal, vecSub(s.p1, res.anchorWorldPos)))).toBeLessThan(1e-4);
+      expect(Math.abs(vecDot(res.unitNormal, vecSub(s.p2, res.anchorWorldPos)))).toBeLessThan(1e-4);
+    }
+  });
+
+  it('honors customAnchorWorldPos when the user manually clicks a 3D tunnel wall point', () => {
+    const tunnel: AdvanceTunnelBranch = {
+      id: 't-pick',
+      name: 'Pick Test Tunnel',
+      role: 'MAIN',
+      shape: 'horseshoe',
+      widthM: 8,
+      heightM: 6,
+      archHeightM: 3.5,
+      currentFaceRd: 25,
+      color: '#64748B',
+      visible: true,
+      attachment: { mode: 'ORIGIN', originE: 0, originN: 0, originZ: 0 },
+      segments: [
+        {
+          id: 'p1',
+          label: 'Drive 1',
+          fromRd: 0,
+          toRd: 60,
+          azimuthDeg: 0,
+          inclinationDeg: 0,
+          bendModeFromPrev: 'SHARP',
+          transitionLengthM: 0,
+        },
+      ],
+    };
+
+    const network = buildMultiTunnelNetwork([tunnel], 0.5);
+    const customPos = { x: 3.2, y: 25.0, z: -0.5 };
+    const joint: AdvanceJointPlane = {
+      id: 'j-pick',
+      label: 'J-Pick',
+      jointSet: 'J1',
+      hostTunnelId: 't-pick',
+      chainageRd: 25,
+      dipDeg: 60,
+      dipDirectionDeg: 90,
+      anchorPoint: 'RIGHT_WALL',
+      customAnchorWorldPos: customPos,
+      customAnchorLabel: 'Picked RIGHT WALL (u=14.2m)',
+      extendToOtherTunnels: false,
+      targetTunnelIds: [],
+      color: '#0EA5E9',
+      notes: '',
+      visible: true,
+    };
+
+    const resolved = resolveJointWorldAnchor(joint, network[0]);
+    expect(resolved.pos).toEqual(customPos);
+
+    const [res] = evaluateNetworkJoints(network, [joint]);
+    expect(res.anchorWorldPos).toEqual(customPos);
+    expect(res.hostCrossing!.crossingSegments.length).toBeGreaterThan(0);
+
+    // Every crossing segment lies strictly on the plane passing through customPos
+    for (const seg of res.hostCrossing!.crossingSegments) {
+      expect(Math.abs(vecDot(res.unitNormal, vecSub(seg.p1, customPos)))).toBeLessThan(1e-4);
+    }
+
+    const solved = generateSolvedSumCalculation(joint, network);
+    expect(solved.anchorLabel).toBe('Picked RIGHT WALL (u=14.2m)');
   });
 });

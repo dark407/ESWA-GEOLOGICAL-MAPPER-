@@ -2140,7 +2140,7 @@ export function runCompleteFemDemAnalysis(
   );
 
   // Generalized Hoek-Brown (2002) & Hoek-Diederichs (2006) Rock Mass Properties from Logged GSI, Ei, UCS, mi
-  const D = Math.max(0, Math.min(0.85, pBlastD.value));
+  const D = Math.max(0, Math.min(1.0, pBlastD.value));
   const mb = pMi.value * Math.exp((gsiVal - 100) / (28 - 14 * D));
   const s = Math.exp((gsiVal - 100) / (9 - 3 * D));
   const a = 0.5 + (1 / 6) * (Math.exp(-gsiVal / 15) - Math.exp(-20 / 3));
@@ -3565,7 +3565,7 @@ export function runCompleteFemDemAnalysis(
     };
   };
 
-  // Sample solved FEM normal/shear stress near any metric point (xM, yM)
+  // Sample solved FEM Cauchy stress tensor near any metric point (xM, yM)
   const sampleFemStressNearM = (xM: number, yM: number, useAfter: boolean) => {
     let bestEl = meshDomain.elements[0];
     let bestD = Infinity;
@@ -3576,14 +3576,33 @@ export function runCompleteFemDemAnalysis(
         bestEl = el;
       }
     }
-    if (!bestEl) return { s1: effectiveP0Mpa, s3: effectiveP0Mpa * 0.5, tauMax: effectiveP0Mpa * 0.25 };
+    if (!bestEl) {
+      return {
+        sx: sigmaH_Mpa,
+        sy: sigmaV_Mpa,
+        txy: 0,
+      };
+    }
     const eIdx = bestEl.index;
     const sol = useAfter ? feaAfter : feaBefore;
     return {
-      s1: sol.elemSigma1Mpa[eIdx],
-      s3: sol.elemSigma3Mpa[eIdx],
-      tauMax: sol.elemTauMaxMpa[eIdx],
+      sx: sol.elemSigmaXMpa[eIdx],
+      sy: sol.elemSigmaYMpa[eIdx],
+      txy: sol.elemTauXYMpa[eIdx],
     };
+  };
+
+  // Exact Cauchy traction transformation onto plane inclined at appRad from +X axis
+  const resolvePlaneTraction = (sx: number, sy: number, txy: number, appRad: number) => {
+    const nx = -Math.sin(appRad);
+    const ny = Math.cos(appRad);
+    const tx = Math.cos(appRad);
+    const ty = Math.sin(appRad);
+    const tractionX = sx * nx + txy * ny;
+    const tractionY = txy * nx + sy * ny;
+    const sigmaN = tractionX * nx + tractionY * ny;
+    const tau = Math.abs(tractionX * tx + tractionY * ty);
+    return { sigmaN, tau };
   };
 
   const evaluateJointMechanics = (
@@ -3597,14 +3616,12 @@ export function runCompleteFemDemAnalysis(
   ) => {
     const femStBef = sampleFemStressNearM(mx, my, false);
     const femStAft = sampleFemStressNearM(mx, my, true);
-    const cos2 = Math.pow(Math.cos(appRad), 2);
-    const sin2 = Math.abs(Math.sin(2 * appRad));
 
-    const sigmaNormalBef = Math.max(
-      0.08,
-      femStBef.s3 + (femStBef.s1 - femStBef.s3) * cos2 - pPoreWater.value / 1000
-    );
-    const tauDrivingBef = Math.max(0.04, 0.5 * (femStBef.s1 - femStBef.s3) * sin2);
+    const trBef = resolvePlaneTraction(femStBef.sx, femStBef.sy, femStBef.txy, appRad);
+    const trAft = resolvePlaneTraction(femStAft.sx, femStAft.sy, femStAft.txy, appRad);
+
+    const sigmaNormalBef = Math.max(0.08, trBef.sigmaN - pPoreWater.value / 1000);
+    const tauDrivingBef = Math.max(0.04, trBef.tau);
     const jrcTerm = jrcVal * Math.log10(Math.max(1.05, jcsVal / sigmaNormalBef));
     const phiPeakRad = (Math.min(72, phiDeg + jrcTerm) * Math.PI) / 180;
     const shearStrBef = sigmaNormalBef * Math.tan(phiPeakRad) + cohKpa / 1000;
@@ -3613,14 +3630,16 @@ export function runCompleteFemDemAnalysis(
       ? effectiveSupportPressureMpa * 1.45 + (sup.rockBoltsEnabled || sup.soilNailsEnabled ? 0.14 : 0)
       : 0;
     const sigmaNormalAft = Math.max(
-      sigmaNormalBef,
-      femStAft.s3 + (femStAft.s1 - femStAft.s3) * cos2 - pPoreWater.value / 1000 + clampingAddedMpa
+      0.08,
+      trAft.sigmaN - pPoreWater.value / 1000 + clampingAddedMpa
     );
-    const tauDrivingAft = Math.max(0.04, 0.5 * (femStAft.s1 - femStAft.s3) * sin2 * (isSupportConfirmedInstalled ? 0.85 : 1.0));
-    const shearStrAft = sigmaNormalAft * Math.tan(phiPeakRad) + cohKpa / 1000;
+    const tauDrivingAft = Math.max(0.04, trAft.tau * (isSupportConfirmedInstalled ? 0.85 : 1.0));
+    const jrcTermAft = jrcVal * Math.log10(Math.max(1.05, jcsVal / sigmaNormalAft));
+    const phiPeakRadAft = (Math.min(72, phiDeg + jrcTermAft) * Math.PI) / 180;
+    const shearStrAft = sigmaNormalAft * Math.tan(phiPeakRadAft) + cohKpa / 1000;
 
     const jFosBef = Number(Math.max(0.35, Math.min(4.2, shearStrBef / Math.max(0.04, tauDrivingBef))).toFixed(2));
-    const jFosAft = Number(Math.max(jFosBef, Math.min(4.8, shearStrAft / Math.max(0.04, tauDrivingAft))).toFixed(2));
+    const jFosAft = Number(Math.max(0.35, Math.min(4.8, shearStrAft / Math.max(0.04, tauDrivingAft))).toFixed(2));
 
     const openBef = Number(((femBeforeResolved.maxDisplacementMm * 0.16) / Math.max(1, pJointKn.value / 8)).toFixed(2));
     const openAft = Number(((femAfterResolved.maxDisplacementMm * 0.10) / Math.max(1, pJointKn.value / 8)).toFixed(2));

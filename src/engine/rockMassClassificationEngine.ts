@@ -537,12 +537,27 @@ export function calculateBieniawskiRmr(params: RmrParameters): RmrCalculationRes
   const safeParams = params || createBlankRmrParameters();
   const subRatings = safeParams.conditionSubRatings;
   const useDetailed = Boolean(subRatings?.useDetailedSubRatings);
-  const detailedSum = useDetailed && subRatings
-    ? (subRatings.persistenceRating ?? 4) +
-      (subRatings.apertureRating ?? 4) +
-      (subRatings.roughnessRating ?? 5) +
-      (subRatings.infillingRating ?? 6) +
-      (subRatings.weatheringRating ?? 5)
+  const hasAllDetailedSubRatings =
+    useDetailed &&
+    subRatings &&
+    subRatings.persistenceRating !== null &&
+    subRatings.persistenceRating !== undefined &&
+    subRatings.apertureRating !== null &&
+    subRatings.apertureRating !== undefined &&
+    subRatings.roughnessRating !== null &&
+    subRatings.roughnessRating !== undefined &&
+    subRatings.infillingRating !== null &&
+    subRatings.infillingRating !== undefined &&
+    subRatings.weatheringRating !== null &&
+    subRatings.weatheringRating !== undefined;
+  const detailedSum = useDetailed
+    ? hasAllDetailedSubRatings && subRatings
+      ? subRatings.persistenceRating! +
+        subRatings.apertureRating! +
+        subRatings.roughnessRating! +
+        subRatings.infillingRating! +
+        subRatings.weatheringRating!
+      : null
     : safeParams.conditionRating;
 
   const paramMeta: { key: RmrParamKey; label: string; rating: number | null }[] = [
@@ -1220,7 +1235,7 @@ export function calculateHoekGsi(params: GsiParameters): GsiCalculationResult {
   );
   const gsiRangeLabel = `${Math.max(5, gsiValue - 3)} – ${Math.min(95, gsiValue + 3)}`;
 
-  const D = Math.max(0, Math.min(0.8, params.disturbanceFactorD ?? 0));
+  const D = Math.max(0, Math.min(1.0, params.disturbanceFactorD ?? 0));
   const mi = Math.max(4, params.miHoekBrownConstant ?? 15);
   const ucs = Math.max(1, params.intactUcsMPa ?? 75);
 
@@ -1398,9 +1413,9 @@ export function calculateMathewsStability(
   params?: Partial<MathewsStabilityParameters>
 ): MathewsStabilityParameters {
   const rqd = Math.max(5, Math.min(100, params?.rqd ?? 75));
-  const jn = Math.max(1, Math.min(15, params?.jn ?? 6));
+  const jn = Math.max(0.5, Math.min(20, params?.jn ?? 6));
   const jr = Math.max(0.5, Math.min(4, params?.jr ?? 2));
-  const ja = Math.max(0.5, Math.min(8, params?.ja ?? 2));
+  const ja = Math.max(0.75, Math.min(20, params?.ja ?? 2));
 
   // Modified Barton Q' = (RQD / Jn) * (Jr / Ja)
   const modifiedQPrime = Number(((rqd / jn) * (jr / ja)).toFixed(2));
