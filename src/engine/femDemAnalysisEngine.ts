@@ -35,11 +35,38 @@ import {
   buildConformalTunnelMesh,
   FemBoltBarInput,
   FemLinerInput,
+  FemStageSolution,
   MetricPoint2D,
   pointInPolygon2D,
-  segmentsIntersect2D,
   solveFemPlaneStrain2D,
 } from './femDemSolver2D';
+import {
+  buildDetailedFemDemEngineeringReport,
+  DiagnosticDemBlockSummary,
+  evaluateDemWedgeSupportForces,
+  FemDemCriticalityDiagnosis,
+  FemDemCriticalityReason,
+  FemDemDetailedEngineeringReport,
+  FemDemInputDerivationStep,
+  FemDemNumericalModelStep,
+  FemDemRecommendedSupportPlan,
+  FemDemSupportRelationDetail,
+  FemDemSupportUpgradeDelta,
+  FemDemVerificationCheck,
+  parseAndBuildSupportEngineeringModel,
+} from './femDemReportDiagnosticsEngine';
+
+export type {
+  FemDemCriticalityDiagnosis,
+  FemDemCriticalityReason,
+  FemDemDetailedEngineeringReport,
+  FemDemInputDerivationStep,
+  FemDemNumericalModelStep,
+  FemDemRecommendedSupportPlan,
+  FemDemSupportRelationDetail,
+  FemDemSupportUpgradeDelta,
+  FemDemVerificationCheck,
+};
 
 export type FemDemAnalysisMode = 'fem' | 'dem' | 'combined';
 
@@ -77,6 +104,8 @@ export interface FieldFemDemAnalysisConfig {
   overburdenDepthM?: number;
   horizontalStressRatioK0?: number;
   blastDamageFactorD?: number;
+  /** Pre-support excavation stress release fraction lambda in [0, 1] (default 0.4) */
+  stressReleaseLambda?: number;
   parameterOverrides: Partial<Record<FemDemParameterKey, number>>;
   siteTestParameters?: Partial<Record<FemDemParameterKey, number>>;
   includeInEswaReport?: boolean;
@@ -261,6 +290,7 @@ export interface FemContinuumStateResult {
   plasticZoneDepthMeters: number;
   crownDisplacementMm: number;
   sidewallDisplacementMm: number;
+  invertHeaveMm: number;
   maxDisplacementMm: number;
   tunnelConvergencePct: number;
   maxTangentialStressMpa: number;
@@ -359,6 +389,7 @@ export interface CompleteFemDemAnalysisResult {
   missingParametersCount: number;
   // Support Breakdown
   supportBreakdown: SupportContributionBreakdown;
+  relaxationFactorLambda: number;
   // FEM Results
   femBefore: FemContinuumStateResult;
   femAfter: FemContinuumStateResult;
@@ -428,6 +459,7 @@ export interface CompleteFemDemAnalysisResult {
     referenceCitation: string;
     limitationNote: string;
   }[];
+  detailedEngineeringReport: FemDemDetailedEngineeringReport;
 }
 
 interface LithologyReferenceEntry {
@@ -900,6 +932,7 @@ const ISRM_STRENGTH_UCS_MAP: Record<
 export function createDefaultFemDemConfig(): FieldFemDemAnalysisConfig {
   return {
     mode: 'combined',
+    stressReleaseLambda: 0.4,
     parameterOverrides: {},
     siteTestParameters: {},
     includeInEswaReport: false,
@@ -1392,6 +1425,11 @@ export function runCompleteFemDemAnalysis(
   const cfg = round.femDemAnalysis || createDefaultFemDemConfig();
   const overrides = cfg.parameterOverrides || {};
   const siteTests = cfg.siteTestParameters || {};
+  const rawLambda =
+    cfg.stressReleaseLambda !== undefined && Number.isFinite(Number(cfg.stressReleaseLambda))
+      ? Number(cfg.stressReleaseLambda)
+      : 0.4;
+  const stressReleaseLambda = Math.max(0, Math.min(1, rawLambda));
 
   // 1. Geometry & Dimensions
   const isVertShaft =
@@ -2556,287 +2594,48 @@ export function runCompleteFemDemAnalysis(
     classificationSourceLabel,
   };
 
-  // 5. Evaluate Actual Installed ESWA Support System (Hoek & Brown 1997 / EFNARC / IS 1566 / Brady & Brown 2004)
-  //    Reads ALL field names & legacy aliases across Rock Bolts, Spot Bolts, Shotcrete (Crown & Wall),
-  //    Wire Mesh, Lattice Girders, ISMB Steel Ribs, Forepoling, Pipe Roofing, and Consolidation Grouting.
-  const sup: FieldSupportSystemConfig = round.supportSystem || createDefaultSupportSystem();
-  const activeSystemsSummary: string[] = [];
+  // 5. Evaluate Actual Installed ESWA Support System via unified support mechanics engine
+  const sigmaCmPreCheck = Math.max(0.15, pScm.value);
+  const effectiveP0PreCheck = Math.max(0.15, p0_Mpa + pPoreWater.value / 1000);
+  const supportModelPreMesh = parseAndBuildSupportEngineeringModel({
+    supportSystem: round.supportSystem,
+    pullLengthMeters: round.pullLengthMeters,
+    equivalentRadiusM,
+    spanWidthM,
+    totalHeightM,
+    effectiveP0Mpa: effectiveP0PreCheck,
+    isVertShaft,
+    isShaftHalfFace,
+    shaftHalfSide,
+    shaftMedianStatus,
+  });
 
-  const normSupportScope = (sc?: string): 'crown_only' | 'crown_wall' | 'full' =>
-    sc === 'crown_only' || sc === 'crown' ? 'crown_only' : sc === 'full' ? 'full' : 'crown_wall';
-
-  const rockBoltsActive = Boolean(sup.rockBoltsEnabled || sup.rockBoltEnabled || sup.soilNailsEnabled);
-  const rockBoltScopeNorm = normSupportScope(sup.rockBoltScope);
-  const boltLenM = Math.max(1.5, Number(sup.rockBoltLengthM || sup.soilNailLengthM || 4.0));
-  const boltSpInM = Math.max(
-    0.5,
-    Number(sup.rockBoltInPlaneSpacingM || sup.rockBoltSpacingInPlaneM || sup.soilNailSpacingM || 1.5)
-  );
-  const boltSpLongM = Math.max(
-    0.5,
-    Number(sup.rockBoltLongitudinalSpacingM || sup.rockBoltSpacingPullM || sup.soilNailSpacingM || 1.5)
-  );
-  const boltTypeLower = (sup.rockBoltType || sup.soilNailType || '').toLowerCase();
-  const parsedBoltDiaMm = Number(
-    sup.rockBoltDiameterMm ||
-      (boltTypeLower.match(/(\d{2})\s*mm/)?.[1] ?? 0) ||
-      (boltTypeLower.includes('32') ? 32 : boltTypeLower.includes('20') ? 20 : 25)
-  );
-  const boltDiaMm = Math.max(16, Math.min(45, parsedBoltDiaMm || 25));
-  const boltAreaM2 = Math.PI * Math.pow(boltDiaMm / 2000, 2);
-  const boltFyMpa =
-    boltTypeLower.includes('sda') || boltTypeLower.includes('ibo') || boltTypeLower.includes('swellex')
-      ? 550
-      : 500;
-  const boltTensileCapKn = Math.max(120, Math.round(boltAreaM2 * boltFyMpa * 1000));
-
-  let rockBoltsPressureMpa = 0;
-  let rockBoltsStiffnessMpaPerM = 0;
-  if (rockBoltsActive) {
-    const boltCapacityMn = boltTensileCapKn / 1000;
-    rockBoltsPressureMpa = boltCapacityMn / (boltSpInM * boltSpLongM);
-    const steelModulusMpa = 200000;
-    rockBoltsStiffnessMpaPerM =
-      (steelModulusMpa * boltAreaM2) / (boltLenM * boltSpInM * boltSpLongM);
-    activeSystemsSummary.push(
-      sup.soilNailsEnabled
-        ? `Soil Nails ${sup.soilNailType || `Ø${boltDiaMm}mm`} L=${boltLenM}m @ ${boltSpInM}×${boltSpLongM}m`
-        : `Systematic Bolts (${sup.rockBoltType || `Ø${boltDiaMm}mm Grouted`}) L=${boltLenM}m @ ${boltSpInM}×${boltSpLongM}m`
-    );
-  }
-
-  let spotBoltsPressureMpa = 0;
-  const spotBoltsList = sup.spotBolts || [];
-  const spotBoltsCount = spotBoltsList.length;
-  if (sup.spotBoltsEnabled && spotBoltsCount > 0) {
-    const totalSpotTensileKn = spotBoltsList.reduce((acc, sb) => {
-      const d = sb.diameterMm || 25;
-      const fy = sb.gradeMpa || 500;
-      const cap = sb.tensileCapacityKn || (Math.PI * Math.pow(d / 1000, 2) / 4) * (fy * 1000);
-      return acc + cap;
-    }, 0);
-    const tunnelPerimM = isVertShaft
-      ? Math.PI * spanWidthM
-      : spanWidthM * 2 + totalHeightM;
-    const pullLenM = Math.max(1.0, round.pullLengthMeters || 3.0);
-    const addedPressureMpa = totalSpotTensileKn / Math.max(1, tunnelPerimM * pullLenM * 1000);
-    spotBoltsPressureMpa = Number(Math.min(0.14, Math.max(0.015 * spotBoltsCount, addedPressureMpa)).toFixed(3));
-    activeSystemsSummary.push(
-      isVertShaft
-        ? `${spotBoltsCount} Radial Shaft Spot Bolt(s) (${Math.round(totalSpotTensileKn)} kN cap)`
-        : `${spotBoltsCount} Targeted Spot Bolt(s) (${Math.round(totalSpotTensileKn)} kN cap)`
-    );
-  }
-
-  // Shotcrete (Crown & Wall Thickness + SFRS / PP Fibre / Plain EFNARC properties)
-  const shotcreteScopeNorm = normSupportScope(sup.shotcreteScope);
-  const rawScCrownMm = Number(sup.shotcreteCrownThicknessMm ?? sup.shotcreteThicknessMm ?? 0);
-  const shotcreteCrownThickMm = sup.shotcreteEnabled
-    ? Math.max(0, rawScCrownMm > 0 ? rawScCrownMm : Number(sup.shotcreteThicknessMm || 0))
-    : 0;
-  const rawScWallMm = Number(sup.shotcreteWallThicknessMm ?? 0);
-  const shotcreteWallThickMm = sup.shotcreteEnabled
-    ? shotcreteScopeNorm === 'crown_only' && !isVertShaft
-      ? 0
-      : Math.max(0, rawScWallMm > 0 ? rawScWallMm : shotcreteCrownThickMm)
-    : 0;
-  const shotcreteThickMm = Math.max(shotcreteCrownThickMm, shotcreteWallThickMm);
-
-  const scTypeLower = (sup.shotcreteType || 'SFRS').toLowerCase();
-  const isSfrs = scTypeLower.includes('sfrs') || scTypeLower.includes('steel');
-  const isPpFibre = scTypeLower.includes('pp') || scTypeLower.includes('poly');
-  const fckShotcreteMpa = isSfrs ? 35 : isPpFibre ? 30 : 25;
-  const ecShotcreteMpa = isSfrs ? 28000 : isPpFibre ? 26000 : 24000;
-  const shotcreteShearMpa = isSfrs ? 2.1 : isPpFibre ? 1.65 : 1.25;
-  const nuC = 0.2;
-  const closedRingFactor = isVertShaft && (!isShaftHalfFace || shaftMedianStatus === 'closed') ? 1.18 : 1.0;
-
-  const computeThickCylinderPressure = (tcM: number) => {
-    if (tcM <= 0) return 0;
-    const innerR = Math.max(0.4, equivalentRadiusM - tcM);
-    return 0.5 * fckShotcreteMpa * (1 - (innerR * innerR) / (equivalentRadiusM * equivalentRadiusM)) * closedRingFactor;
-  };
-  const computeThickCylinderStiffness = (tcM: number) => {
-    if (tcM <= 0) return 0;
-    const innerR = Math.max(0.4, equivalentRadiusM - tcM);
-    const r2_tc2 = equivalentRadiusM * equivalentRadiusM - innerR * innerR;
-    return (
-      ((ecShotcreteMpa * r2_tc2) /
-        ((1 + nuC) * ((1 - 2 * nuC) * equivalentRadiusM * equivalentRadiusM + innerR * innerR) * equivalentRadiusM)) *
-      closedRingFactor
-    );
-  };
-
-  let shotcretePressureMpa = 0;
-  let shotcretePressureCrownMpa = 0;
-  let shotcretePressureWallMpa = 0;
-  let shotcreteStiffnessMpaPerM = 0;
-  if (sup.shotcreteEnabled && shotcreteThickMm > 0) {
-    const tcCrownM = shotcreteCrownThickMm / 1000;
-    const tcWallM = shotcreteWallThickMm / 1000;
-    shotcretePressureCrownMpa = computeThickCylinderPressure(tcCrownM);
-    shotcretePressureWallMpa = computeThickCylinderPressure(tcWallM);
-    shotcretePressureMpa =
-      shotcreteScopeNorm === 'crown_only' && !isVertShaft
-        ? shotcretePressureCrownMpa * 0.65
-        : Math.max(shotcretePressureCrownMpa, (shotcretePressureCrownMpa + shotcretePressureWallMpa) * 0.5);
-    shotcreteStiffnessMpaPerM = computeThickCylinderStiffness(
-      shotcreteScopeNorm === 'crown_only' && !isVertShaft ? tcCrownM : (tcCrownM + tcWallM) * 0.5
-    );
-    activeSystemsSummary.push(
-      isVertShaft
-        ? `${sup.shotcreteType || 'SFRS'} Circular Shaft Ring ${shotcreteCrownThickMm}mm`
-        : shotcreteScopeNorm === 'crown_only'
-        ? `${sup.shotcreteType || 'SFRS'} Shotcrete ${shotcreteCrownThickMm}mm (Crown)`
-        : `${sup.shotcreteType || 'SFRS'} Shotcrete ${shotcreteCrownThickMm}mm C / ${shotcreteWallThickMm}mm W`
-    );
-  }
-
-  // Wire Mesh (IS 1566 / ASTM A185 welded fabric steel area, layers & dowel-pinned sheet retention)
-  const wireMeshScopeNorm = normSupportScope(sup.wireMeshScope);
-  let wireMeshRetentionKpa = 0;
-  let wireMeshStiffnessMpaPerM = 0;
-  let wireMeshAreaM2PerM = 0;
-  let wireMeshTensileKnPerM = 0;
-  if (sup.wireMeshEnabled) {
-    const wmRaw = (sup.wireMeshType || 'Welded Wire Mesh 100×100×4.5mm').toLowerCase();
-    const layers = wmRaw.includes('2 layer') || wmRaw.includes('double') ? 2 : 1;
-    const gridMatch = wmRaw.match(/(\d{2,3})\s*[x×]\s*(\d{2,3})\s*[x×]\s*(\d+(?:\.\d+)?)/);
-    const kgMatch = wmRaw.match(/(\d+(?:\.\d+)?)\s*kg/);
-    if (gridMatch) {
-      const pitchMm = Math.max(50, Math.min(300, Number(gridMatch[1]) || 100));
-      const wireDiaMm = Math.max(3.0, Math.min(12.0, Number(gridMatch[3]) || 4.5));
-      const barsPerM = 1000 / pitchMm;
-      wireMeshAreaM2PerM = barsPerM * Math.PI * Math.pow(wireDiaMm / 2000, 2) * layers;
-    } else if (kgMatch) {
-      // Total kg/m² across both directions / 7850 kg/m³ / 2 = m²/m per direction
-      wireMeshAreaM2PerM = (Number(kgMatch[1]) / 7850) * 0.5 * layers;
-    } else {
-      wireMeshAreaM2PerM = (1000 / 100) * Math.PI * Math.pow(4.5 / 2000, 2) * layers;
-    }
-    wireMeshTensileKnPerM = wireMeshAreaM2PerM * 500000; // fy = 500 MPa (kN/m)
-    // Confinement & punching membrane retention (kPa): combined sheet tension + shotcrete crack-bridging bonus
-    const shotcreteCompositeBonus = sup.shotcreteEnabled ? 1.35 : 1.0;
-    wireMeshRetentionKpa = Math.max(
-      35,
-      Math.min(185, (wireMeshTensileKnPerM / Math.max(1.2, equivalentRadiusM * 0.55)) * shotcreteCompositeBonus)
-    );
-    wireMeshStiffnessMpaPerM = (200000 * wireMeshAreaM2PerM) / Math.max(0.8, equivalentRadiusM * 0.85);
-    activeSystemsSummary.push(
-      isVertShaft
-        ? `360° Shaft Wall Wire Mesh (${sup.wireMeshType || 'Welded 100×100×4.5mm'})`
-        : `Wire Mesh (${sup.wireMeshType || 'Welded 100×100×4.5mm'}, ${wireMeshScopeNorm === 'crown_only' ? 'Crown' : 'Crown+Wall'})`
-    );
-  }
-
-  // Steel Sets: Lattice Girder & ISMB Steel Ribs (Hoek & Brown 1997 steel-set equations)
-  const latticeActive = Boolean(sup.latticeGirderEnabled || sup.steelRibType === 'lattice_girder');
-  const ismbActive = Boolean(sup.ismbEnabled || sup.steelRibType === 'ismb');
-  let steelSetOrLatticePressureMpa = 0;
-  let steelSetOrLatticeStiffnessMpaPerM = 0;
-  let ribAxialEAMpaM = 0;
-  let ribFlexuralEIMpaM3 = 0;
-  let ribShearCapKnPerM = 0;
-
-  if (latticeActive) {
-    const lgSpec = (sup.latticeGirderSpec || '3-Bar LG').toLowerCase();
-    const lgSpM = Math.max(0.4, Number(sup.latticeGirderSpacingM || sup.steelRibSpacingM || 1.2));
-    const lgAreaM2 = lgSpec.includes('4-bar') || lgSpec.includes('4 bar') ? 0.00184 : 0.00126;
-    const lgIM4 = lgSpec.includes('4-bar') || lgSpec.includes('4 bar') ? 1.85e-5 : 1.05e-5;
-    const lgFyMpa = 500;
-    const lgP = ((lgAreaM2 * lgFyMpa) / (lgSpM * Math.max(1.5, equivalentRadiusM))) * (isVertShaft ? 1.12 : 0.92);
-    steelSetOrLatticePressureMpa += Math.max(0.12 / lgSpM, lgP);
-    steelSetOrLatticeStiffnessMpaPerM += (200000 * lgAreaM2) / (lgSpM * Math.pow(Math.max(1.5, equivalentRadiusM), 2));
-    ribAxialEAMpaM += (200000 * lgAreaM2) / lgSpM;
-    ribFlexuralEIMpaM3 += (200000 * lgIM4) / lgSpM;
-    ribShearCapKnPerM += (lgAreaM2 * lgFyMpa * 1000 * 0.32) / lgSpM;
-    activeSystemsSummary.push(
-      isVertShaft
-        ? `Circular Lattice Girder Ring (${sup.latticeGirderSpec || '3-Bar LG'}) @ ${lgSpM}m c/c`
-        : `Lattice Girder (${sup.latticeGirderSpec || '3-Bar LG'}) @ ${lgSpM}m c/c`
-    );
-  }
-  if (ismbActive) {
-    const ismbSpec = (sup.ismbSpec || sup.steelRibSpec || 'ISMB 150').toLowerCase();
-    const ismbSpM = Math.max(0.4, Number(sup.ismbSpacingM || sup.steelRibSpacingM || 1.0));
-    const ismbProps = ismbSpec.includes('300')
-      ? { a: 0.00562, i: 8.6e-5 }
-      : ismbSpec.includes('250')
-      ? { a: 0.00476, i: 5.13e-5 }
-      : ismbSpec.includes('225')
-      ? { a: 0.00397, i: 3.44e-5 }
-      : ismbSpec.includes('200')
-      ? { a: 0.00323, i: 2.23e-5 }
-      : ismbSpec.includes('175')
-      ? { a: 0.00246, i: 1.27e-5 }
-      : ismbSpec.includes('heb 200')
-      ? { a: 0.00781, i: 5.7e-5 }
-      : ismbSpec.includes('heb 160')
-      ? { a: 0.00543, i: 2.49e-5 }
-      : { a: 0.00190, i: 7.26e-6 }; // ISMB 150
-    const ismbFyMpa = 250; // Fe250 structural steel
-    const ismbP =
-      ((ismbProps.a * ismbFyMpa) / (ismbSpM * Math.max(1.5, equivalentRadiusM))) *
-      (isVertShaft ? 1.15 : 0.95);
-    steelSetOrLatticePressureMpa += Math.max(0.24 / ismbSpM, ismbP);
-    steelSetOrLatticeStiffnessMpaPerM +=
-      (200000 * ismbProps.a) / (ismbSpM * Math.pow(Math.max(1.5, equivalentRadiusM), 2));
-    ribAxialEAMpaM += (200000 * ismbProps.a) / ismbSpM;
-    ribFlexuralEIMpaM3 += (200000 * ismbProps.i) / ismbSpM;
-    ribShearCapKnPerM += (ismbProps.a * ismbFyMpa * 1000 * 0.42) / ismbSpM;
-    activeSystemsSummary.push(
-      isVertShaft
-        ? `Circular Steel Curb Ring (${sup.ismbSpec || sup.steelRibSpec || 'ISMB 150'}) @ ${ismbSpM}m c/c`
-        : `Steel Rib (${sup.ismbSpec || sup.steelRibSpec || 'ISMB 150'}) @ ${ismbSpM}m c/c`
-    );
-  }
-
-  let forepolingOrCanopyPressureMpa = 0;
-  const anyProtectionFlag = Boolean(
-    sup.protectionSupportEnabled ||
-      sup.pipeRoofingEnabled ||
-      sup.forepolingEnabled ||
-      sup.groutingEnabled
-  );
-  if (anyProtectionFlag) {
-    if (sup.pipeRoofingEnabled) {
-      forepolingOrCanopyPressureMpa += 0.18;
-      activeSystemsSummary.push(`Pipe Roofing Ø${sup.pipeRoofingDiameterMm || 114}mm Canopy`);
-    }
-    if (
-      sup.forepolingEnabled === true ||
-      (sup.protectionSupportEnabled && sup.forepolingEnabled !== false && !sup.pipeRoofingEnabled && !sup.groutingEnabled)
-    ) {
-      forepolingOrCanopyPressureMpa += 0.10;
-      activeSystemsSummary.push(`Forepoling Ø${sup.forepolingDiameterMm || 32}mm Spiles`);
-    }
-    if (sup.groutingEnabled) {
-      forepolingOrCanopyPressureMpa += 0.08;
-      activeSystemsSummary.push(`Consolidation Grouting (${sup.groutingPressureBar || 15} bar)`);
-    }
-  }
-
-  const totalMaxSupportPressureMpa = Number(
-    (
-      rockBoltsPressureMpa +
-      spotBoltsPressureMpa +
-      shotcretePressureMpa +
-      steelSetOrLatticePressureMpa +
-      wireMeshRetentionKpa / 1000 +
-      forepolingOrCanopyPressureMpa
-    ).toFixed(3)
-  );
-
-  const totalSupportStiffnessMpaPerM = Number(
-    (
-      rockBoltsStiffnessMpaPerM +
-      shotcreteStiffnessMpaPerM +
-      steelSetOrLatticeStiffnessMpaPerM +
-      wireMeshStiffnessMpaPerM
-    ).toFixed(1)
-  );
-
-  const isSupportConfirmedInstalled = activeSystemsSummary.length > 0;
+  const {
+    sup,
+    activeSystemsSummary,
+    isSupportConfirmedInstalled,
+    rockBoltScopeNorm,
+    boltLenM,
+    boltSpInM,
+    boltSpLongM,
+    rockBoltsPressureMpa,
+    rockBoltsStiffnessMpaPerM,
+    spotBoltsPressureMpa,
+    shotcreteScopeNorm,
+    shotcreteCrownThickMm,
+    shotcreteWallThickMm,
+    shotcreteThickMm,
+    shotcretePressureMpa,
+    shotcreteStiffnessMpaPerM,
+    wireMeshRetentionKpa,
+    wireMeshStiffnessMpaPerM,
+    steelSetOrLatticePressureMpa,
+    steelSetOrLatticeStiffnessMpaPerM,
+    forepolingOrCanopyPressureMpa,
+    totalMaxSupportPressureMpa,
+    totalSupportStiffnessMpaPerM,
+  } = supportModelPreMesh;
+  void sigmaCmPreCheck;
 
   // 6. Closed-Form Elastoplastic Continuum Solver (Duncan Fama 1993 / Carranza-Torres 2004)
   const phiRad = (pFrictionRm.value * Math.PI) / 180;
@@ -2905,8 +2704,10 @@ export function runCompleteFemDemAnalysis(
 
     const crownDispMm = Number((radialDispM * 1000 * crownFactor).toFixed(2));
     const wallDispMm = Number((radialDispM * 1000 * wallFactor).toFixed(2));
+    const invertHeaveMm = crownDispMm;
     const maxDispMm = Number(Math.max(crownDispMm, wallDispMm).toFixed(2));
-    const convergencePct = Number((((maxDispMm * 2) / (spanWidthM * 1000)) * 100).toFixed(3));
+    // Wall convergence uses wall displacement closure, never overall maximum displacement
+    const convergencePct = Number((((wallDispMm * 2) / (spanWidthM * 1000)) * 100).toFixed(3));
 
     // Max tangential stress at elastic-plastic interface or boundary
     const maxSigmaThetaMpa = Number(
@@ -2917,7 +2718,7 @@ export function runCompleteFemDemAnalysis(
       ).toFixed(2)
     );
 
-    const maxStrainPct = Number(((maxDispMm / (equivalentRadiusM * 1000)) * 100).toFixed(3));
+    const maxStrainPct = Number(((wallDispMm / (equivalentRadiusM * 1000)) * 100).toFixed(3));
     const yieldedAreaRatio =
       rpM > equivalentRadiusM
         ? Math.min(85, ((Math.pow(rpM, 2) - Math.pow(equivalentRadiusM, 2)) / Math.pow(equivalentRadiusM * 2.4, 2)) * 100)
@@ -2942,6 +2743,7 @@ export function runCompleteFemDemAnalysis(
       plasticZoneDepthMeters: Number(plasticDepthM.toFixed(2)),
       crownDisplacementMm: crownDispMm,
       sidewallDisplacementMm: wallDispMm,
+      invertHeaveMm,
       maxDisplacementMm: maxDispMm,
       tunnelConvergencePct: convergencePct,
       maxTangentialStressMpa: maxSigmaThetaMpa,
@@ -2952,9 +2754,6 @@ export function runCompleteFemDemAnalysis(
     };
   };
 
-  // Before Support: pi = 0
-  const femBefore = evaluateContinuumAtSupportPressure(0);
-
   // Ground Reaction Curve (GRC) 20 points from pi = p0 down to 0
   const grcCurve: GrcPoint[] = [];
   for (let i = 0; i <= 20; i++) {
@@ -2962,24 +2761,10 @@ export function runCompleteFemDemAnalysis(
     const st = evaluateContinuumAtSupportPressure(pVal);
     grcCurve.push({
       supportPressureMpa: Number(pVal.toFixed(3)),
-      radialDisplacementMm: st.maxDisplacementMm,
+      radialDisplacementMm: st.sidewallDisplacementMm,
       plasticRadiusMeters: st.plasticZoneRadiusMeters,
     });
   }
-
-  // Equilibrium internal support pressure after support installation
-  // Support installed after initial pre-relaxation u0 ≈ 30% of elastic displacement
-  const effectiveSupportPressureMpa = isSupportConfirmedInstalled
-    ? Math.min(
-        totalMaxSupportPressureMpa,
-        Math.max(
-          totalMaxSupportPressureMpa * 0.58,
-          Math.min(effectiveP0Mpa * 0.65, totalMaxSupportPressureMpa * 0.85)
-        )
-      )
-    : 0;
-
-  const femAfter = evaluateContinuumAtSupportPressure(effectiveSupportPressureMpa);
 
   const supportBreakdown: SupportContributionBreakdown = {
     isSupportConfirmedInstalled,
@@ -2995,10 +2780,10 @@ export function runCompleteFemDemAnalysis(
     steelSetOrLatticePressureMpa: Number(steelSetOrLatticePressureMpa.toFixed(3)),
     steelSetOrLatticeStiffnessMpaPerM: Number(steelSetOrLatticeStiffnessMpaPerM.toFixed(1)),
     wireMeshRetentionKpa: Number(wireMeshRetentionKpa.toFixed(1)),
-    wireMeshStiffnessMpaPerM: Number(wireMeshStiffnessMpaPerM.toFixed(1)),
+    wireMeshStiffnessMpaPerM: 0,
     forepolingOrCanopyPressureMpa: Number(forepolingOrCanopyPressureMpa.toFixed(3)),
     totalMaxSupportPressureMpa,
-    totalEffectiveSupportPressureMpa: Number(effectiveSupportPressureMpa.toFixed(3)),
+    totalEffectiveSupportPressureMpa: 0,
     totalSupportStiffnessMpaPerM,
     boltLengthMeters: boltLenM,
     boltSpacingInPlaneM: boltSpInM,
@@ -3439,72 +3224,22 @@ export function runCompleteFemDemAnalysis(
     ? meshDomain.cySvg
     : metricToSvgY(-totalHeightM / 2 + surfCfg.splHeightM);
 
-  // Build systematic + spot rockbolts anchored directly onto Ring 0 boundary edges in true meters
-  const boltBarInputs: FemBoltBarInput[] = [];
+  // Build unified structural bolt bars & composite liner on conformal meshDomain (supports crown_only, crown_wall, full-ring)
+  const supportModel = parseAndBuildSupportEngineeringModel({
+    supportSystem: round.supportSystem,
+    pullLengthMeters: round.pullLengthMeters,
+    equivalentRadiusM,
+    spanWidthM,
+    totalHeightM,
+    effectiveP0Mpa,
+    isVertShaft,
+    isShaftHalfFace,
+    shaftHalfSide,
+    shaftMedianStatus,
+    meshDomain,
+  });
 
-  if (rockBoltsActive) {
-    // Accumulate arc length along supported perimeter segments and place bolts at true spacing boltSpInM
-    const edgesSupported = meshDomain.boundaryEdges.filter((ed) => {
-      if (isVertShaft && isShaftHalfFace && rockBoltScopeNorm === 'crown_only') {
-        if (shaftHalfSide === 'right_half' && ed.midM.x < -0.05) return false;
-        if (shaftHalfSide === 'left_half' && ed.midM.x > 0.05) return false;
-      }
-      if (!isVertShaft) {
-        if (ed.isInvert) return false;
-        if (rockBoltScopeNorm === 'crown_only' && !ed.isCrown) return false;
-      }
-      return true;
-    });
-
-    let arcAcc = boltSpInM * 0.45;
-    for (const ed of edgesSupported) {
-      arcAcc += ed.lenM;
-      if (arcAcc >= boltSpInM) {
-        arcAcc = 0;
-        const outX = -ed.nxIntoVoid;
-        const outY = -ed.nyIntoVoid;
-        boltBarInputs.push({
-          x1M: ed.midM.x,
-          y1M: ed.midM.y,
-          x2M: ed.midM.x + outX * boltLenM,
-          y2M: ed.midM.y + outY * boltLenM,
-          zone: ed.isCrown ? 'crown' : 'wall',
-          steelAreaM2: boltAreaM2,
-          steelModulusMpa: 200000,
-          spacingLongM: boltSpLongM,
-          tensileCapacityKn: boltTensileCapKn,
-        });
-      }
-    }
-  }
-
-  // Add user-mapped spot bolts if enabled
-  if (sup.spotBoltsEnabled && spotBoltsList.length > 0) {
-    for (const sb of spotBoltsList) {
-      let candEdges = meshDomain.boundaryEdges;
-      if (sb.panel === 'crown') candEdges = meshDomain.boundaryEdges.filter((e) => e.isCrown);
-      else if (sb.panel === 'left_wall') candEdges = meshDomain.boundaryEdges.filter((e) => e.midM.x < 0 && !e.isInvert);
-      else if (sb.panel === 'right_wall') candEdges = meshDomain.boundaryEdges.filter((e) => e.midM.x > 0 && !e.isInvert);
-      const targetEdge = candEdges[Math.floor(candEdges.length / 2)] || meshDomain.boundaryEdges[0];
-      if (targetEdge) {
-        const d = sb.diameterMm || 25;
-        const fy = sb.gradeMpa || 500;
-        const capKn = sb.tensileCapacityKn || (Math.PI * Math.pow(d / 1000, 2) / 4) * (fy * 1000);
-        const sbL = Math.max(1.5, sb.lengthM || boltLenM);
-        boltBarInputs.push({
-          x1M: targetEdge.midM.x,
-          y1M: targetEdge.midM.y,
-          x2M: targetEdge.midM.x - targetEdge.nxIntoVoid * sbL,
-          y2M: targetEdge.midM.y - targetEdge.nyIntoVoid * sbL,
-          zone: targetEdge.isCrown ? 'crown' : 'wall',
-          steelAreaM2: Math.PI * Math.pow(d / 2000, 2),
-          steelModulusMpa: 200000,
-          spacingLongM: 1.0,
-          tensileCapacityKn: capKn,
-        });
-      }
-    }
-  }
+  const boltBarInputs: FemBoltBarInput[] = supportModel.boltBarInputs;
 
   const linerBeforeInput: FemLinerInput = {
     enabled: false,
@@ -3515,60 +3250,9 @@ export function runCompleteFemDemAnalysis(
     wireMeshRetentionMpa: 0,
   };
 
-  const hasPerimeterLiner =
-    sup.shotcreteEnabled ||
-    sup.wireMeshEnabled ||
-    latticeActive ||
-    ismbActive ||
-    sup.protectionSupportEnabled ||
-    forepolingOrCanopyPressureMpa > 0;
+  const linerAfterInput: FemLinerInput = supportModel.linerInput;
 
-  const eqSteelThicknessM =
-    (latticeActive ? 0.00126 / Math.max(0.4, Number(sup.latticeGirderSpacingM || sup.steelRibSpacingM || 1.2)) : 0) +
-    (ismbActive ? 0.00323 / Math.max(0.4, Number(sup.ismbSpacingM || sup.steelRibSpacingM || 1.0)) : 0);
-
-  const shotcreteCrownM = shotcreteCrownThickMm / 1000;
-  const shotcreteWallM = shotcreteWallThickMm / 1000;
-  const scAxialCrown = sup.shotcreteEnabled ? ecShotcreteMpa * shotcreteCrownM : 0;
-  const scAxialWall = sup.shotcreteEnabled ? ecShotcreteMpa * shotcreteWallM : 0;
-  const wmAxial = sup.wireMeshEnabled ? 200000 * wireMeshAreaM2PerM : 0;
-  const totalCompositeEA = scAxialCrown + wmAxial + ribAxialEAMpaM;
-  const totalThicknessM = Math.max(
-    sup.wireMeshEnabled ? wireMeshAreaM2PerM : 0,
-    shotcreteCrownM + eqSteelThicknessM + (sup.wireMeshEnabled ? wireMeshAreaM2PerM : 0)
-  );
-  const compositeModulusMpa =
-    totalThicknessM > 1e-5 ? Math.min(200000, totalCompositeEA / totalThicknessM) : ecShotcreteMpa;
-
-  const linerAfterInput: FemLinerInput = {
-    enabled: isSupportConfirmedInstalled && hasPerimeterLiner,
-    scope: isVertShaft ? 'full' : shotcreteScopeNorm,
-    thicknessM: totalThicknessM,
-    linerModulusMpa: compositeModulusMpa,
-    ribEquivalentPressureMpa: steelSetOrLatticePressureMpa,
-    wireMeshRetentionMpa: wireMeshRetentionKpa / 1000,
-    crownThicknessM: shotcreteCrownM,
-    wallThicknessM: shotcreteWallM,
-    shotcreteEnabled: Boolean(sup.shotcreteEnabled && shotcreteThickMm > 0),
-    shotcreteScope: isVertShaft ? 'full' : shotcreteScopeNorm,
-    shotcretePressureCrownMpa,
-    shotcretePressureWallMpa,
-    wireMeshEnabled: Boolean(sup.wireMeshEnabled),
-    wireMeshScope: isVertShaft ? 'full' : wireMeshScopeNorm,
-    wireMeshStiffnessMpaPerM,
-    ribScope: isVertShaft
-      ? 'full'
-      : normSupportScope((sup as { steelRibScope?: string }).steelRibScope || 'crown_wall'),
-    ribStiffnessMpaPerM: steelSetOrLatticeStiffnessMpaPerM,
-    forepolingPressureCrownMpa: forepolingOrCanopyPressureMpa,
-    shotcreteAxialEAMpaM: scAxialCrown,
-    shotcreteWallAxialEAMpaM: scAxialWall,
-    wireMeshAxialEAMpaM: wmAxial,
-    ribAxialEAMpaM,
-    flexuralEIMpaM3: ribFlexuralEIMpaM3 + (sup.shotcreteEnabled ? (scAxialCrown * shotcreteCrownM * shotcreteCrownM) / 12 : 0),
-  };
-
-  // Run REAL 2D Plane-Strain Elasto-Plastic Finite Element Solver ([K]{u} = {F}) for Stage A and Stage B
+  // Run 2D Plane-Strain CST + Euler–Bernoulli Beam Finite Element Solver with 3-Stage λ Loading
   const feaBefore = solveFemPlaneStrain2D({
     mesh: meshDomain,
     overburdenDepthM: pOverburden.value,
@@ -3587,6 +3271,7 @@ export function runCompleteFemDemAnalysis(
     hoekBrownS: s,
     hoekBrownA: a,
     intactUcsMpa: pIntactUcs.value,
+    relaxationFactorLambda: 1.0,
   });
 
   const feaAfter = isSupportConfirmedInstalled
@@ -3611,10 +3296,16 @@ export function runCompleteFemDemAnalysis(
         hoekBrownS: s,
         hoekBrownA: a,
         intactUcsMpa: pIntactUcs.value,
+        relaxationFactorLambda: stressReleaseLambda,
       })
     : feaBefore;
 
-  // Populate femBefore & femAfter directly from the real solved 2D FEA response!
+  // Single internal support pressure calculated strictly from solved Stage (c) beam + bolt forces
+  const solvedSupportPressureMpa = Number(feaAfter.solvedSupportPressureMpa.toFixed(3));
+  supportBreakdown.totalEffectiveSupportPressureMpa = solvedSupportPressureMpa;
+  supportModel.effectiveSupportPressureMpa = solvedSupportPressureMpa;
+
+  // Populate femBefore & femAfter directly from the real solved 2D FEA response (no overall-max fallbacks)
   const makeStatus = (fos: number, strainPct: number): FemContinuumStateResult['stabilityStatus'] =>
     fos >= 1.5 && strainPct < 0.5
       ? 'STABLE (ELASTIC)'
@@ -3626,10 +3317,11 @@ export function runCompleteFemDemAnalysis(
     internalSupportPressureMpa: 0,
     plasticZoneRadiusMeters: Number((equivalentRadiusM + feaBefore.maxPlasticDepthM).toFixed(2)),
     plasticZoneDepthMeters: feaBefore.maxPlasticDepthM,
-    crownDisplacementMm: feaBefore.crownDispMm || feaBefore.maxDispMm,
-    sidewallDisplacementMm: feaBefore.wallDispMm || feaBefore.maxDispMm * 0.78,
+    crownDisplacementMm: feaBefore.crownDispMm,
+    sidewallDisplacementMm: feaBefore.wallDispMm,
+    invertHeaveMm: feaBefore.invertHeaveMm,
     maxDisplacementMm: feaBefore.maxDispMm,
-    tunnelConvergencePct: Number((((feaBefore.maxDispMm * 2) / (spanWidthM * 1000)) * 100).toFixed(3)),
+    tunnelConvergencePct: Number(((feaBefore.wallClosureMm / (spanWidthM * 1000)) * 100).toFixed(3)),
     maxTangentialStressMpa: feaBefore.maxSigmaThetaMpa,
     maxShearStrainPct: feaBefore.maxShearStrainPct,
     yieldedElementsPct: feaBefore.yieldedAreaPct,
@@ -3637,22 +3329,24 @@ export function runCompleteFemDemAnalysis(
     stabilityStatus: makeStatus(feaBefore.continuumFos, feaBefore.maxShearStrainPct),
   };
 
-  const femAfterResolved: FemContinuumStateResult = isSupportConfirmedInstalled
-    ? {
-        internalSupportPressureMpa: Number(effectiveSupportPressureMpa.toFixed(3)),
-        plasticZoneRadiusMeters: Number((equivalentRadiusM + feaAfter.maxPlasticDepthM).toFixed(2)),
-        plasticZoneDepthMeters: feaAfter.maxPlasticDepthM,
-        crownDisplacementMm: feaAfter.crownDispMm || feaAfter.maxDispMm,
-        sidewallDisplacementMm: feaAfter.wallDispMm || feaAfter.maxDispMm * 0.78,
-        maxDisplacementMm: feaAfter.maxDispMm,
-        tunnelConvergencePct: Number((((feaAfter.maxDispMm * 2) / (spanWidthM * 1000)) * 100).toFixed(3)),
-        maxTangentialStressMpa: feaAfter.maxSigmaThetaMpa,
-        maxShearStrainPct: feaAfter.maxShearStrainPct,
-        yieldedElementsPct: feaAfter.yieldedAreaPct,
-        continuumFactorOfSafety: feaAfter.continuumFos,
-        stabilityStatus: makeStatus(feaAfter.continuumFos, feaAfter.maxShearStrainPct),
-      }
-    : femBeforeResolved;
+  const femAfterResolved: FemContinuumStateResult =
+    isSupportConfirmedInstalled && stressReleaseLambda < 1 - 1e-9
+      ? {
+          internalSupportPressureMpa: solvedSupportPressureMpa,
+          plasticZoneRadiusMeters: Number((equivalentRadiusM + feaAfter.maxPlasticDepthM).toFixed(2)),
+          plasticZoneDepthMeters: feaAfter.maxPlasticDepthM,
+          crownDisplacementMm: feaAfter.crownDispMm,
+          sidewallDisplacementMm: feaAfter.wallDispMm,
+          invertHeaveMm: feaAfter.invertHeaveMm,
+          maxDisplacementMm: feaAfter.maxDispMm,
+          tunnelConvergencePct: Number(((feaAfter.wallClosureMm / (spanWidthM * 1000)) * 100).toFixed(3)),
+          maxTangentialStressMpa: feaAfter.maxSigmaThetaMpa,
+          maxShearStrainPct: feaAfter.maxShearStrainPct,
+          yieldedElementsPct: feaAfter.yieldedAreaPct,
+          continuumFactorOfSafety: feaAfter.continuumFos,
+          stabilityStatus: makeStatus(feaAfter.continuumFos, feaAfter.maxShearStrainPct),
+        }
+      : femBeforeResolved;
 
   // Map solved nodes & elements to FemMeshNode2D[] and FemMeshElement2D[]
   const meshNodes: FemMeshNode2D[] = meshDomain.nodes.map((nd) => ({
@@ -3834,31 +3528,54 @@ export function runCompleteFemDemAnalysis(
     const trBef = resolvePlaneTraction(femStBef.sx, femStBef.sy, femStBef.txy, appRad);
     const trAft = resolvePlaneTraction(femStAft.sx, femStAft.sy, femStAft.txy, appRad);
 
-    const sigmaNormalBef = Math.max(0.08, trBef.sigmaN - pPoreWater.value / 1000);
-    const tauDrivingBef = Math.max(0.04, trBef.tau);
+    const sigmaNormalBef = Math.max(0.05, trBef.sigmaN - pPoreWater.value / 1000);
+    const tauDrivingBef = Math.max(0.02, trBef.tau);
     const jrcTerm = jrcVal * Math.log10(Math.max(1.05, jcsVal / sigmaNormalBef));
     const phiPeakRad = (Math.min(72, phiDeg + jrcTerm) * Math.PI) / 180;
     const shearStrBef = sigmaNormalBef * Math.tan(phiPeakRad) + cohKpa / 1000;
 
-    const clampingAddedMpa = isSupportConfirmedInstalled
-      ? effectiveSupportPressureMpa * 1.45 + (sup.rockBoltsEnabled || sup.soilNailsEnabled ? 0.14 : 0)
-      : 0;
+    // Clamping normal stress from solved FEM tensor + solved nearby Stage (c) bolt forces resolved along joint normal
+    const jNx = -Math.sin(appRad);
+    const jNy = Math.cos(appRad);
+    let boltNormalClampingMpa = 0;
+    if (isSupportConfirmedInstalled && stressReleaseLambda < 1 - 1e-9) {
+      for (let bi = 0; bi < boltBarInputs.length; bi++) {
+        const b = boltBarInputs[bi];
+        const solvedKn = feaAfter.boltForcesKn[bi] ?? 0;
+        if (solvedKn <= 0) continue;
+        const distToBolt = distPointToSeg2D(mx, my, b.x1M, b.y1M, b.x2M, b.y2M);
+        if (distToBolt <= Math.max(1.2, boltSpInM)) {
+          const bLen = Math.max(0.2, Math.hypot(b.x2M - b.x1M, b.y2M - b.y1M));
+          const bx = (b.x2M - b.x1M) / bLen;
+          const by = (b.y2M - b.y1M) / bLen;
+          const normalProj = Math.abs(bx * jNx + by * jNy);
+          const boltStressMpa = solvedKn / (Math.max(0.5, boltSpInM) * Math.max(0.5, b.spacingLongM) * 1000);
+          boltNormalClampingMpa += boltStressMpa * normalProj;
+        }
+      }
+    }
     const sigmaNormalAft = Math.max(
-      0.08,
-      trAft.sigmaN - pPoreWater.value / 1000 + clampingAddedMpa
+      0.05,
+      trAft.sigmaN - pPoreWater.value / 1000 + boltNormalClampingMpa
     );
-    const tauDrivingAft = Math.max(0.04, trAft.tau * (isSupportConfirmedInstalled ? 0.85 : 1.0));
+    const tauDrivingAft = Math.max(0.02, trAft.tau);
     const jrcTermAft = jrcVal * Math.log10(Math.max(1.05, jcsVal / sigmaNormalAft));
     const phiPeakRadAft = (Math.min(72, phiDeg + jrcTermAft) * Math.PI) / 180;
     const shearStrAft = sigmaNormalAft * Math.tan(phiPeakRadAft) + cohKpa / 1000;
 
-    const jFosBef = Number(Math.max(0.35, Math.min(4.2, shearStrBef / Math.max(0.04, tauDrivingBef))).toFixed(2));
-    const jFosAft = Number(Math.max(0.35, Math.min(4.8, shearStrAft / Math.max(0.04, tauDrivingAft))).toFixed(2));
+    const jFosBef = Number(Math.max(0.35, Math.min(4.2, shearStrBef / Math.max(0.02, tauDrivingBef))).toFixed(2));
+    const jFosAft = Number(Math.max(0.35, Math.min(4.8, shearStrAft / Math.max(0.02, tauDrivingAft))).toFixed(2));
 
-    const openBef = Number(((femBeforeResolved.maxDisplacementMm * 0.16) / Math.max(1, pJointKn.value / 8)).toFixed(2));
-    const openAft = Number(((femAfterResolved.maxDisplacementMm * 0.10) / Math.max(1, pJointKn.value / 8)).toFixed(2));
-    const slipBef = Number(((tauDrivingBef / Math.max(0.5, pJointKs.value)) * (jFosBef < 1.0 ? 2.4 : 1.0)).toFixed(2));
-    const slipAft = Number(((tauDrivingAft * 0.65) / Math.max(0.5, pJointKs.value)).toFixed(2));
+    // Normal opening from stress relaxation relative to far-field normal traction divided by Bandis normal stiffness k_n (1 GPa/m = 1 MPa/mm)
+    const farTr = resolvePlaneTraction(sigmaH_Mpa, sigmaV_Mpa, 0, appRad);
+    const openBef = Number(
+      (Math.max(0, farTr.sigmaN - trBef.sigmaN) / Math.max(0.5, pJointKn.value)).toFixed(2)
+    );
+    const openAft = Number(
+      (Math.max(0, farTr.sigmaN - (trAft.sigmaN + boltNormalClampingMpa)) / Math.max(0.5, pJointKn.value)).toFixed(2)
+    );
+    const slipBef = Number((tauDrivingBef / Math.max(0.2, pJointKs.value)).toFixed(2));
+    const slipAft = Number((tauDrivingAft / Math.max(0.2, pJointKs.value)).toFixed(2));
 
     return {
       sigmaNormalBef,
@@ -4134,6 +3851,20 @@ export function runCompleteFemDemAnalysis(
     return best;
   };
 
+  const wedgePolygonsForDiag: {
+    id: string;
+    polyM: MetricPoint2D[];
+    pMidM: MetricPoint2D;
+    perimWidthM: number;
+    isCrownZone: boolean;
+    isWallZone: boolean;
+    failureMode: string;
+    slideDirM: MetricPoint2D;
+    jointNormalM: MetricPoint2D;
+    resistingBeforeKn: number;
+    drivingKn: number;
+  }[] = [];
+
   const buildExactPerimeterWedge = (
     id: string,
     label: string,
@@ -4175,7 +3906,7 @@ export function runCompleteFemDemAnalysis(
     const slideRad = (slidingAngleDeg * Math.PI) / 180;
     const jointPhiRad = (pJointFriction.value * Math.PI) / 180;
     const jointPlaneLenM =
-      Math.hypot(apexM.x - pA.xM, apexM.y - pA.yM) + Math.hypot(pB.xM - apexM.x, pB.yM - apexM.y);
+      Math.hypot(apexM.x - pA.xM, apexM.y - pA.yM) + Math.hypot(pB.xM - apexM.x, pB.yM - pA.yM);
     // Hydrostatic mean uplift force normal to bounding joint planes (pPoreWater in kPa = kN/m2)
     const waterUpliftKn = pPoreWater.value * jointPlaneLenM * 0.5;
 
@@ -4191,6 +3922,17 @@ export function runCompleteFemDemAnalysis(
       y: polyM.reduce((a, p) => a + p.y, 0) / polyM.length,
     };
 
+    // Unit sliding vector (into void / downward) and unit normal to sliding plane
+    const signX = centroidM.x <= 0 ? 1 : -1;
+    const slideDirM: MetricPoint2D =
+      failureMode === 'Gravity Fall (Crown)'
+        ? { x: 0, y: -1 }
+        : { x: signX * Math.cos(slideRad), y: -Math.sin(slideRad) };
+    const jointNormalM: MetricPoint2D =
+      failureMode === 'Gravity Fall (Crown)'
+        ? { x: 0, y: 0 }
+        : { x: signX * Math.sin(slideRad), y: Math.cos(slideRad) };
+
     const effectiveNormalKn =
       failureMode === 'Gravity Fall (Crown)'
         ? 0
@@ -4201,84 +3943,39 @@ export function runCompleteFemDemAnalysis(
 
     const resistingForceBeforeKn = Number((frictionResistKn + cohesionResistKn).toFixed(1));
 
-    let boltsIntersectingCount = 0;
-    let totalAnchoredBoltForceKn = 0;
-    for (let bi = 0; bi < boltBarInputs.length; bi++) {
-      const b = boltBarInputs[bi];
-      const startInOrNear =
-        pointInPolygon2D(b.x1M, b.y1M, polyM) ||
-        Math.hypot(b.x1M - pM.xM, b.y1M - pM.yM) <= perimWidthM * 0.65;
-      let crossesEdge = false;
-      for (let ei = 0; ei < polyM.length; ei++) {
-        const e0 = polyM[ei];
-        const e1 = polyM[(ei + 1) % polyM.length];
-        if (segmentsIntersect2D(b.x1M, b.y1M, b.x2M, b.y2M, e0.x, e0.y, e1.x, e1.y).hit) {
-          crossesEdge = true;
-          break;
-        }
-      }
-      if (crossesEdge || startInOrNear) {
-        const anchoredBeyond = !pointInPolygon2D(b.x2M, b.y2M, polyM);
-        const anchorEff = anchoredBeyond ? 1.0 : 0.28;
-        if (crossesEdge) {
-          boltsIntersectingCount++;
-          totalAnchoredBoltForceKn += (b.tensileCapacityKn * 0.68 / Math.max(0.5, b.spacingLongM)) * anchorEff;
-        }
-      }
-    }
-
     const isCrownZone = isVertShaft || zone === 'Crown Arch' || zone === 'Slope Batter';
-    const scActiveForZone =
-      sup.shotcreteEnabled &&
-      (isVertShaft || isCrownZone || shotcreteScopeNorm === 'crown_wall');
-    const scZoneThickM = scActiveForZone
-      ? (isCrownZone ? shotcreteCrownThickMm : shotcreteWallThickMm) / 1000
-      : 0;
-    // Shotcrete punching/direct shear capacity along wedge perimeter (EFNARC / ACI 506)
-    const shotcreteShearKn =
-      scZoneThickM > 0
-        ? scZoneThickM *
-          (shotcreteShearMpa * 1000) *
-          (perimWidthM / Math.max(0.8, spanWidthM * 0.35)) *
-          0.65 *
-          closedRingFactor
-        : 0;
+    const isWallZone = zone === 'Left Sidewall' || zone === 'Right Sidewall';
+    wedgePolygonsForDiag.push({
+      id,
+      polyM,
+      pMidM: { x: pM.xM, y: pM.yM },
+      perimWidthM,
+      isCrownZone,
+      isWallZone,
+      failureMode,
+      slideDirM,
+      jointNormalM,
+      resistingBeforeKn: resistingForceBeforeKn,
+      drivingKn: drivingForceKn,
+    });
 
-    // Welded wire mesh dowel-pinned membrane shear/tensile retention across the wedge boundary
-    const wmActiveForZone =
-      sup.wireMeshEnabled &&
-      (isVertShaft || isCrownZone || wireMeshScopeNorm === 'crown_wall');
-    const wireMeshShearKn = wmActiveForZone
-      ? Math.min(
-          180,
-          Math.max(
-            35,
-            wireMeshTensileKnPerM * 0.48 * (perimWidthM / Math.max(1.0, spanWidthM * 0.3)) * (scActiveForZone ? 1.25 : 1.0)
-          )
-        )
-      : 0;
+    const wedgeSupport = evaluateDemWedgeSupportForces({
+      supportModel,
+      polyM,
+      pMidM: { x: pM.xM, y: pM.yM },
+      perimWidthM,
+      isCrownZone,
+      isWallZone,
+      isVertShaft,
+      failureMode,
+      slideDirM,
+      jointNormalM,
+      jointFrictionDeg: pJointFriction.value,
+    });
 
-    // Steel ribs (Lattice Girder & ISMB) true per-meter shear+arch support capacity from section area & spacing
-    const ribSupportKn = isVertShaft || isCrownZone || zone === 'Left Sidewall' || zone === 'Right Sidewall'
-      ? ribShearCapKnPerM * (isCrownZone ? 1.0 : 0.72)
-      : 0;
-
-    // Forepoling / Pipe Roofing / Consolidation Grouting umbrella arch support on crown wedges
-    const forepolingSupportKn =
-      isCrownZone && sup.protectionSupportEnabled && forepolingOrCanopyPressureMpa > 0
-        ? forepolingOrCanopyPressureMpa * 1000 * perimWidthM * 0.55
-        : 0;
-
-    const supportForceAddedKn = isSupportConfirmedInstalled
-      ? Number(
-          (
-            totalAnchoredBoltForceKn +
-            shotcreteShearKn +
-            wireMeshShearKn +
-            ribSupportKn +
-            forepolingSupportKn
-          ).toFixed(1)
-        )
+    const applySupport = isSupportConfirmedInstalled && stressReleaseLambda < 1 - 1e-9;
+    const supportForceAddedKn = applySupport
+      ? Number(wedgeSupport.totalAddedKn.toFixed(1))
       : 0;
     const resistingForceAfterKn = Number(
       (resistingForceBeforeKn + supportForceAddedKn).toFixed(1)
@@ -4292,9 +3989,34 @@ export function runCompleteFemDemAnalysis(
       ? Number((resistingForceAfterKn / drivingForceKn).toFixed(2))
       : 0;
 
-    // Report actual solved FEM displacements without arbitrary FoS multipliers
-    const dispBeforeMm = Number(femBeforeResolved.maxDisplacementMm.toFixed(2));
-    const dispAfterMm = Number(femAfterResolved.maxDisplacementMm.toFixed(2));
+    // Sample solved FEM displacement strictly from this wedge's own perimeter nodes (never overall maxDispMm!)
+    const blockPerimIndices = new Set<number>([pA.index, pM.index, pB.index]);
+    const halfSpanDot = Math.max(
+      -0.95,
+      Math.cos(
+        Math.max(
+          Math.abs(Math.atan2(Math.sin(angStartRad - angMidRad), Math.cos(angStartRad - angMidRad))),
+          Math.abs(Math.atan2(Math.sin(angEndRad - angMidRad), Math.cos(angEndRad - angMidRad)))
+        ) + 0.04
+      )
+    );
+    for (const nd of meshDomain.nodeGrid[0]) {
+      if (Math.cos(nd.angleRad) * outNx + Math.sin(nd.angleRad) * outNy >= halfSpanDot) {
+        blockPerimIndices.add(nd.index);
+      }
+    }
+    const sampleBlockDispMm = (sol: FemStageSolution): number => {
+      let sum = 0;
+      let cnt = 0;
+      for (const idx of blockPerimIndices) {
+        sum += sol.nodeDispMm[idx];
+        cnt++;
+      }
+      return Number((cnt > 0 ? sum / cnt : 0).toFixed(2));
+    };
+
+    const dispBeforeMm = sampleBlockDispMm(feaBefore);
+    const dispAfterMm = applySupport ? sampleBlockDispMm(feaAfter) : dispBeforeMm;
 
     const classify = (fos: number): DemKeyBlock2D['statusBefore'] =>
       !isAssessed
@@ -4337,14 +4059,14 @@ export function runCompleteFemDemAnalysis(
       fosAfter,
       dispBeforeMm,
       dispAfterMm,
-      boltsIntersectingCount,
-      boltSupportKn: isSupportConfirmedInstalled ? Number(totalAnchoredBoltForceKn.toFixed(1)) : 0,
-      shotcreteSupportKn: isSupportConfirmedInstalled ? Number(shotcreteShearKn.toFixed(1)) : 0,
-      wireMeshSupportKn: isSupportConfirmedInstalled ? Number(wireMeshShearKn.toFixed(1)) : 0,
-      ribSupportKn: isSupportConfirmedInstalled ? Number(ribSupportKn.toFixed(1)) : 0,
-      forepolingSupportKn: isSupportConfirmedInstalled ? Number(forepolingSupportKn.toFixed(1)) : 0,
+      boltsIntersectingCount: applySupport ? wedgeSupport.boltsIntersectingCount : 0,
+      boltSupportKn: applySupport ? Number(wedgeSupport.boltSupportKn.toFixed(1)) : 0,
+      shotcreteSupportKn: applySupport ? Number(wedgeSupport.shotcreteSupportKn.toFixed(1)) : 0,
+      wireMeshSupportKn: applySupport ? Number(wedgeSupport.wireMeshSupportKn.toFixed(1)) : 0,
+      ribSupportKn: applySupport ? Number(wedgeSupport.ribSupportKn.toFixed(1)) : 0,
+      forepolingSupportKn: applySupport ? Number(wedgeSupport.forepolingSupportKn.toFixed(1)) : 0,
       anchorageBeyondPlasticZone:
-        isSupportConfirmedInstalled &&
+        applySupport &&
         boltLenM >= Math.max(apexDepthM + 0.5, feaAfter.maxPlasticDepthM + 0.5),
       statusBefore: classify(fosBefore),
       statusAfter: classify(fosAfter),
@@ -4352,9 +4074,15 @@ export function runCompleteFemDemAnalysis(
   };
 
   const crownApexDepthM = Number(
-    Math.max(0.75, Math.min(spanWidthM * 0.42, avgSpacingM * 1.65 * Math.tan(((90 - (set1Dip + set2Dip) / 2) * Math.PI) / 180 + 0.35))).toFixed(2)
+    Math.max(
+      0.75,
+      Math.min(
+        totalHeightM * 0.48,
+        avgSpacingM * 1.5 * Math.tan(((90 - (set1Dip + set2Dip) / 2) * Math.PI) / 180 + 0.35)
+      )
+    ).toFixed(2)
   );
-  const leftWedgeDepthM = Number(Math.max(0.7, Math.min(totalHeightM * 0.36, avgSpacingM * 1.45)).toFixed(2));
+  const leftWedgeDepthM = Number(Math.max(0.7, Math.min(totalHeightM * 0.36, avgSpacingM * 1.4)).toFixed(2));
   const rightWedgeDepthM = Number(Math.max(0.7, Math.min(totalHeightM * 0.34, avgSpacingM * 1.35)).toFixed(2));
 
   // Determine which perimeter zones have actual mapped discontinuity evidence (or >=2 active joint sets)
@@ -4492,10 +4220,12 @@ export function runCompleteFemDemAnalysis(
       ? 'MARGINAL / YIELDING'
       : 'STABLE';
 
-  const combinedStabilityStatusAfter =
+  const combinedStabilityStatusAfter: 'CRITICAL INSTABILITY' | 'MARGINAL / YIELDING' | 'STABLE' =
     femAfterOut.continuumFactorOfSafety < 1.05 || effectiveDemFosAfter < 1.05
       ? 'CRITICAL INSTABILITY'
-      : femAfterOut.continuumFactorOfSafety < 1.4 || effectiveDemFosAfter < 1.4
+      : femAfterOut.continuumFactorOfSafety < 1.5 ||
+        effectiveDemFosAfter < 1.5 ||
+        feaAfter.hasUnlinedInvertWarning
       ? 'MARGINAL / YIELDING'
       : 'STABLE';
 
@@ -4514,12 +4244,12 @@ export function runCompleteFemDemAnalysis(
           }`,
         ]
       : []),
-    `2D CST Finite Element Solver ([K]{u}={F}, ${meshNodes.length} nodes / ${meshElements.length} triangles / ${meshNodes.length * 2} DOFs): Unsupported excavation produces crown/boundary max displacement u_max = ${femBeforeOut.maxDisplacementMm.toFixed(2)} mm (invert heave ${feaBefore.invertHeaveMm.toFixed(2)} mm), plastic depth d_p = ${femBeforeOut.plasticZoneDepthMeters.toFixed(2)} m, and FoS_FEM = ${femBeforeOut.continuumFactorOfSafety.toFixed(2)}.`,
+    `2D Staged CST FEM + Euler–Bernoulli Beams (Skyline LDL^T, λ=${stressReleaseLambda.toFixed(2)}, ${meshNodes.length} nodes / ${meshElements.length} tris): Unsupported Stage (a→full) gives Crown=${femBeforeOut.crownDisplacementMm.toFixed(2)} mm, Wall=${femBeforeOut.sidewallDisplacementMm.toFixed(2)} mm, Invert=${femBeforeOut.invertHeaveMm.toFixed(2)} mm, d_p=${femBeforeOut.plasticZoneDepthMeters.toFixed(2)} m, FoS_FEM=${femBeforeOut.continuumFactorOfSafety.toFixed(2)}.`,
     demKeyBlocks.length > 0
       ? `Coupled Discontinuum DEM (Goodman & Shi / Barton–Bandis): Fed discontinuities (${demJointPlanes.length} plane(s)) form ${demKeyBlocks.length} perimeter block(s) seated on actual ${location?.shape || 'tunnel'} geometry; critical block is ${criticalBlockBefore?.label || 'Key Block'} (apex ${maxWedgeApexDepthM.toFixed(2)} m, W = ${criticalBlockBefore?.weightKnPerM.toFixed(0)} kN/m) with unsupported FoS_DEM = ${minBlockFosBefore.toFixed(2)}.`
       : `Coupled Discontinuum DEM: No discontinuity sets, joint traces, or fault planes are logged for this round — discrete DEM key-block wedges are inactive until joints/faults are mapped.`,
     isSupportConfirmedInstalled
-      ? `After-Support Coupled Effect: Installed ESWA support (${activeSystemsSummary.join(' + ')}) [p_bolt=${rockBoltsPressureMpa.toFixed(3)} MPa${spotBoltsPressureMpa > 0 ? `, spot=${spotBoltsPressureMpa.toFixed(3)}` : ''}, p_shot=${shotcretePressureMpa.toFixed(3)} MPa, p_mesh=${(wireMeshRetentionKpa / 1000).toFixed(3)} MPa, p_rib=${steelSetOrLatticePressureMpa.toFixed(3)} MPa${forepolingOrCanopyPressureMpa > 0 ? `, p_fore=${forepolingOrCanopyPressureMpa.toFixed(3)} MPa` : ''}; k_s=${totalSupportStiffnessMpaPerM.toFixed(1)} MPa/m] with ${boltBarInputs.length} bolt bar(s) (max axial load ${maxBoltAxialForceKn.toFixed(1)} kN) + composite liner reduces displacement to ${femAfterOut.maxDisplacementMm.toFixed(2)} mm (-${Math.max(0, Math.round(((femBeforeOut.maxDisplacementMm - femAfterOut.maxDisplacementMm) / Math.max(0.1, femBeforeOut.maxDisplacementMm)) * 100))}%) and raises FoS_FEM from ${femBeforeOut.continuumFactorOfSafety.toFixed(2)} to ${femAfterOut.continuumFactorOfSafety.toFixed(2)}${demKeyBlocks.length > 0 ? ` (FoS_DEM: ${minBlockFosBefore.toFixed(2)} → ${minBlockFosAfter.toFixed(2)})` : ''}.`
+      ? `Stage (c) After-Support Effect (${activeSystemsSummary.join(' + ')}, solved p_i = ${solvedSupportPressureMpa.toFixed(3)} MPa, k_s = ${totalSupportStiffnessMpaPerM.toFixed(1)} MPa/m): Crown ${femBeforeOut.crownDisplacementMm.toFixed(2)}→${femAfterOut.crownDisplacementMm.toFixed(2)} mm, Wall ${femBeforeOut.sidewallDisplacementMm.toFixed(2)}→${femAfterOut.sidewallDisplacementMm.toFixed(2)} mm (conv ${femAfterOut.tunnelConvergencePct.toFixed(2)}%), Invert ${femBeforeOut.invertHeaveMm.toFixed(2)}→${femAfterOut.invertHeaveMm.toFixed(2)} mm; FoS_FEM ${femBeforeOut.continuumFactorOfSafety.toFixed(2)}→${femAfterOut.continuumFactorOfSafety.toFixed(2)}${demKeyBlocks.length > 0 ? ` | FoS_DEM ${minBlockFosBefore.toFixed(2)}→${minBlockFosAfter.toFixed(2)}` : ''}.`
       : `WARNING — No Installed Support Confirmed in Current Face Record: Enable rock bolts, shotcrete, wire mesh, or ribs in Support System to evaluate reinforced After-Support performance.`,
     ...(feaAfter.hasUnlinedInvertWarning && feaAfter.unlinedInvertMinFos !== undefined
       ? [
@@ -4619,6 +4349,86 @@ export function runCompleteFemDemAnalysis(
   }
   const isAfterAnalysisReady = isBeforeAnalysisReady && isSupportConfirmedInstalled;
 
+  const diagBlocksSummary: DiagnosticDemBlockSummary[] = demKeyBlocks.map((b) => ({
+    id: b.id,
+    label: b.label,
+    locationZone: b.locationZone,
+    apexDepthMeters: b.apexDepthMeters,
+    perimeterWidthMeters: b.perimeterWidthMeters,
+    drivingForceKn: b.drivingForceKn,
+    resistingForceBeforeKn: b.resistingForceBeforeKn,
+    resistingForceAfterKn: b.resistingForceAfterKn,
+    fosBefore: b.fosBefore,
+    fosAfter: b.fosAfter,
+    boltSupportKn: b.boltSupportKn,
+    shotcreteSupportKn: b.shotcreteSupportKn,
+    wireMeshSupportKn: b.wireMeshSupportKn,
+    ribSupportKn: b.ribSupportKn,
+    forepolingSupportKn: b.forepolingSupportKn,
+  }));
+
+  const detailedEngineeringReport = buildDetailedFemDemEngineeringReport({
+    location,
+    round,
+    meshDomain,
+    supportModel,
+    feaBefore,
+    feaAfter,
+    effectiveP0Mpa,
+    pCrMpa,
+    sigmaV_Mpa,
+    sigmaH_Mpa,
+    poreWaterKpa: pPoreWater.value,
+    unitWeightKnM3: pUnitWeight.value,
+    overburdenDepthM: pOverburden.value,
+    k0: pK0.value,
+    intactUcsMpa: pIntactUcs.value,
+    intactEiGpa: pIntactEi.value,
+    modulusRatioMr: weightedModulusRatioMr,
+    mi: pMi.value,
+    poissonRatio: pPoisson.value,
+    blastD: D,
+    gsiVal,
+    rmrVal: safeRmrValue,
+    qVal: safeQValue,
+    ermGpa: pErm.value,
+    cRmMpa: pCohesionRm.value,
+    phiRmDeg: pFrictionRm.value,
+    scmMpa: pScm.value,
+    mb,
+    s,
+    a,
+    jrc: pJointJrc.value,
+    jcsMpa: pJointJcs.value,
+    phiJDeg: pJointFriction.value,
+    cJKpa: pJointCohesion.value,
+    knGpaM: pJointKn.value,
+    ksGpaM: pJointKs.value,
+    avgSpacingM,
+    avgPersistenceM,
+    avgApertureMm,
+    equivalentRadiusM,
+    spanWidthM,
+    totalHeightM,
+    isVertShaft,
+    isShaftHalfFace,
+    shaftHalfSide,
+    shaftMedianStatus,
+    dominantLithology: lithoInfo.dominant,
+    lithologyFormulaLabel: loggedReferenceBasis.compositeFormulaLabel,
+    ucsSourceLabel: loggedReferenceBasis.loggedUcsSourceLabel,
+    classificationSourceLabel: loggedReferenceBasis.classificationSourceLabel,
+    isBeforeAnalysisReady,
+    demJointPlanesCount: demJointPlanes.length,
+    demKeyBlocks: diagBlocksSummary,
+    wedgePolygonsM: wedgePolygonsForDiag,
+    relaxationFactorLambda: stressReleaseLambda,
+    maxBoltAxialForceKn,
+    boltAnchorageMarginMeters,
+    governingDepthAfterM,
+    combinedStabilityStatusAfter,
+  });
+
   return {
     projectName: project?.projectName || 'ESWA Project',
     locationName: location?.name || 'Heading 1',
@@ -4697,6 +4507,7 @@ export function runCompleteFemDemAnalysis(
     overriddenParametersCount: parameters.filter((p) => p.provenance === 'ENGINEER_OVERRIDE').length,
     missingParametersCount: parameters.filter((p) => p.provenance === 'MISSING_INPUT').length,
     supportBreakdown,
+    relaxationFactorLambda: stressReleaseLambda,
     femBefore: femBeforeOut,
     femAfter: femAfterOut,
     grcCurve,
@@ -4750,6 +4561,7 @@ export function runCompleteFemDemAnalysis(
       engineeringSynthesis,
     },
     methodologyAndLimitations,
+    detailedEngineeringReport,
   };
 }
 
@@ -4802,6 +4614,108 @@ export function exportStandaloneFemDemWordReport(
           .join(' + ')
       : 'Unmapped Rock Mass Baseline';
 
+  const diag = result.detailedEngineeringReport;
+  const inputStepsHtml = diag.inputDerivationSteps
+    .map(
+      (s) => `
+      <tr>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${s.stepNumber}. ${s.title}</td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${s.loggedBasis}</td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-size:8.5pt;">${s.formula}<br/><em>${s.substitutedCalc}</em></td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-weight:bold;">${s.outputSummary}</td>
+      </tr>`
+    )
+    .join('');
+
+  const modelStepsHtml = diag.numericalModelingSteps
+    .map(
+      (m) => `
+      <tr>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${m.stageName}</td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${m.solverMethod}<br/><em>${m.liveConfiguration}</em></td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${m.mathematicalLaw}</td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-size:8.5pt;font-weight:bold;">${m.computedOutcome}</td>
+      </tr>`
+    )
+    .join('');
+
+  const supportRelHtml = diag.supportRelations
+    .map(
+      (sr) => `
+      <tr>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${sr.name} <span style="color:${sr.active ? '#047857' : '#64748b'};">[${sr.active ? 'ACTIVE' : 'OFF'}]</span></td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${sr.specSummary}</td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-size:8.5pt;">p=${sr.pressureLabel}<br/>k=${sr.stiffnessLabel}<br/>DEM=${sr.demContributionLabel}</td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;"><strong>Formula:</strong> ${sr.calculationFormula}<br/><strong>FEM:</strong> ${sr.femMechanism}<br/><strong>DEM:</strong> ${sr.demMechanism}</td>
+      </tr>`
+    )
+    .join('');
+
+  const verifyHtml = diag.verificationChecks
+    .map(
+      (v) => `
+      <tr>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${v.criterion}</td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;text-align:center;color:${
+          v.status === 'PASS' ? '#047857' : v.status === 'WARN' ? '#b45309' : '#be123c'
+        };">${v.status}</td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-size:8.5pt;">${v.measuredValue}</td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${v.targetCriterion}<br/><em>${v.verificationMethod}</em></td>
+      </tr>`
+    )
+    .join('');
+
+  const critReasonsHtml = diag.criticalityDiagnosis.reasons
+    .map(
+      (r) => `
+      <tr>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;color:${
+          r.severity === 'CRITICAL' ? '#be123c' : r.severity === 'MODERATE' ? '#b45309' : '#047857'
+        };">${r.severity}</td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${r.title}</td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-size:8.5pt;">${r.calculatedFormula}</td>
+        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${r.explanation}</td>
+      </tr>`
+    )
+    .join('');
+
+  const recPlanHtml = diag.recommendedSupport
+    ? `
+    <h2>5. Software-Recommended Required Support Plan to Achieve FoS ≥ ${diag.recommendedSupport.targetFos.toFixed(2)}</h2>
+    <p><strong>Verification Note:</strong> ${diag.recommendedSupport.verificationNote}</p>
+    <p style="font-family:monospace;">
+      <strong>Predicted After-Recommendation Metrics:</strong>
+      FoS_FEM = ${diag.recommendedSupport.verifiedFemFos.toFixed(2)} |
+      ${diag.recommendedSupport.verifiedDemFos !== null ? `FoS_DEM = ${diag.recommendedSupport.verifiedDemFos.toFixed(2)} | ` : ''}
+      u_max = ${diag.recommendedSupport.verifiedMaxDispMm.toFixed(2)} mm |
+      d_p = ${diag.recommendedSupport.verifiedPlasticDepthM.toFixed(2)} m |
+      p_eq = ${diag.recommendedSupport.verifiedTotalPressureMpa.toFixed(3)} MPa
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>Support Element</th>
+          <th>Current Configured Spec</th>
+          <th>Recommended Upgrade Spec</th>
+          <th>Engineering Justification</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${diag.recommendedSupport.changesList
+          .map(
+            (c) => `
+          <tr>
+            <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${c.element}</td>
+            <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-size:8.5pt;">${c.currentSpec}</td>
+            <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-weight:bold;color:#047857;font-size:8.5pt;">${c.recommendedSpec}</td>
+            <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${c.engineeringReason}</td>
+          </tr>`
+          )
+          .join('')}
+      </tbody>
+    </table>`
+    : '';
+
   const html = `
   <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
   <head>
@@ -4845,7 +4759,37 @@ export function exportStandaloneFemDemWordReport(
       </tr>
     </table>
 
-    <h2>2. Before-Support vs. After-Support Numerical Comparison (FEM + DEM)</h2>
+    <h2>2. Input Parameter Calculation Ledger (Empirical Equations Substituted with Live Logged Data)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Derivation Step</th>
+          <th>Logged Field Basis</th>
+          <th>Governing Formula &amp; Substitution</th>
+          <th>Computed Output</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${inputStepsHtml}
+      </tbody>
+    </table>
+
+    <h2>3. Numerical Modeling Workflow (2D CST FEM + Goodman–Shi DEM + Ground–Support Coupling)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Numerical Stage</th>
+          <th>Solver &amp; Mesh Configuration</th>
+          <th>Governing Constitutional Law</th>
+          <th>Computed Outcome</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${modelStepsHtml}
+      </tbody>
+    </table>
+
+    <h2>4. Before-Support vs. After-Support Comparison &amp; Criticality Diagnosis (${diag.criticalityDiagnosis.overallStatus})</h2>
     <table>
       <thead>
         <tr>
@@ -4872,11 +4816,25 @@ export function exportStandaloneFemDemWordReport(
           <td>-${(result.femBefore.plasticZoneDepthMeters - result.femAfter.plasticZoneDepthMeters).toFixed(2)} m yield reduction</td>
         </tr>
         <tr>
-          <td><strong>Max Radial Boundary Displacement (u_max)</strong></td>
+          <td><strong>Crown Displacement (u_crown)</strong></td>
           <td>mm</td>
-          <td>${result.femBefore.maxDisplacementMm.toFixed(2)} mm</td>
-          <td><strong>${result.femAfter.maxDisplacementMm.toFixed(2)} mm</strong></td>
-          <td>-${(result.femBefore.maxDisplacementMm - result.femAfter.maxDisplacementMm).toFixed(2)} mm convergence reduction</td>
+          <td>${result.femBefore.crownDisplacementMm.toFixed(2)} mm</td>
+          <td><strong>${result.femAfter.crownDisplacementMm.toFixed(2)} mm</strong></td>
+          <td>-${(result.femBefore.crownDisplacementMm - result.femAfter.crownDisplacementMm).toFixed(2)} mm crown reduction</td>
+        </tr>
+        <tr>
+          <td><strong>Sidewall Displacement (u_wall) &amp; Convergence</strong></td>
+          <td>mm (%)</td>
+          <td>${result.femBefore.sidewallDisplacementMm.toFixed(2)} mm (${result.femBefore.tunnelConvergencePct.toFixed(2)}%)</td>
+          <td><strong>${result.femAfter.sidewallDisplacementMm.toFixed(2)} mm (${result.femAfter.tunnelConvergencePct.toFixed(2)}%)</strong></td>
+          <td>-${(result.femBefore.sidewallDisplacementMm - result.femAfter.sidewallDisplacementMm).toFixed(2)} mm wall reduction</td>
+        </tr>
+        <tr>
+          <td><strong>Invert Heave (u_invert)</strong></td>
+          <td>mm</td>
+          <td>${result.femBefore.invertHeaveMm.toFixed(2)} mm</td>
+          <td><strong>${result.femAfter.invertHeaveMm.toFixed(2)} mm</strong></td>
+          <td>-${(result.femBefore.invertHeaveMm - result.femAfter.invertHeaveMm).toFixed(2)} mm invert reduction</td>
         </tr>
         <tr>
           <td><strong>Max Tangential Stress (σ_θ,max)</strong></td>
@@ -4899,17 +4857,56 @@ export function exportStandaloneFemDemWordReport(
           <td><strong>${result.demKeyBlocks.length > 0 ? result.minBlockFosAfter.toFixed(2) : 'N/A (No Joints)'}</strong></td>
           <td>${result.demKeyBlocks.length > 0 ? `+${(result.minBlockFosAfter - result.minBlockFosBefore).toFixed(2)}` : 'No DEM wedges'}</td>
         </tr>
-        <tr>
-          <td><strong>Max Joint Opening / Shear Slip (DEM)</strong></td>
-          <td>mm</td>
-          <td>${result.demJointPlanes.length > 0 ? `Open: ${result.maxJointOpeningBeforeMm} mm | Slip: ${result.maxJointSlipBeforeMm} mm` : 'N/A (No Joints)'}</td>
-          <td><strong>${result.demJointPlanes.length > 0 ? `Open: ${result.maxJointOpeningAfterMm} mm | Slip: ${result.maxJointSlipAfterMm} mm` : 'N/A (No Joints)'}</strong></td>
-          <td>${result.demJointPlanes.length > 0 ? 'Joint interlock clamped' : 'Inactive'}</td>
-        </tr>
       </tbody>
     </table>
 
-    <h2>3. DEM Discrete Key-Block &amp; Wedge Limit-Equilibrium Assessment</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Severity</th>
+          <th>Calculated Criticality / Stability Reason</th>
+          <th>Governing Formula &amp; Deficit Calculation</th>
+          <th>Engineering Explanation</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${critReasonsHtml}
+      </tbody>
+    </table>
+
+    ${recPlanHtml}
+
+    <h2>6. Per-Support After-Support Mechanics Relation (FEM &amp; DEM Breakdown)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Support System</th>
+          <th>Configured Specification</th>
+          <th>Pressure / Stiffness / DEM</th>
+          <th>Formula &amp; Coupled FEM / DEM Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${supportRelHtml}
+      </tbody>
+    </table>
+
+    <h2>7. Automated Engineering Verification Matrix</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Verification Criterion</th>
+          <th>Result</th>
+          <th>Measured Live Value</th>
+          <th>Target Criterion &amp; Method</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${verifyHtml}
+      </tbody>
+    </table>
+
+    <h2>8. DEM Discrete Key-Block &amp; Wedge Limit-Equilibrium Assessment</h2>
     <table>
       <thead>
         <tr>
@@ -4925,14 +4922,7 @@ export function exportStandaloneFemDemWordReport(
       </tbody>
     </table>
 
-    <h2>4. Installed ESWA Support System &amp; Coupled Synthesis</h2>
-    <p><strong>Support Status:</strong> ${result.supportBreakdown.supportStatusMessage}</p>
-    <p><strong>Active Support Elements:</strong> ${result.supportBreakdown.activeSystemsSummary.join(' • ') || 'None'}</p>
-    <ul>
-      ${result.combinedInteraction.engineeringSynthesis.map((s) => `<li>${s}</li>`).join('')}
-    </ul>
-
-    <h2>5. Material Properties, Logged-Data Reference Sources &amp; Parameter Provenance</h2>
+    <h2>9. Material Properties, Logged-Data Reference Sources &amp; Parameter Provenance</h2>
     <p style="font-size:9pt;color:#475569;">
       Reference values are dynamically synthesized from the round's area-weighted logged lithologies (${lithoSharesHtml}), UCS/strength ratings, and mapped discontinuity sets/traces/faults.
     </p>
@@ -4950,16 +4940,6 @@ export function exportStandaloneFemDemWordReport(
         ${paramRowsHtml}
       </tbody>
     </table>
-
-    <h2>6. Calculation Methods, Empirical Correlations &amp; Limitations</h2>
-    <ul>
-      ${result.methodologyAndLimitations
-        .map(
-          (m) =>
-            `<li><strong>${m.title}:</strong> ${m.formulaSummary} <em>(${m.referenceCitation})</em> — ${m.limitationNote}</li>`
-        )
-        .join('')}
-    </ul>
   </body>
   </html>`;
 
@@ -4983,8 +4963,13 @@ registerFemDemExportSummaryResolver((project, location, round, mappingDomain, su
     isSupportInstalled: res.supportBreakdown.isSupportConfirmedInstalled,
     activeSystemsSummary: res.supportBreakdown.activeSystemsSummary,
     combinedStabilityStatusAfter: res.combinedInteraction.combinedStabilityStatusAfter,
+    relaxationFactorLambda: res.relaxationFactorLambda,
     before: {
       maxDisplacementMm: res.femBefore.maxDisplacementMm,
+      crownDisplacementMm: res.femBefore.crownDisplacementMm,
+      sidewallDisplacementMm: res.femBefore.sidewallDisplacementMm,
+      invertHeaveMm: res.femBefore.invertHeaveMm,
+      tunnelConvergencePct: res.femBefore.tunnelConvergencePct,
       plasticZoneDepthMeters: res.femBefore.plasticZoneDepthMeters,
       continuumFos: res.femBefore.continuumFactorOfSafety,
       demMinFos: res.demKeyBlocks.length > 0 ? res.minBlockFosBefore : null,
@@ -4993,6 +4978,10 @@ registerFemDemExportSummaryResolver((project, location, round, mappingDomain, su
     after: {
       internalSupportPressureMpa: res.femAfter.internalSupportPressureMpa,
       maxDisplacementMm: res.femAfter.maxDisplacementMm,
+      crownDisplacementMm: res.femAfter.crownDisplacementMm,
+      sidewallDisplacementMm: res.femAfter.sidewallDisplacementMm,
+      invertHeaveMm: res.femAfter.invertHeaveMm,
+      tunnelConvergencePct: res.femAfter.tunnelConvergencePct,
       plasticZoneDepthMeters: res.femAfter.plasticZoneDepthMeters,
       continuumFos: res.femAfter.continuumFactorOfSafety,
       demMinFos: res.demKeyBlocks.length > 0 ? res.minBlockFosAfter : null,

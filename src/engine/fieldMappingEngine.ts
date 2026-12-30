@@ -667,11 +667,12 @@ export interface FieldSupportSystemConfig {
   rockClass?: string;
   customClassLabel?: string;
   wireMeshEnabled: boolean;
-  wireMeshScope: 'crown_only' | 'crown_and_wall' | 'crown' | 'crown_wall';
+  wireMeshScope: 'crown_only' | 'crown_and_wall' | 'crown' | 'crown_wall' | 'full';
   wireMeshType: string;
+  wireMeshLayers?: number;
   rockBoltsEnabled: boolean;
   rockBoltEnabled?: boolean;
-  rockBoltScope: 'crown_only' | 'crown_and_wall' | 'crown' | 'crown_wall';
+  rockBoltScope: 'crown_only' | 'crown_and_wall' | 'crown' | 'crown_wall' | 'full';
   rockBoltType: string;
   rockBoltLengthM: number;
   rockBoltDiameterMm?: number;
@@ -680,7 +681,7 @@ export interface FieldSupportSystemConfig {
   rockBoltSpacingInPlaneM?: number;
   rockBoltSpacingPullM?: number;
   shotcreteEnabled: boolean;
-  shotcreteScope: 'crown_only' | 'crown_and_wall' | 'crown' | 'crown_wall';
+  shotcreteScope: 'crown_only' | 'crown_and_wall' | 'crown' | 'crown_wall' | 'full';
   shotcreteType: 'SFRS' | 'Plain' | 'Plain Shotcrete' | 'SFRS (Steel Fibre)' | 'PP Fibre Shotcrete';
   shotcreteCrownThicknessMm: number;
   shotcreteWallThicknessMm: number;
@@ -694,6 +695,7 @@ export interface FieldSupportSystemConfig {
   steelRibType?: 'none' | 'lattice_girder' | 'ismb';
   steelRibSpec?: string;
   steelRibSpacingM?: number;
+  steelRibScope?: 'crown_only' | 'crown_and_wall' | 'crown' | 'crown_wall' | 'full';
   spotBoltsEnabled: boolean;
   spotBolts: FieldSpotBoltItem[];
   /** Protection / Production / Cavity Support (Forepoling, Pipe Roofing & Grouting) */
@@ -967,6 +969,7 @@ export interface FieldExcavationRound {
     mode: 'fem' | 'dem' | 'combined';
     overburdenDepthM?: number;
     horizontalStressRatioK0?: number;
+    stressReleaseLambda?: number;
     blastDamageFactorD?: number;
     parameterOverrides: Record<string, number>;
     siteTestParameters?: Record<string, number>;
@@ -7645,8 +7648,13 @@ export interface FemDemSummaryExportData {
   isSupportInstalled: boolean;
   activeSystemsSummary: string[];
   combinedStabilityStatusAfter: string;
+  relaxationFactorLambda?: number;
   before: {
     maxDisplacementMm: number;
+    crownDisplacementMm?: number;
+    sidewallDisplacementMm?: number;
+    invertHeaveMm?: number;
+    tunnelConvergencePct?: number;
     plasticZoneDepthMeters: number;
     continuumFos: number;
     demMinFos: number | null;
@@ -7655,6 +7663,10 @@ export interface FemDemSummaryExportData {
   after: {
     internalSupportPressureMpa: number;
     maxDisplacementMm: number;
+    crownDisplacementMm?: number;
+    sidewallDisplacementMm?: number;
+    invertHeaveMm?: number;
+    tunnelConvergencePct?: number;
     plasticZoneDepthMeters: number;
     continuumFos: number;
     demMinFos: number | null;
@@ -8340,9 +8352,9 @@ export function buildFieldMappingTwoPageWordHtml(
     <tbody>
       <tr>
         <th style="width:24%;background:#f8fafc;">Before Support (p_i = 0 MPa)</th>
-        <td style="width:26%;font-family:monospace;">u_max = ${femDemSummary.before.maxDisplacementMm.toFixed(2)} mm | dp = ${femDemSummary.before.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.before.continuumFos.toFixed(2)}${femDemSummary.before.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.before.demMinFos.toFixed(2)}` : ''}</td>
-        <th style="width:24%;background:#f8fafc;">After Support (p_i = ${femDemSummary.after.internalSupportPressureMpa.toFixed(3)} MPa)</th>
-        <td style="width:26%;font-family:monospace;font-weight:bold;">${femDemSummary.isSupportInstalled ? `u_max = ${femDemSummary.after.maxDisplacementMm.toFixed(2)} mm | dp = ${femDemSummary.after.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.after.continuumFos.toFixed(2)}${femDemSummary.after.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.after.demMinFos.toFixed(2)}` : ''}` : 'Not Applicable — No Support Installed'}</td>
+        <td style="width:26%;font-family:monospace;">Crown = ${(femDemSummary.before.crownDisplacementMm ?? femDemSummary.before.maxDisplacementMm).toFixed(2)} mm | Wall = ${(femDemSummary.before.sidewallDisplacementMm ?? 0).toFixed(2)} mm (${(femDemSummary.before.tunnelConvergencePct ?? 0).toFixed(2)}%) | Inv = ${(femDemSummary.before.invertHeaveMm ?? 0).toFixed(2)} mm | dp = ${femDemSummary.before.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.before.continuumFos.toFixed(2)}${femDemSummary.before.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.before.demMinFos.toFixed(2)}` : ''}</td>
+        <th style="width:24%;background:#f8fafc;">After Support (λ = ${(femDemSummary.relaxationFactorLambda ?? 0.4).toFixed(2)}, p_i = ${femDemSummary.after.internalSupportPressureMpa.toFixed(3)} MPa)</th>
+        <td style="width:26%;font-family:monospace;font-weight:bold;">${femDemSummary.isSupportInstalled ? `Crown = ${(femDemSummary.after.crownDisplacementMm ?? femDemSummary.after.maxDisplacementMm).toFixed(2)} mm | Wall = ${(femDemSummary.after.sidewallDisplacementMm ?? 0).toFixed(2)} mm (${(femDemSummary.after.tunnelConvergencePct ?? 0).toFixed(2)}%) | Inv = ${(femDemSummary.after.invertHeaveMm ?? 0).toFixed(2)} mm | dp = ${femDemSummary.after.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.after.continuumFos.toFixed(2)}${femDemSummary.after.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.after.demMinFos.toFixed(2)}` : ''}` : 'Not Applicable — No Support Installed'}</td>
       </tr>
       <tr>
         <th style="background:#f8fafc;">Support &amp; Reference Basis</th>
@@ -8434,9 +8446,9 @@ export function buildFieldMappingTwoPageWordHtml(
     <tbody>
       <tr>
         <th style="width:24%;background:#f8fafc;">Before Support (p_i = 0 MPa)</th>
-        <td style="width:26%;font-family:monospace;">u_max = ${femDemSummary.before.maxDisplacementMm.toFixed(2)} mm | dp = ${femDemSummary.before.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.before.continuumFos.toFixed(2)}${femDemSummary.before.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.before.demMinFos.toFixed(2)}` : ''}</td>
-        <th style="width:24%;background:#f8fafc;">After Support (p_i = ${femDemSummary.after.internalSupportPressureMpa.toFixed(3)} MPa)</th>
-        <td style="width:26%;font-family:monospace;font-weight:bold;">${femDemSummary.isSupportInstalled ? `u_max = ${femDemSummary.after.maxDisplacementMm.toFixed(2)} mm | dp = ${femDemSummary.after.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.after.continuumFos.toFixed(2)}${femDemSummary.after.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.after.demMinFos.toFixed(2)}` : ''}` : 'Not Applicable — No Support Installed'}</td>
+        <td style="width:26%;font-family:monospace;">Crown = ${(femDemSummary.before.crownDisplacementMm ?? femDemSummary.before.maxDisplacementMm).toFixed(2)} mm | Wall = ${(femDemSummary.before.sidewallDisplacementMm ?? 0).toFixed(2)} mm (${(femDemSummary.before.tunnelConvergencePct ?? 0).toFixed(2)}%) | Inv = ${(femDemSummary.before.invertHeaveMm ?? 0).toFixed(2)} mm | dp = ${femDemSummary.before.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.before.continuumFos.toFixed(2)}${femDemSummary.before.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.before.demMinFos.toFixed(2)}` : ''}</td>
+        <th style="width:24%;background:#f8fafc;">After Support (λ = ${(femDemSummary.relaxationFactorLambda ?? 0.4).toFixed(2)}, p_i = ${femDemSummary.after.internalSupportPressureMpa.toFixed(3)} MPa)</th>
+        <td style="width:26%;font-family:monospace;font-weight:bold;">${femDemSummary.isSupportInstalled ? `Crown = ${(femDemSummary.after.crownDisplacementMm ?? femDemSummary.after.maxDisplacementMm).toFixed(2)} mm | Wall = ${(femDemSummary.after.sidewallDisplacementMm ?? 0).toFixed(2)} mm (${(femDemSummary.after.tunnelConvergencePct ?? 0).toFixed(2)}%) | Inv = ${(femDemSummary.after.invertHeaveMm ?? 0).toFixed(2)} mm | dp = ${femDemSummary.after.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.after.continuumFos.toFixed(2)}${femDemSummary.after.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.after.demMinFos.toFixed(2)}` : ''}` : 'Not Applicable — No Support Installed'}</td>
       </tr>
       <tr>
         <th style="background:#f8fafc;">Support &amp; Reference Basis</th>
@@ -9702,15 +9714,15 @@ export async function exportFieldMappingTwoPagePdfSheet(
       fCtx,
       fy,
       'Before Support (pi = 0 MPa)',
-      `Max Disp u_max = ${femDemSummary.before.maxDisplacementMm.toFixed(2)} mm | Plastic Yield dp = ${femDemSummary.before.plasticZoneDepthMeters.toFixed(2)} m | FoS (FEM) = ${femDemSummary.before.continuumFos.toFixed(2)}${femDemSummary.before.demMinFos !== null ? ` | FoS (DEM) = ${femDemSummary.before.demMinFos.toFixed(2)}` : ''}`,
+      `Crown = ${(femDemSummary.before.crownDisplacementMm ?? femDemSummary.before.maxDisplacementMm).toFixed(2)} mm | Wall = ${(femDemSummary.before.sidewallDisplacementMm ?? 0).toFixed(2)} mm (${(femDemSummary.before.tunnelConvergencePct ?? 0).toFixed(2)}%) | Inv = ${(femDemSummary.before.invertHeaveMm ?? 0).toFixed(2)} mm | dp = ${femDemSummary.before.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.before.continuumFos.toFixed(2)}${femDemSummary.before.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.before.demMinFos.toFixed(2)}` : ''}`,
       Math.round(36 * scale)
     );
     fy = drawRowOnCtx(
       fCtx,
       fy,
-      `After Support (pi = ${femDemSummary.after.internalSupportPressureMpa.toFixed(3)} MPa)`,
+      `After Support (λ=${(femDemSummary.relaxationFactorLambda ?? 0.4).toFixed(2)}, pi=${femDemSummary.after.internalSupportPressureMpa.toFixed(3)} MPa)`,
       femDemSummary.isSupportInstalled
-        ? `Max Disp u_max = ${femDemSummary.after.maxDisplacementMm.toFixed(2)} mm | Plastic Yield dp = ${femDemSummary.after.plasticZoneDepthMeters.toFixed(2)} m | FoS (FEM) = ${femDemSummary.after.continuumFos.toFixed(2)}${femDemSummary.after.demMinFos !== null ? ` | FoS (DEM) = ${femDemSummary.after.demMinFos.toFixed(2)}` : ''}`
+        ? `Crown = ${(femDemSummary.after.crownDisplacementMm ?? femDemSummary.after.maxDisplacementMm).toFixed(2)} mm | Wall = ${(femDemSummary.after.sidewallDisplacementMm ?? 0).toFixed(2)} mm (${(femDemSummary.after.tunnelConvergencePct ?? 0).toFixed(2)}%) | Inv = ${(femDemSummary.after.invertHeaveMm ?? 0).toFixed(2)} mm | dp = ${femDemSummary.after.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femDemSummary.after.continuumFos.toFixed(2)}${femDemSummary.after.demMinFos !== null ? ` | FoS(DEM) = ${femDemSummary.after.demMinFos.toFixed(2)}` : ''}`
         : 'Not Applicable — No Support System Installed in Stage 8',
       Math.round(36 * scale)
     );

@@ -1,18 +1,27 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Calculator,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   Columns,
+  Cpu,
   Download,
   FileText,
+  Layers,
+  Loader2,
   Maximize2,
   Printer,
   RotateCcw,
+  ShieldAlert,
   Sliders,
   Sparkles,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -186,18 +195,52 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
     'ALL' | ResolvedGeotechParameter['category']
   >('ALL');
   const [isStandaloneReportOpen, setIsStandaloneReportOpen] = useState<boolean>(false);
+  const [diagReportTab, setDiagReportTab] = useState<
+    'all' | 'input' | 'modeling' | 'support' | 'verify'
+  >('all');
+  const [isDetailedReportExpanded, setIsDetailedReportExpanded] = useState<boolean>(true);
 
-  const analysisResult: CompleteFemDemAnalysisResult = useMemo(
-    () =>
-      runCompleteFemDemAnalysis(
-        activeProject,
-        activeLocation,
-        activeRound,
-        mappingDomain,
-        surfaceParams
-      ),
-    [activeProject, activeLocation, activeRound, mappingDomain, surfaceParams]
-  );
+  const [analysisResult, setAnalysisResult] = useState<CompleteFemDemAnalysisResult | null>(null);
+  const [isComputingAnalysis, setIsComputingAnalysis] = useState<boolean>(true);
+  const activeKeyRef = useRef<string>(`${activeLocation.id}::${activeRound.id}::${mappingDomain}`);
+
+  useEffect(() => {
+    const nextKey = `${activeLocation.id}::${activeRound.id}::${mappingDomain}`;
+    const isRoundSwitch = activeKeyRef.current !== nextKey || analysisResult === null;
+    if (activeKeyRef.current !== nextKey) {
+      activeKeyRef.current = nextKey;
+      setAnalysisResult(null);
+    }
+
+    let cancelled = false;
+    let rafId = 0;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    setIsComputingAnalysis(true);
+
+    // Yield one animation frame so the simple loading state paints immediately without UI freeze
+    const delayMs = isRoundSwitch ? 16 : 120;
+    rafId = requestAnimationFrame(() => {
+      timerId = setTimeout(() => {
+        if (cancelled) return;
+        const nextResult = runCompleteFemDemAnalysis(
+          activeProject,
+          activeLocation,
+          activeRound,
+          mappingDomain,
+          surfaceParams
+        );
+        if (cancelled) return;
+        setAnalysisResult(nextResult);
+        setIsComputingAnalysis(false);
+      }, delayMs);
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      if (timerId !== null) clearTimeout(timerId);
+    };
+  }, [activeProject, activeLocation, activeRound, mappingDomain, surfaceParams]);
 
   const handleSetMode = (mode: FemDemAnalysisMode) => {
     onUpdateRound((r) => ({
@@ -239,6 +282,22 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
     });
   };
 
+  const handleChangeLambda = (rawVal: string) => {
+    const num = parseFloat(rawVal);
+    onUpdateRound((r) => {
+      const prevCfg = r.femDemAnalysis || createDefaultFemDemConfig();
+      const clamped = isNaN(num) ? 0.4 : Math.max(0, Math.min(1, Number(num.toFixed(2))));
+      return {
+        ...r,
+        femDemAnalysis: {
+          ...prevCfg,
+          stressReleaseLambda: clamped,
+          lastUpdatedIso: new Date().toISOString(),
+        },
+      };
+    });
+  };
+
   const handleResetAllOverrides = () => {
     onUpdateRound((r) => ({
       ...r,
@@ -254,6 +313,7 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
   };
 
   const handleApplyAllLoggedReferenceValues = () => {
+    if (!analysisResult) return;
     const refOverburden =
       (analysisResult.parameters || []).find((p) => p.key === 'overburdenDepthM')
         ?.defaultReferenceValue ?? 95;
@@ -319,34 +379,47 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
     }));
   };
 
+  const handleApplyRecommendedSupport = () => {
+    const rec = analysisResult?.detailedEngineeringReport?.recommendedSupport;
+    if (!rec) return;
+    onUpdateRound((r) => ({
+      ...r,
+      supportSystem: {
+        ...(r.supportSystem || {}),
+        ...rec.recommendedConfig,
+      },
+    }));
+  };
+
   const selectedElement = useMemo(
-    () => (analysisResult.meshElements || []).find((e) => e.id === selectedElementId) || null,
-    [analysisResult.meshElements, selectedElementId]
+    () => (analysisResult?.meshElements || []).find((e) => e.id === selectedElementId) || null,
+    [analysisResult?.meshElements, selectedElementId]
   );
 
   const selectedBlock = useMemo(
     () =>
-      (analysisResult.demKeyBlocks || []).find((b) => b.id === selectedBlockId) ||
-      analysisResult.criticalBlockBefore,
-    [analysisResult.demKeyBlocks, analysisResult.criticalBlockBefore, selectedBlockId]
+      (analysisResult?.demKeyBlocks || []).find((b) => b.id === selectedBlockId) ||
+      analysisResult?.criticalBlockBefore ||
+      null,
+    [analysisResult?.demKeyBlocks, analysisResult?.criticalBlockBefore, selectedBlockId]
   );
 
   const filteredParameters = useMemo(() => {
-    const allParams = analysisResult.parameters || [];
+    const allParams = analysisResult?.parameters || [];
     if (selectedParamCategory === 'ALL') return allParams;
     return allParams.filter((p) => p.category === selectedParamCategory);
-  }, [analysisResult.parameters, selectedParamCategory]);
+  }, [analysisResult?.parameters, selectedParamCategory]);
 
-  const overburdenParam = (analysisResult.parameters || []).find(
+  const overburdenParam = (analysisResult?.parameters || []).find(
     (p) => p.key === 'overburdenDepthM'
   );
-  const k0Param = (analysisResult.parameters || []).find(
+  const k0Param = (analysisResult?.parameters || []).find(
     (p) => p.key === 'horizontalStressRatioK0'
   );
-  const ermParam = (analysisResult.parameters || []).find(
+  const ermParam = (analysisResult?.parameters || []).find(
     (p) => p.key === 'rockMassModulusErmGpa'
   );
-  const ucsParam = (analysisResult.parameters || []).find(
+  const ucsParam = (analysisResult?.parameters || []).find(
     (p) => p.key === 'intactUcsMpa'
   );
 
@@ -354,13 +427,11 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
     const initVal =
       femDemCfg.overburdenDepthM ??
       femDemCfg.parameterOverrides?.overburdenDepthM ??
-      (analysisResult.prerequisites.hasOverburden ? overburdenParam?.value : '');
+      '';
     return initVal !== undefined && initVal !== '' ? String(initVal) : '';
   });
   const [ucsDraft, setUcsDraft] = useState<string>(() => {
-    const initUcs =
-      femDemCfg.parameterOverrides?.intactUcsMpa ??
-      (analysisResult.prerequisites.hasRockStrengthOrLithology ? ucsParam?.value : '');
+    const initUcs = femDemCfg.parameterOverrides?.intactUcsMpa ?? '';
     return initUcs !== undefined && initUcs !== '' ? String(initUcs) : '';
   });
 
@@ -368,25 +439,25 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
     const committedH =
       femDemCfg.overburdenDepthM ??
       femDemCfg.parameterOverrides?.overburdenDepthM ??
-      (analysisResult.prerequisites.hasOverburden ? overburdenParam?.value : undefined);
+      (analysisResult?.prerequisites.hasOverburden ? overburdenParam?.value : undefined);
     setOverburdenDraft(committedH !== undefined ? String(committedH) : '');
   }, [
     activeRound.id,
     femDemCfg.overburdenDepthM,
     femDemCfg.parameterOverrides?.overburdenDepthM,
-    analysisResult.prerequisites.hasOverburden,
+    analysisResult?.prerequisites.hasOverburden,
     overburdenParam?.value,
   ]);
 
   React.useEffect(() => {
     const committedUcs =
       femDemCfg.parameterOverrides?.intactUcsMpa ??
-      (analysisResult.prerequisites.hasRockStrengthOrLithology ? ucsParam?.value : undefined);
+      (analysisResult?.prerequisites.hasRockStrengthOrLithology ? ucsParam?.value : undefined);
     setUcsDraft(committedUcs !== undefined ? String(committedUcs) : '');
   }, [
     activeRound.id,
     femDemCfg.parameterOverrides?.intactUcsMpa,
-    analysisResult.prerequisites.hasRockStrengthOrLithology,
+    analysisResult?.prerequisites.hasRockStrengthOrLithology,
     ucsParam?.value,
   ]);
 
@@ -404,8 +475,8 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
 
   // Shared Before/After FEA Scalar Field Range & Exact Marching-Triangles Iso-Contour Extraction
   const contourData = useMemo(() => {
-    const nodes = analysisResult.meshNodes || [];
-    const elems = analysisResult.meshElements || [];
+    const nodes = analysisResult?.meshNodes || [];
+    const elems = analysisResult?.meshElements || [];
 
     if (contourMode === 'lithology' || nodes.length === 0 || elems.length === 0) {
       return {
@@ -476,7 +547,35 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
       bandsBefore: buildMarchingTriangleIsoBands(buildTris(false), rangeMin, rangeMax, palette),
       bandsAfter: buildMarchingTriangleIsoBands(buildTris(true), rangeMin, rangeMax, palette),
     };
-  }, [analysisResult.meshNodes, analysisResult.meshElements, contourMode]);
+  }, [analysisResult?.meshNodes, analysisResult?.meshElements, contourMode]);
+
+  if (!analysisResult) {
+    return (
+      <div className="flex-1 min-h-0 flex items-center justify-center p-6 bg-[#0B0F19] text-slate-100">
+        <div className="bg-slate-900 border border-slate-700/80 rounded-2xl px-7 py-6 max-w-sm w-full flex flex-col items-center text-center gap-3 shadow-xl">
+          <Loader2 className="w-8 h-8 text-cyan-400 animate-spin" />
+          <div className="space-y-1">
+            <div className="text-sm font-black tracking-wide text-white">
+              Loading FEM &amp; DEM Analysis...
+            </div>
+            <p className="text-xs text-slate-400">
+              Generating mesh and solving staged rock-support stability.
+            </p>
+          </div>
+          {backStageLabel && onBackToSupport && (
+            <button
+              type="button"
+              onClick={onBackToSupport}
+              className="mt-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{backStageLabel}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   // Render Genuine 1:1 True-Scale 2D Conformal CST Finite Element + DEM Cross-Section Viewport
   const renderCrossSectionSvg = (stageType: 'before' | 'after') => {
@@ -977,37 +1076,47 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
             <rect
               x="0"
               y="0"
-              width="206"
-              height="44"
+              width="252"
+              height="55"
               rx="5"
               fill="#0f172a"
-              fillOpacity="0.88"
+              fillOpacity="0.9"
               stroke="#334155"
               strokeWidth="1"
             />
             <text
               x="7"
               y="13"
-              fontSize="7.6"
+              fontSize="7.4"
               fontFamily="IBM Plex Mono, monospace"
               fontWeight="bold"
               fill="#e2e8f0"
             >
-              {analysisResult.excavationShapeLabel} ({analysisResult.spanWidthM}×{analysisResult.totalHeightM}m)
+              {analysisResult.excavationShapeLabel} ({analysisResult.spanWidthM}×{analysisResult.totalHeightM}m) | λ={(analysisResult.relaxationFactorLambda ?? 0.4).toFixed(2)}
             </text>
             <text
               x="7"
-              y="25"
-              fontSize="8.2"
+              y="26"
+              fontSize="7.8"
               fontFamily="IBM Plex Mono, monospace"
               fontWeight="bold"
               fill={isAfter ? '#34d399' : '#fca5a5'}
             >
-              u_max={femState.maxDisplacementMm.toFixed(2)}mm | dp={femState.plasticZoneDepthMeters.toFixed(2)}m
+              Crn={femState.crownDisplacementMm.toFixed(2)} | Wall={femState.sidewallDisplacementMm.toFixed(2)} | Inv={femState.invertHeaveMm.toFixed(2)} mm
             </text>
             <text
               x="7"
-              y="37"
+              y="38"
+              fontSize="7.3"
+              fontFamily="IBM Plex Mono, monospace"
+              fontWeight="bold"
+              fill="#cbd5e1"
+            >
+              Conv={femState.tunnelConvergencePct.toFixed(2)}% | dp={femState.plasticZoneDepthMeters.toFixed(2)}m | p_i={femState.internalSupportPressureMpa.toFixed(3)}MPa
+            </text>
+            <text
+              x="7"
+              y="50"
               fontSize="7.4"
               fontFamily="IBM Plex Mono, monospace"
               fontWeight="bold"
@@ -1108,46 +1217,46 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
             <text
               x="6"
               y={svgH - 42}
-              fontSize="7.8"
+              fontSize="7.5"
               fontFamily="Arial, sans-serif"
               fontWeight="bold"
               fill="#334155"
             >
-              PCG Solved
+              Skyline LDL^T
             </text>
             <text
               x="6"
               y={svgH - 30}
-              fontSize="7.2"
+              fontSize="7.1"
               fontFamily="IBM Plex Mono, monospace"
               fill="#0f172a"
             >
-              {isAfter ? dMeta?.pcgIterationsAfter ?? 0 : dMeta?.pcgIterationsBefore ?? 0} iters
+              λ={(analysisResult.relaxationFactorLambda ?? 0.4).toFixed(2)} ({isAfter ? 'Stage c' : 'Stage a'})
             </text>
             <text
               x="6"
               y={svgH - 18}
-              fontSize="7.2"
+              fontSize="7.0"
               fontFamily="IBM Plex Mono, monospace"
               fontWeight="bold"
               fill={isAfter ? '#047857' : '#be123c'}
             >
-              Max: {contourMode === 'fos'
-                ? femState.continuumFactorOfSafety.toFixed(2)
+              {contourMode === 'fos'
+                ? `FoS:${femState.continuumFactorOfSafety.toFixed(2)}`
                 : contourMode === 'sigma_theta'
-                ? `${femState.maxTangentialStressMpa.toFixed(1)}MPa`
+                ? `σθ:${femState.maxTangentialStressMpa.toFixed(1)}MPa`
                 : contourMode === 'strain'
-                ? `${femState.maxShearStrainPct.toFixed(2)}%`
-                : `${femState.maxDisplacementMm.toFixed(1)}mm`}
+                ? `γ:${femState.maxShearStrainPct.toFixed(2)}%`
+                : `Crn:${femState.crownDisplacementMm.toFixed(1)}mm`}
             </text>
             <text
               x="6"
               y={svgH - 6}
-              fontSize="6.8"
+              fontSize="6.7"
               fontFamily="IBM Plex Mono, monospace"
               fill="#475569"
             >
-              Inv: {(isAfter ? dMeta?.invertHeaveAfterMm : dMeta?.invertHeaveBeforeMm)?.toFixed(1) ?? '0.0'}mm
+              W:{femState.sidewallDisplacementMm.toFixed(1)} | I:{femState.invertHeaveMm.toFixed(1)}
             </text>
           </g>
         </svg>
@@ -1166,6 +1275,13 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
               FEM &amp; DEM Suite
             </span>
           </div>
+
+          {isComputingAnalysis && (
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-sky-500/15 border border-sky-400/40 text-sky-200 text-[11px] font-bold">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300 shrink-0" />
+              <span>Updating...</span>
+            </div>
+          )}
 
           {/* 3 Analysis Mode Tabs */}
           <div className="flex items-center bg-slate-950 border border-slate-700 rounded-xl p-1">
@@ -1430,6 +1546,22 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                   handleOverrideParameter('rockMassModulusErmGpa', e.target.value)
                 }
                 className="w-16 px-1.5 py-0.5 rounded-md bg-white border-2 border-slate-400 text-slate-950 font-black text-right focus:border-sky-600 focus:outline-none"
+              />
+            </label>
+            <span className="text-slate-300">|</span>
+            <label
+              className="flex items-center gap-1 font-bold text-slate-800"
+              title="Stress relaxation fraction λ released prior to support installation (0 = immediate support, 0.4 = default, 1.0 = full unload before support)"
+            >
+              <span>λ(0–1):</span>
+              <input
+                type="number"
+                step="0.05"
+                min="0"
+                max="1"
+                value={femDemCfg.stressReleaseLambda ?? 0.4}
+                onChange={(e) => handleChangeLambda(e.target.value)}
+                className="w-14 px-1.5 py-0.5 rounded-md bg-white border-2 border-slate-400 text-slate-950 font-black text-right focus:border-sky-600 focus:outline-none"
               />
             </label>
           </div>
@@ -1855,13 +1987,32 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
               {renderCrossSectionSvg('before')}
 
               {/* High-Contrast KPI Strip below Before-Support Canvas */}
-              <div className="grid grid-cols-4 gap-2 text-[11px] font-mono">
+              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 text-[11px] font-mono">
                 <div className="bg-white text-slate-900 border border-slate-300 rounded-xl px-2.5 py-1.5 shadow-sm">
                   <div className="text-slate-600 font-sans font-bold text-[9.5px] uppercase">
-                    Max Disp (u_max)
+                    Crown Disp
                   </div>
                   <div className="text-rose-700 font-black text-xs">
-                    {analysisResult.femBefore.maxDisplacementMm.toFixed(2)} mm
+                    {analysisResult.femBefore.crownDisplacementMm.toFixed(2)} mm
+                  </div>
+                </div>
+                <div className="bg-white text-slate-900 border border-slate-300 rounded-xl px-2.5 py-1.5 shadow-sm">
+                  <div className="text-slate-600 font-sans font-bold text-[9.5px] uppercase">
+                    Wall Disp (Conv)
+                  </div>
+                  <div className="text-rose-700 font-black text-xs">
+                    {analysisResult.femBefore.sidewallDisplacementMm.toFixed(2)} mm
+                    <span className="text-[9.5px] text-slate-600 ml-1">
+                      ({analysisResult.femBefore.tunnelConvergencePct.toFixed(2)}%)
+                    </span>
+                  </div>
+                </div>
+                <div className="bg-white text-slate-900 border border-slate-300 rounded-xl px-2.5 py-1.5 shadow-sm">
+                  <div className="text-slate-600 font-sans font-bold text-[9.5px] uppercase">
+                    Invert Heave
+                  </div>
+                  <div className="text-rose-700 font-black text-xs">
+                    {analysisResult.femBefore.invertHeaveMm.toFixed(2)} mm
                   </div>
                 </div>
                 <div className="bg-white text-slate-900 border border-slate-300 rounded-xl px-2.5 py-1.5 shadow-sm">
@@ -1908,7 +2059,7 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                   />
                   <span className="text-xs font-black uppercase tracking-wider text-emerald-200">
                     {analysisResult.supportBreakdown.isSupportConfirmedInstalled
-                      ? `Stage B: After ESWA Support (pi = ${analysisResult.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)`
+                      ? `Stage B: After ESWA Support (λ = ${(analysisResult.relaxationFactorLambda ?? 0.4).toFixed(2)}, pi = ${analysisResult.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)`
                       : 'Stage B: After ESWA Support — Blocked (No Support Configured)'}
                   </span>
                 </div>
@@ -1965,13 +2116,32 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                   {renderCrossSectionSvg('after')}
 
                   {/* High-Contrast KPI Strip below After-Support Canvas */}
-                  <div className="grid grid-cols-4 gap-2 text-[11px] font-mono">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 text-[11px] font-mono">
                     <div className="bg-white text-slate-900 border border-slate-300 rounded-xl px-2.5 py-1.5 shadow-sm">
                       <div className="text-slate-600 font-sans font-bold text-[9.5px] uppercase">
-                        Max Disp (u_max)
+                        Crown Disp
                       </div>
                       <div className="text-emerald-700 font-black text-xs">
-                        {analysisResult.femAfter.maxDisplacementMm.toFixed(2)} mm
+                        {analysisResult.femAfter.crownDisplacementMm.toFixed(2)} mm
+                      </div>
+                    </div>
+                    <div className="bg-white text-slate-900 border border-slate-300 rounded-xl px-2.5 py-1.5 shadow-sm">
+                      <div className="text-slate-600 font-sans font-bold text-[9.5px] uppercase">
+                        Wall Disp (Conv)
+                      </div>
+                      <div className="text-emerald-700 font-black text-xs">
+                        {analysisResult.femAfter.sidewallDisplacementMm.toFixed(2)} mm
+                        <span className="text-[9.5px] text-slate-600 ml-1">
+                          ({analysisResult.femAfter.tunnelConvergencePct.toFixed(2)}%)
+                        </span>
+                      </div>
+                    </div>
+                    <div className="bg-white text-slate-900 border border-slate-300 rounded-xl px-2.5 py-1.5 shadow-sm">
+                      <div className="text-slate-600 font-sans font-bold text-[9.5px] uppercase">
+                        Invert Heave
+                      </div>
+                      <div className="text-emerald-700 font-black text-xs">
+                        {analysisResult.femAfter.invertHeaveMm.toFixed(2)} mm
                       </div>
                     </div>
                     <div className="bg-white text-slate-900 border border-slate-300 rounded-xl px-2.5 py-1.5 shadow-sm">
@@ -2186,7 +2356,10 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
               <line x1="28" y1="92" x2="268" y2="92" stroke="#64748b" strokeWidth="1" />
               {(() => {
                 const grcPts = analysisResult.grcCurve || [];
-                const maxU = Math.max(5, analysisResult.femBefore.maxDisplacementMm * 1.15);
+                const wallBefore = analysisResult.femBefore.sidewallDisplacementMm;
+                const wallAfter = analysisResult.femAfter.sidewallDisplacementMm;
+                const effLambda = analysisResult.relaxationFactorLambda ?? 0.4;
+                const maxU = Math.max(5, wallBefore * 1.15, ...grcPts.map((pt) => pt.radialDisplacementMm * 1.08));
                 const maxP = Math.max(0.5, analysisResult.inSituHydrostaticStressMpa);
                 const polyPts = grcPts
                   .map((pt) => {
@@ -2195,8 +2368,7 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                     return `${x.toFixed(1)},${y.toFixed(1)}`;
                   })
                   .join(' ');
-                const eqX =
-                  28 + (analysisResult.femAfter.maxDisplacementMm / maxU) * 228;
+                const eqX = 28 + (wallAfter / maxU) * 228;
                 const eqY =
                   92 -
                   (analysisResult.femAfter.internalSupportPressureMpa / maxP) * 76;
@@ -2208,27 +2380,28 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                       strokeWidth="2.4"
                       points={polyPts}
                     />
-                    {analysisResult.supportBreakdown.isSupportConfirmedInstalled && (
-                      <>
-                        <line
-                          x1={28 + ((analysisResult.femBefore.maxDisplacementMm * 0.3) / maxU) * 228}
-                          y1={92}
-                          x2={eqX}
-                          y2={eqY}
-                          stroke="#10b981"
-                          strokeWidth="2.2"
-                          strokeDasharray="3 2"
-                        />
-                        <circle
-                          cx={eqX}
-                          cy={eqY}
-                          r="4.2"
-                          fill="#10b981"
-                          stroke="#ffffff"
-                          strokeWidth="1.2"
-                        />
-                      </>
-                    )}
+                    {analysisResult.supportBreakdown.isSupportConfirmedInstalled &&
+                      analysisResult.femAfter.internalSupportPressureMpa > 0 && (
+                        <>
+                          <line
+                            x1={28 + ((wallBefore * effLambda) / maxU) * 228}
+                            y1={92}
+                            x2={eqX}
+                            y2={eqY}
+                            stroke="#10b981"
+                            strokeWidth="2.2"
+                            strokeDasharray="3 2"
+                          />
+                          <circle
+                            cx={eqX}
+                            cy={eqY}
+                            r="4.2"
+                            fill="#10b981"
+                            stroke="#ffffff"
+                            strokeWidth="1.2"
+                          />
+                        </>
+                      )}
                   </>
                 );
               })()}
@@ -2240,15 +2413,15 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                 fill="#cbd5e1"
                 fontFamily="monospace"
               >
-                Radial Displacement ur (mm)
+                Wall Radial Disp u_wall (mm)
               </text>
               <text x="34" y="18" fontSize="7.5" fill="#38bdf8" fontFamily="monospace" fontWeight="bold">
-                GRC: pi vs ur
+                GRC: pi vs u_wall (λ={(analysisResult.relaxationFactorLambda ?? 0.4).toFixed(2)})
               </text>
             </svg>
             <div className="flex-1 min-w-0 space-y-1 text-xs">
               <div className="font-black uppercase text-slate-900">
-                Ground–Support Equilibrium
+                Ground–Support Equilibrium (Stage c Reaction)
               </div>
               <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-slate-700 font-mono text-[11px]">
                 <span>
@@ -2258,9 +2431,15 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                   </span>
                 </span>
                 <span>
-                  p_eq ={' '}
+                  p_i ={' '}
                   <span className="text-emerald-700 font-black">
-                    {analysisResult.femAfter.internalSupportPressureMpa} MPa
+                    {analysisResult.femAfter.internalSupportPressureMpa.toFixed(3)} MPa
+                  </span>
+                </span>
+                <span>
+                  λ ={' '}
+                  <span className="text-slate-900 font-black">
+                    {(analysisResult.relaxationFactorLambda ?? 0.4).toFixed(2)}
                   </span>
                 </span>
                 <span>
@@ -2340,6 +2519,505 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
             </div>
           </div>
         </div>
+
+        {/* =====================================================================
+            CRITICALITY ROOT-CAUSE DIAGNOSIS & SOLVER-VERIFIED SUPPORT RECOMMENDATION
+           ===================================================================== */}
+        {(() => {
+          const diag = analysisResult.detailedEngineeringReport;
+          const crit = diag.criticalityDiagnosis;
+          const rec = diag.recommendedSupport;
+          const isCritical = crit.overallStatus === 'CRITICAL INSTABILITY';
+          const isMarginal = crit.overallStatus === 'MARGINAL / YIELDING';
+          return (
+            <div
+              className={`rounded-xl border-2 shadow-sm overflow-hidden ${
+                isCritical
+                  ? 'bg-rose-50/80 border-rose-400'
+                  : isMarginal
+                  ? 'bg-amber-50/80 border-amber-400'
+                  : 'bg-emerald-50/80 border-emerald-400'
+              }`}
+            >
+              <div
+                className={`px-3.5 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 ${
+                  isCritical
+                    ? 'bg-rose-100/90 border-rose-300'
+                    : isMarginal
+                    ? 'bg-amber-100/90 border-amber-300'
+                    : 'bg-emerald-100/90 border-emerald-300'
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  {crit.needsAction ? (
+                    <ShieldAlert
+                      className={`w-4 h-4 ${isCritical ? 'text-rose-700' : 'text-amber-700'}`}
+                    />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                  )}
+                  <span className="text-xs font-black uppercase tracking-wider text-slate-950">
+                    {crit.needsAction
+                      ? `After-Support Criticality Diagnosis & Required Support Plan (${crit.overallStatus})`
+                      : 'After-Support Stability Verified (Target FoS ≥ 1.50 Achieved)'}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-black font-mono border ${
+                      isCritical
+                        ? 'bg-rose-600 text-white border-rose-700'
+                        : isMarginal
+                        ? 'bg-amber-600 text-white border-amber-700'
+                        : 'bg-emerald-600 text-white border-emerald-700'
+                    }`}
+                  >
+                    FoS_FEM={crit.currentFemFos.toFixed(2)}
+                    {crit.currentDemFos !== null
+                      ? ` | FoS_DEM=${crit.currentDemFos.toFixed(2)}`
+                      : ''}
+                    {crit.invertMinFos !== null
+                      ? ` | Invert=${crit.invertMinFos.toFixed(2)}`
+                      : ''}
+                  </span>
+                  {crit.needsAction && (
+                    <span className="px-2 py-0.5 rounded bg-white text-slate-900 border border-slate-300 text-[10px] font-mono font-bold">
+                      Deficit: +{crit.requiredAdditionalConfinementMpa.toFixed(2)} MPa confinement
+                      {crit.requiredAdditionalDemForceKn > 0
+                        ? ` | +${crit.requiredAdditionalDemForceKn.toFixed(0)} kN/m wedge force`
+                        : ''}
+                    </span>
+                  )}
+                </div>
+
+                {crit.needsAction && rec && (
+                  <button
+                    type="button"
+                    onClick={handleApplyRecommendedSupport}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    title="Apply the solver-verified required support configuration to this face round and re-run FEM/DEM"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>Apply Recommended Support &amp; Re-Run</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="p-3 space-y-3">
+                {/* Calculated Criticality / Verification Reasons */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                  {crit.reasons.map((rsn, idx) => (
+                    <div
+                      key={`${rsn.code}-${idx}`}
+                      className={`rounded-lg p-2.5 border bg-white shadow-xs ${
+                        rsn.severity === 'CRITICAL'
+                          ? 'border-rose-300'
+                          : rsn.severity === 'MODERATE'
+                          ? 'border-amber-300'
+                          : 'border-emerald-300'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2 mb-1">
+                        <span className="text-[11.5px] font-black text-slate-900 leading-snug">
+                          {rsn.title}
+                        </span>
+                        <span
+                          className={`shrink-0 px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
+                            rsn.severity === 'CRITICAL'
+                              ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                              : rsn.severity === 'MODERATE'
+                              ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                              : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                          }`}
+                        >
+                          {rsn.severity}
+                        </span>
+                      </div>
+                      <div className="px-2 py-1 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] font-bold text-slate-900 mb-1.5 break-words">
+                        {rsn.calculatedFormula}
+                      </div>
+                      <p className="text-[11px] text-slate-700 leading-relaxed">
+                        {rsn.explanation}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Solver-Verified Recommended Required Support Plan */}
+                {crit.needsAction && rec && (
+                  <div className="rounded-xl border-2 border-emerald-400 bg-white overflow-hidden shadow-xs">
+                    <div className="px-3 py-2 bg-emerald-50 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                        <span className="text-[11.5px] font-black uppercase tracking-wide text-emerald-950">
+                          Recommended Support to Achieve FoS ≥ {rec.targetFos.toFixed(2)}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono font-black ${
+                            rec.achievesTargetFos
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-amber-500 text-slate-950'
+                          }`}
+                        >
+                          Predicted FoS_FEM={rec.verifiedFemFos.toFixed(2)}
+                          {rec.verifiedDemFos !== null
+                            ? ` | FoS_DEM=${rec.verifiedDemFos.toFixed(2)}`
+                            : ''}
+                          {' | '}Crn={rec.verifiedCrownDispMm.toFixed(2)} mm | d_p=
+                          {rec.verifiedPlasticDepthM.toFixed(2)} m | p_i=
+                          {rec.verifiedTotalPressureMpa.toFixed(3)} MPa
+                        </span>
+                      </div>
+                    </div>
+                    <div className="px-3 py-2 text-[11px] text-slate-700 bg-slate-50/70 border-b border-slate-200">
+                      <strong className="text-slate-900">Solver Verification:</strong>{' '}
+                      {rec.verificationNote}
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead>
+                          <tr className="bg-slate-100 text-slate-800 border-b border-slate-300">
+                            <th className="py-1.5 px-2.5 font-black uppercase text-[10px]">
+                              Support Element
+                            </th>
+                            <th className="py-1.5 px-2.5 font-black uppercase text-[10px]">
+                              Current Configured
+                            </th>
+                            <th className="py-1.5 px-2.5 font-black uppercase text-[10px]">
+                              Recommended Required Spec
+                            </th>
+                            <th className="py-1.5 px-2.5 font-black uppercase text-[10px]">
+                              Calculated Engineering Reason
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {rec.changesList.map((chg, ci) => (
+                            <tr key={ci} className="hover:bg-emerald-50/40">
+                              <td className="py-1.5 px-2.5 font-black text-slate-900 whitespace-nowrap">
+                                {chg.element}
+                              </td>
+                              <td className="py-1.5 px-2.5 font-mono text-[10.5px] text-slate-600">
+                                {chg.currentSpec}
+                              </td>
+                              <td className="py-1.5 px-2.5 font-mono text-[10.5px] font-black text-emerald-800">
+                                {chg.recommendedSpec}
+                              </td>
+                              <td className="py-1.5 px-2.5 text-slate-700">
+                                {chg.engineeringReason}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* =====================================================================
+            4-PILLAR DETAILED ENGINEERING CALCULATION, MODELING, SUPPORT RELATION & VERIFICATION REPORT
+           ===================================================================== */}
+        {(() => {
+          const diag = analysisResult.detailedEngineeringReport;
+          const showInput = diagReportTab === 'all' || diagReportTab === 'input';
+          const showModel = diagReportTab === 'all' || diagReportTab === 'modeling';
+          const showSupport = diagReportTab === 'all' || diagReportTab === 'support';
+          const showVerify = diagReportTab === 'all' || diagReportTab === 'verify';
+          const passCount = diag.verificationChecks.filter((v) => v.status === 'PASS').length;
+          const failCount = diag.verificationChecks.filter((v) => v.status === 'FAIL').length;
+
+          return (
+            <div className="bg-white border border-slate-300 rounded-xl overflow-hidden shadow-sm">
+              <div className="px-3.5 py-2.5 bg-slate-900 text-white border-b border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <FileText className="w-4 h-4 text-cyan-400" />
+                  <span className="text-xs font-black uppercase tracking-wider">
+                    Detailed FEM &amp; DEM Calculation, Modeling, Support Relation &amp; Verification Report
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-black font-mono ${
+                      failCount > 0
+                        ? 'bg-rose-500 text-white'
+                        : passCount === diag.verificationChecks.length
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-amber-400 text-slate-950'
+                    }`}
+                  >
+                    {passCount}/{diag.verificationChecks.length} VERIFIED PASS
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      ['all', 'All Report Sections'],
+                      ['input', '1. Input Calc (6)'],
+                      ['modeling', '2. Numerical Model (3)'],
+                      ['support', '3. Support Relation (6)'],
+                      ['verify', '4. Verification (6)'],
+                    ] as const
+                  ).map(([tKey, tLabel]) => (
+                    <button
+                      key={tKey}
+                      type="button"
+                      onClick={() => {
+                        setDiagReportTab(tKey);
+                        setIsDetailedReportExpanded(true);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black cursor-pointer transition-all ${
+                        diagReportTab === tKey
+                          ? 'bg-cyan-400 text-slate-950 shadow-xs'
+                          : 'bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700'
+                      }`}
+                    >
+                      {tLabel}
+                    </button>
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={() => setIsDetailedReportExpanded((p) => !p)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-[10.5px] font-black flex items-center gap-1 cursor-pointer border border-slate-700"
+                  >
+                    {isDetailedReportExpanded ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        <span>Collapse</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        <span>Expand</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {isDetailedReportExpanded && (
+                <div className="p-3.5 space-y-4 bg-slate-50/70">
+                  {/* PILLAR 1: HOW INPUTS ARE CALCULATED FROM LOGGED GEOLOGY */}
+                  {showInput && (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-900">
+                        <Calculator className="w-4 h-4 text-sky-700" />
+                        <span>
+                          1. How Input Parameters Are Calculated (Empirical Formulas + Logged Face Data)
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                        {diag.inputDerivationSteps.map((st) => (
+                          <div
+                            key={st.stepNumber}
+                            className="rounded-lg border border-slate-300 bg-white p-2.5 shadow-xs space-y-1"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="text-[11.5px] font-black text-slate-900">
+                                Step {st.stepNumber}: {st.title}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-300 font-mono text-[9.5px] font-black shrink-0">
+                                {st.outputSummary}
+                              </span>
+                            </div>
+                            <div className="text-[10.5px] text-slate-600">
+                              <strong className="text-slate-800">Logged Basis:</strong>{' '}
+                              {st.loggedBasis}
+                            </div>
+                            <div className="px-2 py-1 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] text-slate-900">
+                              <div>{st.formula}</div>
+                              <div className="text-sky-800 font-bold mt-0.5">
+                                ⇒ {st.substitutedCalc}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* PILLAR 2: HOW NUMERICAL MODELING IS EXECUTED */}
+                  {showModel && (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-900">
+                        <Cpu className="w-4 h-4 text-indigo-700" />
+                        <span>
+                          2. How Numerical Modeling Is Done (2D CST FEM + Goodman–Shi DEM + Ground–Support Equilibrium)
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
+                        {diag.numericalModelingSteps.map((ms, mIdx) => (
+                          <div
+                            key={mIdx}
+                            className="rounded-lg border border-indigo-200 bg-white p-2.5 shadow-xs flex flex-col justify-between gap-1.5"
+                          >
+                            <div className="space-y-1">
+                              <div className="text-[11.5px] font-black text-indigo-950 leading-snug">
+                                {ms.stageName}
+                              </div>
+                              <div className="text-[10px] font-bold text-indigo-700">
+                                {ms.solverMethod}
+                              </div>
+                              <div className="px-2 py-1 rounded bg-indigo-50/70 border border-indigo-200 font-mono text-[10px] text-slate-900">
+                                {ms.liveConfiguration}
+                              </div>
+                              <p className="text-[10.5px] text-slate-700 leading-relaxed">
+                                {ms.mathematicalLaw}
+                              </p>
+                            </div>
+                            <div className="px-2 py-1 rounded bg-slate-900 text-cyan-200 font-mono text-[10px] font-bold">
+                              {ms.computedOutcome}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* PILLAR 3: HOW EACH SUPPORT RELATES TO AFTER-SUPPORT FEM & DEM */}
+                  {showSupport && (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-900">
+                        <Layers className="w-4 h-4 text-emerald-700" />
+                        <span>
+                          3. How Each Support System Relates to After-Support Analysis (FEM Continuum &amp; DEM Key Blocks)
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                        {diag.supportRelations.map((sr) => (
+                          <div
+                            key={sr.key}
+                            className={`rounded-lg border p-2.5 shadow-xs space-y-1.5 ${
+                              sr.active
+                                ? 'bg-white border-emerald-400'
+                                : 'bg-slate-100/80 border-slate-300 opacity-85'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="text-[11.5px] font-black text-slate-900">
+                                  {sr.name}
+                                </div>
+                                <div className="text-[10.5px] text-slate-700 font-medium">
+                                  {sr.specSummary}
+                                </div>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase shrink-0 ${
+                                  sr.active
+                                    ? 'bg-emerald-100 text-emerald-900 border border-emerald-400'
+                                    : 'bg-slate-200 text-slate-600 border border-slate-300'
+                                }`}
+                              >
+                                {sr.active ? 'ACTIVE IN MODEL' : 'INACTIVE'}
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
+                              <div className="px-2 py-1 rounded bg-slate-50 border border-slate-200">
+                                <span className="text-slate-500 block text-[9px]">Pressure p_i</span>
+                                <strong className="text-slate-900">{sr.pressureLabel}</strong>
+                              </div>
+                              <div className="px-2 py-1 rounded bg-slate-50 border border-slate-200">
+                                <span className="text-slate-500 block text-[9px]">Stiffness k_s</span>
+                                <strong className="text-slate-900">{sr.stiffnessLabel}</strong>
+                              </div>
+                              <div className="px-2 py-1 rounded bg-slate-50 border border-slate-200">
+                                <span className="text-slate-500 block text-[9px]">DEM Wedge</span>
+                                <strong className="text-slate-900">{sr.demContributionLabel}</strong>
+                              </div>
+                            </div>
+
+                            <div className="px-2 py-1 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] text-slate-900">
+                              {sr.calculationFormula}
+                            </div>
+                            <div className="text-[10.5px] text-slate-700 space-y-0.5">
+                              <div>
+                                <strong className="text-sky-900">FEM Coupling:</strong>{' '}
+                                {sr.femMechanism}
+                              </div>
+                              <div>
+                                <strong className="text-emerald-900">DEM Coupling:</strong>{' '}
+                                {sr.demMechanism}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* PILLAR 4: HOW IT IS VERIFIED */}
+                  {showVerify && (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-900">
+                        <ClipboardCheck className="w-4 h-4 text-emerald-700" />
+                        <span>
+                          4. Automated Engineering Verification Checklist (How Outputs Are Verified)
+                        </span>
+                      </div>
+                      <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white">
+                        <table className="w-full text-left border-collapse text-[11px]">
+                          <thead>
+                            <tr className="bg-slate-100 text-slate-800 border-b border-slate-300">
+                              <th className="py-1.5 px-2.5 font-black uppercase text-[10px]">
+                                Verification Criterion
+                              </th>
+                              <th className="py-1.5 px-2.5 font-black uppercase text-[10px] text-center">
+                                Status
+                              </th>
+                              <th className="py-1.5 px-2.5 font-black uppercase text-[10px]">
+                                Measured Solver Value
+                              </th>
+                              <th className="py-1.5 px-2.5 font-black uppercase text-[10px]">
+                                Target Standard
+                              </th>
+                              <th className="py-1.5 px-2.5 font-black uppercase text-[10px]">
+                                Verification Method
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200">
+                            {diag.verificationChecks.map((vc) => (
+                              <tr key={vc.id} className="hover:bg-slate-50">
+                                <td className="py-1.5 px-2.5 font-black text-slate-900">
+                                  {vc.criterion}
+                                </td>
+                                <td className="py-1.5 px-2.5 text-center">
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded text-[9.5px] font-black uppercase ${
+                                      vc.status === 'PASS'
+                                        ? 'bg-emerald-100 text-emerald-900 border border-emerald-400'
+                                        : vc.status === 'WARN'
+                                        ? 'bg-amber-100 text-amber-900 border border-amber-400'
+                                        : 'bg-rose-100 text-rose-900 border border-rose-400'
+                                    }`}
+                                  >
+                                    {vc.status}
+                                  </span>
+                                </td>
+                                <td className="py-1.5 px-2.5 font-mono text-[10.5px] font-bold text-slate-900">
+                                  {vc.measuredValue}
+                                </td>
+                                <td className="py-1.5 px-2.5 font-mono text-[10.5px] text-slate-700">
+                                  {vc.targetCriterion}
+                                </td>
+                                <td className="py-1.5 px-2.5 text-slate-600">
+                                  {vc.verificationMethod}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* High-Contrast Light-Themed Parameters & Reference Values Section */}
         <div className="bg-white border border-slate-300 rounded-xl overflow-hidden shadow-sm">
@@ -2730,13 +3408,13 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                     drawBoxRow(
                       'Before Support (pi = 0 MPa)',
                       analysisResult.prerequisites.isBeforeAnalysisReady
-                        ? `u_max = ${analysisResult.femBefore.maxDisplacementMm.toFixed(2)} mm | dp = ${analysisResult.femBefore.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${analysisResult.femBefore.continuumFactorOfSafety.toFixed(2)}${analysisResult.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${analysisResult.minBlockFosBefore.toFixed(2)}` : ''}`
+                        ? `Crn=${analysisResult.femBefore.crownDisplacementMm.toFixed(2)}mm | Wall=${analysisResult.femBefore.sidewallDisplacementMm.toFixed(2)}mm (${analysisResult.femBefore.tunnelConvergencePct.toFixed(2)}%) | Inv=${analysisResult.femBefore.invertHeaveMm.toFixed(2)}mm | dp=${analysisResult.femBefore.plasticZoneDepthMeters.toFixed(2)}m | FoS(FEM)=${analysisResult.femBefore.continuumFactorOfSafety.toFixed(2)}${analysisResult.demKeyBlocks.length > 0 ? ` | DEM=${analysisResult.minBlockFosBefore.toFixed(2)}` : ''}`
                         : 'Prerequisite Geotechnical Data Incomplete'
                     );
                     drawBoxRow(
-                      `After Support (pi = ${analysisResult.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)`,
+                      `After Support (λ=${(analysisResult.relaxationFactorLambda ?? 0.4).toFixed(2)}, pi=${analysisResult.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)`,
                       analysisResult.supportBreakdown.isSupportConfirmedInstalled
-                        ? `u_max = ${analysisResult.femAfter.maxDisplacementMm.toFixed(2)} mm | dp = ${analysisResult.femAfter.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${analysisResult.femAfter.continuumFactorOfSafety.toFixed(2)}${analysisResult.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${analysisResult.minBlockFosAfter.toFixed(2)}` : ''}`
+                        ? `Crn=${analysisResult.femAfter.crownDisplacementMm.toFixed(2)}mm | Wall=${analysisResult.femAfter.sidewallDisplacementMm.toFixed(2)}mm (${analysisResult.femAfter.tunnelConvergencePct.toFixed(2)}%) | Inv=${analysisResult.femAfter.invertHeaveMm.toFixed(2)}mm | dp=${analysisResult.femAfter.plasticZoneDepthMeters.toFixed(2)}m | FoS(FEM)=${analysisResult.femAfter.continuumFactorOfSafety.toFixed(2)}${analysisResult.demKeyBlocks.length > 0 ? ` | DEM=${analysisResult.minBlockFosAfter.toFixed(2)}` : ''}`
                         : 'Not Simulated — No Support System Configured'
                     );
                     drawBoxRow(
@@ -2786,13 +3464,48 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                     ctx.strokeRect(36, y, W - 72, 32);
                     ctx.fillStyle = '#0f172a';
                     ctx.font = 'bold 13px Arial, sans-serif';
-                    ctx.fillText('ENGINEERING SYNTHESIS & DESIGN NOTES', 48, y + 21);
+                    ctx.fillText(
+                      `CRITICALITY DIAGNOSIS (${analysisResult.detailedEngineeringReport.criticalityDiagnosis.overallStatus}) & VERIFICATION SUMMARY`,
+                      48,
+                      y + 21
+                    );
                     y += 32;
-                    ctx.font = '12.5px Arial, sans-serif';
-                    analysisResult.combinedInteraction.engineeringSynthesis.slice(0, 8).forEach((line) => {
-                      if (y < H - 80) {
-                        ctx.fillText(`• ${line.slice(0, 128)}`, 48, y + 20);
-                        y += 24;
+                    ctx.font = '12px Arial, sans-serif';
+                    analysisResult.detailedEngineeringReport.criticalityDiagnosis.reasons
+                      .slice(0, 5)
+                      .forEach((r) => {
+                        if (y < H - 140) {
+                          ctx.fillStyle = r.severity === 'CRITICAL' ? '#be123c' : r.severity === 'MODERATE' ? '#b45309' : '#047857';
+                          ctx.font = 'bold 12px Arial, sans-serif';
+                          ctx.fillText(`[${r.severity}] ${r.title.slice(0, 96)}`, 48, y + 18);
+                          y += 18;
+                          ctx.fillStyle = '#0f172a';
+                          ctx.font = '11px monospace';
+                          ctx.fillText(`  Formula: ${r.calculatedFormula.slice(0, 120)}`, 48, y + 15);
+                          y += 20;
+                        }
+                      });
+                    const recPdf = analysisResult.detailedEngineeringReport.recommendedSupport;
+                    if (recPdf && y < H - 100) {
+                      ctx.fillStyle = '#047857';
+                      ctx.font = 'bold 12.5px Arial, sans-serif';
+                      ctx.fillText(
+                        `RECOMMENDED SUPPORT TO ACHIEVE FoS >= 1.50 (Predicted FoS_FEM=${recPdf.verifiedFemFos.toFixed(2)}${recPdf.verifiedDemFos !== null ? `, FoS_DEM=${recPdf.verifiedDemFos.toFixed(2)}` : ''}):`,
+                        48,
+                        y + 18
+                      );
+                      y += 20;
+                      ctx.fillStyle = '#0f172a';
+                      ctx.font = '11.5px Arial, sans-serif';
+                      ctx.fillText(`  ${recPdf.summaryLabel.slice(0, 122)}`, 48, y + 16);
+                      y += 22;
+                    }
+                    analysisResult.combinedInteraction.engineeringSynthesis.slice(0, 4).forEach((line) => {
+                      if (y < H - 60) {
+                        ctx.fillStyle = '#334155';
+                        ctx.font = '11px Arial, sans-serif';
+                        ctx.fillText(`• ${line.slice(0, 126)}`, 48, y + 16);
+                        y += 19;
                       }
                     });
 
@@ -2852,17 +3565,19 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                   ) : (
                     <>
                       <div className="font-mono mt-1">
-                        Max Displacement:{' '}
-                        <strong>{analysisResult.femBefore.maxDisplacementMm} mm</strong> | Yield
-                        Depth: <strong>{analysisResult.femBefore.plasticZoneDepthMeters} m</strong>
+                        Crown: <strong>{analysisResult.femBefore.crownDisplacementMm.toFixed(2)} mm</strong> | Wall:{' '}
+                        <strong>{analysisResult.femBefore.sidewallDisplacementMm.toFixed(2)} mm</strong> (
+                        {analysisResult.femBefore.tunnelConvergencePct.toFixed(2)}%) | Inv:{' '}
+                        <strong>{analysisResult.femBefore.invertHeaveMm.toFixed(2)} mm</strong>
                       </div>
                       <div className="font-mono">
+                        Yield Depth: <strong>{analysisResult.femBefore.plasticZoneDepthMeters.toFixed(2)} m</strong> |
                         FoS (FEM):{' '}
-                        <strong>{analysisResult.femBefore.continuumFactorOfSafety}</strong> | FoS
+                        <strong>{analysisResult.femBefore.continuumFactorOfSafety.toFixed(2)}</strong> | FoS
                         (DEM):{' '}
                         <strong>
                           {analysisResult.demKeyBlocks.length > 0
-                            ? analysisResult.minBlockFosBefore
+                            ? analysisResult.minBlockFosBefore.toFixed(2)
                             : 'N/A'}
                         </strong>
                       </div>
@@ -2871,7 +3586,8 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                 </div>
                 <div>
                   <div className="font-black uppercase text-[10px] text-slate-600">
-                    After Support (ESWA Installed Support)
+                    After Support (λ = {(analysisResult.relaxationFactorLambda ?? 0.4).toFixed(2)}, pi ={' '}
+                    {analysisResult.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)
                   </div>
                   {!analysisResult.supportBreakdown.isSupportConfirmedInstalled ? (
                     <div className="font-mono mt-1 text-amber-800 font-bold">
@@ -2880,23 +3596,81 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                   ) : (
                     <>
                       <div className="font-mono mt-1">
-                        Max Displacement:{' '}
-                        <strong>{analysisResult.femAfter.maxDisplacementMm} mm</strong> | Yield
-                        Depth: <strong>{analysisResult.femAfter.plasticZoneDepthMeters} m</strong>
+                        Crown: <strong>{analysisResult.femAfter.crownDisplacementMm.toFixed(2)} mm</strong> | Wall:{' '}
+                        <strong>{analysisResult.femAfter.sidewallDisplacementMm.toFixed(2)} mm</strong> (
+                        {analysisResult.femAfter.tunnelConvergencePct.toFixed(2)}%) | Inv:{' '}
+                        <strong>{analysisResult.femAfter.invertHeaveMm.toFixed(2)} mm</strong>
                       </div>
                       <div className="font-mono">
+                        Yield Depth: <strong>{analysisResult.femAfter.plasticZoneDepthMeters.toFixed(2)} m</strong> |
                         FoS (FEM):{' '}
-                        <strong>{analysisResult.femAfter.continuumFactorOfSafety}</strong> | FoS
+                        <strong>{analysisResult.femAfter.continuumFactorOfSafety.toFixed(2)}</strong> | FoS
                         (DEM):{' '}
                         <strong>
                           {analysisResult.demKeyBlocks.length > 0
-                            ? analysisResult.minBlockFosAfter
+                            ? analysisResult.minBlockFosAfter.toFixed(2)
                             : 'N/A'}
                         </strong>
                       </div>
                     </>
                   )}
                 </div>
+              </div>
+
+              {/* Detailed Breakdown Summary inside Standalone Report Modal */}
+              <div className="space-y-3 border-t border-slate-200 pt-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-black uppercase text-slate-900 text-xs">
+                    Criticality Reasons, Support Recommendation &amp; Verification Preview
+                  </h3>
+                  <span className="font-mono text-[10.5px] font-bold text-slate-600">
+                    Full tables export into Word (.DOC) &amp; PDF
+                  </span>
+                </div>
+
+                {analysisResult.detailedEngineeringReport.criticalityDiagnosis.reasons.map(
+                  (r, i) => (
+                    <div
+                      key={i}
+                      className="p-2.5 rounded-lg border border-slate-300 bg-slate-50 space-y-1"
+                    >
+                      <div className="font-black text-slate-900">
+                        [{r.severity}] {r.title}
+                      </div>
+                      <div className="font-mono text-[10.5px] text-sky-900">
+                        {r.calculatedFormula}
+                      </div>
+                      <div className="text-slate-700">{r.explanation}</div>
+                    </div>
+                  )
+                )}
+
+                {analysisResult.detailedEngineeringReport.recommendedSupport && (
+                  <div className="p-2.5 rounded-lg border-2 border-emerald-400 bg-emerald-50/70 space-y-1">
+                    <div className="font-black text-emerald-950 uppercase">
+                      Recommended Required Support Plan (Predicted FoS_FEM ={' '}
+                      {analysisResult.detailedEngineeringReport.recommendedSupport.verifiedFemFos.toFixed(
+                        2
+                      )}
+                      {analysisResult.detailedEngineeringReport.recommendedSupport.verifiedDemFos !==
+                      null
+                        ? ` | FoS_DEM = ${analysisResult.detailedEngineeringReport.recommendedSupport.verifiedDemFos.toFixed(
+                            2
+                          )}`
+                        : ''}
+                      )
+                    </div>
+                    <div className="font-mono text-[10.5px] text-emerald-900">
+                      {analysisResult.detailedEngineeringReport.recommendedSupport.summaryLabel}
+                    </div>
+                    <div className="text-slate-700">
+                      {
+                        analysisResult.detailedEngineeringReport.recommendedSupport
+                          .verificationNote
+                      }
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -2919,17 +3693,39 @@ export const FieldFemDemReportEmbedSection: React.FC<{
   mappingDomain = 'TUNNEL',
   surfaceParams,
 }) => {
-  const result = useMemo(
-    () =>
-      runCompleteFemDemAnalysis(
-        activeProject,
-        activeLocation,
-        activeRound,
-        mappingDomain,
-        surfaceParams
-      ),
-    [activeProject, activeLocation, activeRound, mappingDomain, surfaceParams]
-  );
+  const [result, setResult] = useState<CompleteFemDemAnalysisResult | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const rafId = requestAnimationFrame(() => {
+      timerId = setTimeout(() => {
+        if (cancelled) return;
+        const next = runCompleteFemDemAnalysis(
+          activeProject,
+          activeLocation,
+          activeRound,
+          mappingDomain,
+          surfaceParams
+        );
+        if (!cancelled) setResult(next);
+      }, 16);
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      if (timerId !== null) clearTimeout(timerId);
+    };
+  }, [activeProject, activeLocation, activeRound, mappingDomain, surfaceParams]);
+
+  if (!result) {
+    return (
+      <div className="w-full border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-600 flex items-center gap-2">
+        <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 shrink-0" />
+        <span>Loading FEM &amp; DEM stability summary...</span>
+      </div>
+    );
+  }
 
   return (
     <table className="w-full border-collapse border-2 border-cyan-900 text-[10px] bg-white">
@@ -2949,7 +3745,10 @@ export const FieldFemDemReportEmbedSection: React.FC<{
             Before Support (pi = 0 MPa)
           </th>
           <td className="border border-slate-900 px-2 py-1 font-mono w-[26%]">
-            u_max = {result.femBefore.maxDisplacementMm.toFixed(2)} mm | dp ={' '}
+            Crown = {result.femBefore.crownDisplacementMm.toFixed(2)} mm | Wall ={' '}
+            {result.femBefore.sidewallDisplacementMm.toFixed(2)} mm (
+            {result.femBefore.tunnelConvergencePct.toFixed(2)}%) | Inv ={' '}
+            {result.femBefore.invertHeaveMm.toFixed(2)} mm | dp ={' '}
             {result.femBefore.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) ={' '}
             {result.femBefore.continuumFactorOfSafety.toFixed(2)}
             {result.demKeyBlocks.length > 0
@@ -2957,12 +3756,16 @@ export const FieldFemDemReportEmbedSection: React.FC<{
               : ''}
           </td>
           <th className="border border-slate-900 bg-slate-50 px-2 py-1 text-left w-[24%]">
-            After Support (pi = {result.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)
+            After Support (λ = {(result.relaxationFactorLambda ?? 0.4).toFixed(2)}, pi ={' '}
+            {result.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)
           </th>
           <td className="border border-slate-900 px-2 py-1 font-mono font-bold w-[26%]">
             {result.supportBreakdown.isSupportConfirmedInstalled ? (
               <>
-                u_max = {result.femAfter.maxDisplacementMm.toFixed(2)} mm | dp ={' '}
+                Crown = {result.femAfter.crownDisplacementMm.toFixed(2)} mm | Wall ={' '}
+                {result.femAfter.sidewallDisplacementMm.toFixed(2)} mm (
+                {result.femAfter.tunnelConvergencePct.toFixed(2)}%) | Inv ={' '}
+                {result.femAfter.invertHeaveMm.toFixed(2)} mm | dp ={' '}
                 {result.femAfter.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) ={' '}
                 {result.femAfter.continuumFactorOfSafety.toFixed(2)}
                 {result.demKeyBlocks.length > 0
