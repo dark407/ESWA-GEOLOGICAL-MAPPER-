@@ -307,7 +307,7 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
   ctx.fillRect(34, 34, W - 68, 86);
   ctx.fillStyle = '#38BDF8';
   ctx.font = 'bold 25px monospace';
-  ctx.fillText('ESWA GEOLOGICAL MAPPER — GEOLOGICAL & ROCK MASS ENGINEERING DATA SHEET', 56, 74);
+  ctx.fillText('ESWA GEOLOGICAL MAPPER — GEOLOGICAL & ROCK MASS ENGINEERING DATA SHEET', 56, 74, W - 112);
   ctx.fillStyle = '#E2E8F0';
   ctx.font = '15px monospace';
   ctx.fillText(
@@ -317,7 +317,8 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
       settings.roundLength
     }m   |   Drive: N ${Math.round(settings.driveDirection)}° E`,
     56,
-    104
+    104,
+    W - 112
   );
 
   // Section 1: Tunnel Geometry & Rock Mass Classification Summary Boxes
@@ -350,14 +351,16 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
       2
     )}m)   |   Mapped Traces: ${joints.length}   |   Joint Sets: ${jointSets.length}`,
     66,
-    y + 52
+    y + 52,
+    W - 132
   );
   ctx.fillText(
     payload.selectedMethod === 'I_SYSTEM'
       ? `I-System (2021): ${iSysText}   |   Q: ${qText}   |   RMR: ${rmrText}   |   Strata FoS: ${supportFos.strataFactorOfSafety.toFixed(2)}`
       : `Barton Q-Index: ${qText}   |   Bieniawski RMR: ${rmrText}   |   Hoek-Brown GSI: ${gsiText}   |   Strata FoS: ${supportFos.strataFactorOfSafety.toFixed(2)}`,
     66,
-    y + 78
+    y + 78,
+    W - 132
   );
 
   // Section 2: Discontinuity Set Engineering Table
@@ -386,11 +389,18 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
   ctx.fillStyle = '#0F172A';
   ctx.fillRect(50, y, W - 100, 32);
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 13px monospace';
-  for (const col of cols) {
-    ctx.fillText(col.label, x + 8, y + 21);
+  ctx.font = 'bold 12.5px monospace';
+  cols.forEach((col, cIdx) => {
+    if (cIdx > 0) {
+      ctx.strokeStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x, y + 32);
+      ctx.stroke();
+    }
+    ctx.fillText(col.label, x + 6, y + 21, col.w - 12);
     x += col.w;
-  }
+  });
   y += 32;
 
   const setsToRender = jointSets.slice(0, 7);
@@ -410,23 +420,29 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
       ctx.strokeStyle = '#CBD5E1';
       ctx.strokeRect(50, y, W - 100, 30);
       ctx.fillStyle = '#0F172A';
-      ctx.font = '13px monospace';
+      ctx.font = '12.5px monospace';
       const vals = [
         s.id,
         String(s.jointCount ?? 0),
         `${Math.round(s.avgDipDirection ?? 0)}°`,
         `${Math.round(s.avgDip ?? 0)}°`,
         `${Math.round(s.avgStrike ?? 0)}°`,
-        s.spacing.slice(0, 22),
-        s.persistence.slice(0, 22),
-        s.roughness.slice(0, 28),
-        s.infilling.slice(0, 24),
-        (s.water || 'Dry').slice(0, 20),
-        (s.aperture || 'Tight').slice(0, 16),
+        s.spacing,
+        s.persistence,
+        s.roughness,
+        s.infilling,
+        s.water || 'Dry',
+        s.aperture || 'Tight',
       ];
       let cx = 50;
       vals.forEach((v, i) => {
-        ctx.fillText(v, cx + 8, y + 20);
+        if (i > 0) {
+          ctx.beginPath();
+          ctx.moveTo(cx, y);
+          ctx.lineTo(cx, y + 30);
+          ctx.stroke();
+        }
+        ctx.fillText(String(v || '-'), cx + 6, y + 20, cols[i].w - 12);
         cx += cols[i].w;
       });
       y += 30;
@@ -447,23 +463,26 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
 
   ctx.fillStyle = '#0F172A';
   ctx.font = '14px monospace';
-  ctx.fillText(`• Lithology / Rock Type : ${rockMassSummary.rockType}`, 66, y + 28);
+  ctx.fillText(`• Lithology / Rock Type : ${rockMassSummary.rockType}`, 66, y + 28, W - 132);
   ctx.fillText(
     `• Weathering & Strength : ${rockMassSummary.weatheringGrade}   |   UCS: ${rockMassSummary.strengthGrade}`,
     66,
-    y + 54
+    y + 54,
+    W - 132
   );
   ctx.fillText(
     `• Groundwater & Stability: ${rockMassSummary.groundwaterCondition}   |   ${rockMassSummary.overbreakCondition}`,
     66,
-    y + 80
+    y + 80,
+    W - 132
   );
   ctx.fillStyle = '#047857';
   ctx.font = 'bold 14px monospace';
   ctx.fillText(
     `• Support Category      : ${supportFos.recommendedSupportCategory} (Bolts L=${supportFos.systematicBoltLengthM}m @ ${supportFos.systematicBoltSpacingM}m c/c + ${supportFos.shotcreteThicknessMm}mm ${payload.selectedMethod === 'I_SYSTEM' ? 'Shotcrete' : 'SFRS'} + ${supportFos.totalSpotBoltsRequired} Spot Bolts)`,
     66,
-    y + 108
+    y + 108,
+    W - 132
   );
   ctx.fillStyle = '#0F172A';
   ctx.font = '14px monospace';
@@ -472,7 +491,8 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
       rockMassSummary.geologistRemarks || 'Mapped in accordance with ISRM standards.'
     }`,
     66,
-    y + 134
+    y + 134,
+    W - 132
   );
 
   // Section 4: Individual Mapped Structural Traces (up to 10 rows)
@@ -503,11 +523,18 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
   ctx.fillStyle = '#0F172A';
   ctx.fillRect(50, y, W - 100, 30);
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 13px monospace';
-  for (const c of traceCols) {
-    ctx.fillText(c.label, tx + 8, y + 20);
+  ctx.font = 'bold 12.5px monospace';
+  traceCols.forEach((c, idx) => {
+    if (idx > 0) {
+      ctx.strokeStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(tx, y);
+      ctx.lineTo(tx, y + 30);
+      ctx.stroke();
+    }
+    ctx.fillText(c.label, tx + 6, y + 20, c.w - 12);
     tx += c.w;
-  }
+  });
   y += 30;
 
   const maxTraces = Math.min(joints.length, 10);
@@ -518,7 +545,7 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
     ctx.strokeStyle = '#E2E8F0';
     ctx.strokeRect(50, y, W - 100, 26);
     ctx.fillStyle = '#0F172A';
-    ctx.font = '12.5px monospace';
+    ctx.font = '12px monospace';
     const rowVals = [
       String(i + 1),
       j.surface.toUpperCase(),
@@ -533,7 +560,13 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
     ];
     let rcx = 50;
     rowVals.forEach((rv, idx) => {
-      ctx.fillText(rv, rcx + 8, y + 18);
+      if (idx > 0) {
+        ctx.beginPath();
+        ctx.moveTo(rcx, y);
+        ctx.lineTo(rcx, y + 26);
+        ctx.stroke();
+      }
+      ctx.fillText(rv, rcx + 6, y + 18, traceCols[idx].w - 12);
       rcx += traceCols[idx].w;
     });
     y += 26;
@@ -553,7 +586,8 @@ function renderEngineeringSummaryCanvasPage(payload: PdfWordExportPayload): HTML
         1
       )}%) | Pull Volume = ${(overbreakAnalysis.overbreakVolumeCubicMeters ?? 0).toFixed(2)} m³`,
       50,
-      H - 48
+      H - 48,
+      W - 100
     );
   }
 
@@ -665,32 +699,38 @@ export async function downloadEngineeringSheetAsWordDoc(
       const pngDataUrl = svgCanvas.toDataURL('image/png');
       embeddedDrawingImgHtml = `
         <h2>1. Developed Geological Mapping Sheet &amp; Tunnel Face Drawing (300 DPI High-Resolution Plate)</h2>
-        <div style="text-align:center; margin: 10px 0 18px 0;">
-          <img src="${pngDataUrl}" width="1040" style="max-width:100%; width:1040px; height:auto; border:1.5pt solid #0f172a; image-rendering: -webkit-optimize-contrast;" alt="Geological Mapping Sheet" />
+        <div style="text-align:center; margin: 6pt 0 12pt 0;">
+          <img src="${pngDataUrl}" width="920" style="width:265mm;max-width:100%;height:auto;display:block;margin:0 auto;border:1pt solid #0f172a;" alt="Geological Mapping Sheet" />
         </div>
       `;
     }
   }
 
-  const wordHtml = `<html xmlns:o="urn:schemas-microsoft-com:office:office"
+  const wordHtml = `<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office"
 xmlns:w="urn:schemas-microsoft-com:office:word"
 xmlns="http://www.w3.org/TR/REC-html40">
 <head>
 <meta charset="utf-8" />
 <title>ESWA Geological Mapper — Geological &amp; Rock Mass Engineering Report</title>
 <style>
-  @page { size: 29.7cm 21.0cm; margin: 1.5cm; mso-page-orientation: landscape; }
-  body { font-family: 'Calibri', 'Arial', sans-serif; color: #0f172a; font-size: 10.5pt; line-height: 1.35; }
-  h1 { font-size: 16pt; color: #0f172a; border-bottom: 2pt solid #0284c7; padding-bottom: 4pt; margin-bottom: 8pt; }
-  h2 { font-size: 12.5pt; color: #0369a1; margin-top: 14pt; margin-bottom: 6pt; }
-  table { width: 100%; border-collapse: collapse; margin-bottom: 12pt; font-size: 9.5pt; }
-  th { background-color: #0f172a; color: #ffffff; font-weight: bold; text-align: left; padding: 5pt 6pt; border: 1pt solid #334155; }
-  td { padding: 4.5pt 6pt; border: 1pt solid #cbd5e1; vertical-align: top; }
+  @page Section1 { size: 297mm 210mm; mso-page-orientation: landscape; margin: 10mm 10mm 10mm 10mm; }
+  div.Section1 { page: Section1; width: 100%; }
+  body { font-family: 'Calibri', 'Arial', sans-serif; color: #0f172a; font-size: 9pt; line-height: 1.3; margin: 0; padding: 0; background: #ffffff; }
+  h1 { font-size: 14pt; color: #0f172a; border-bottom: 1.5pt solid #0284c7; padding-bottom: 3pt; margin: 0 0 6pt 0; }
+  h2 { font-size: 10.5pt; color: #0369a1; margin: 10pt 0 4pt 0; page-break-after: avoid; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 8pt; font-size: 8pt; mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+  thead { display: table-header-group; }
+  tr { page-break-inside: avoid; }
+  th { background-color: #0f172a; color: #ffffff; font-weight: bold; text-align: left; padding: 3.5pt 5pt; border: 0.75pt solid #334155; word-wrap: break-word; overflow-wrap: break-word; }
+  td { padding: 3pt 5pt; border: 0.75pt solid #cbd5e1; vertical-align: top; word-wrap: break-word; overflow-wrap: break-word; }
   tr:nth-child(even) td { background-color: #f8fafc; }
+  img { max-width: 100%; height: auto; }
   .badge { font-weight: bold; color: #0369a1; }
 </style>
 </head>
 <body>
+<div class="Section1">
   <h1>ESWA GEOLOGICAL MAPPER — GEOLOGICAL MAPPING &amp; ROCK MASS CLASSIFICATION REPORT</h1>
 
   <table>
@@ -890,6 +930,7 @@ xmlns="http://www.w3.org/TR/REC-html40">
       }
     </tbody>
   </table>
+</div>
 </body>
 </html>`;
 

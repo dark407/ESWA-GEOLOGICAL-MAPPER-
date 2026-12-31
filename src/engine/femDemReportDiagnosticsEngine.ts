@@ -1,9 +1,9 @@
 import {
-  createDefaultSupportSystem,
   FieldExcavationRound,
   FieldPoint2D,
   FieldSupportSystemConfig,
   FieldTunnelLocationItem,
+  normalizeSupportSystemConfig,
 } from './fieldMappingEngine';
 import {
   FemBoltBarInput,
@@ -71,7 +71,11 @@ export interface FemDemCriticalityReason {
 
 export interface FemDemCriticalityDiagnosis {
   needsAction: boolean;
-  overallStatus: 'CRITICAL INSTABILITY' | 'MARGINAL / YIELDING' | 'STABLE';
+  overallStatus:
+    | 'CRITICAL INSTABILITY'
+    | 'MARGINAL / YIELDING'
+    | 'NO SUPPORT CONFIGURED'
+    | 'STABLE';
   targetFos: number;
   currentFemFos: number;
   currentDemFos: number | null;
@@ -205,7 +209,7 @@ export function parseAndBuildSupportEngineeringModel(params: {
     meshDomain,
   } = params;
 
-  const sup: FieldSupportSystemConfig = supportSystem || createDefaultSupportSystem();
+  const sup: FieldSupportSystemConfig = normalizeSupportSystemConfig(supportSystem);
   const activeSystemsSummary: string[] = [];
 
   const rockBoltsActive = Boolean(
@@ -477,31 +481,17 @@ export function parseAndBuildSupportEngineeringModel(params: {
   }
 
   let forepolingOrCanopyPressureMpa = 0;
-  const anyProtectionFlag = Boolean(
-    sup.protectionSupportEnabled ||
-      sup.pipeRoofingEnabled ||
-      sup.forepolingEnabled ||
-      sup.groutingEnabled
-  );
-  if (anyProtectionFlag) {
-    if (sup.pipeRoofingEnabled) {
-      forepolingOrCanopyPressureMpa += 0.18;
-      activeSystemsSummary.push(`Pipe Roofing Ø${sup.pipeRoofingDiameterMm || 114}mm Canopy`);
-    }
-    if (
-      sup.forepolingEnabled === true ||
-      (sup.protectionSupportEnabled &&
-        sup.forepolingEnabled !== false &&
-        !sup.pipeRoofingEnabled &&
-        !sup.groutingEnabled)
-    ) {
-      forepolingOrCanopyPressureMpa += 0.1;
-      activeSystemsSummary.push(`Forepoling Ø${sup.forepolingDiameterMm || 32}mm Spiles`);
-    }
-    if (sup.groutingEnabled) {
-      forepolingOrCanopyPressureMpa += 0.08;
-      activeSystemsSummary.push(`Consolidation Grouting (${sup.groutingPressureBar || 15} bar)`);
-    }
+  if (sup.pipeRoofingEnabled === true) {
+    forepolingOrCanopyPressureMpa += 0.18;
+    activeSystemsSummary.push(`Pipe Roofing Ø${sup.pipeRoofingDiameterMm || 114}mm Canopy`);
+  }
+  if (sup.forepolingEnabled === true) {
+    forepolingOrCanopyPressureMpa += 0.1;
+    activeSystemsSummary.push(`Forepoling Ø${sup.forepolingDiameterMm || 32}mm Spiles`);
+  }
+  if (sup.groutingEnabled === true) {
+    forepolingOrCanopyPressureMpa += 0.08;
+    activeSystemsSummary.push(`Consolidation Grouting (${sup.groutingPressureBar || 15} bar)`);
   }
 
   const totalMaxSupportPressureMpa = Number(
@@ -566,27 +556,94 @@ export function parseAndBuildSupportEngineeringModel(params: {
   if (meshDomain && sup.spotBoltsEnabled && spotBoltsList.length > 0) {
     for (const sb of spotBoltsList) {
       let candEdges = meshDomain.boundaryEdges;
-      if (sb.panel === 'crown') candEdges = meshDomain.boundaryEdges.filter((e) => e.isCrown);
-      else if (sb.panel === 'left_wall')
-        candEdges = meshDomain.boundaryEdges.filter((e) => e.midM.x < 0 && !e.isInvert);
-      else if (sb.panel === 'right_wall')
-        candEdges = meshDomain.boundaryEdges.filter((e) => e.midM.x > 0 && !e.isInvert);
-      const targetEdge = candEdges[Math.floor(candEdges.length / 2)] || meshDomain.boundaryEdges[0];
+      if (!isVertShaft) {
+        if (sb.panel === 'crown') {
+          const filtered = meshDomain.boundaryEdges.filter((e) => e.isCrown);
+          if (filtered.length > 0) candEdges = filtered;
+        } else if (sb.panel === 'left_wall') {
+          const filtered = meshDomain.boundaryEdges.filter((e) => e.midM.x < 0 && !e.isInvert);
+          if (filtered.length > 0) candEdges = filtered;
+        } else if (sb.panel === 'right_wall') {
+          const filtered = meshDomain.boundaryEdges.filter((e) => e.midM.x > 0 && !e.isInvert);
+          if (filtered.length > 0) candEdges = filtered;
+        }
+      }
+
+      // Map Support System coordinates into meshDomain centered frame:
+      // - Tunnel: xMeters/offsetMeters in [-W/2, +W/2], yMeters/heightAboveInvertM in [0, H] above invert (-totalHeightM/2)
+      // - Vertical Shaft: xMeters = R*sin(az) (East +X), yMeters = R*cos(az) (North +Y) centered at (0,0)
+      const rawX =
+        typeof sb.xMeters === 'number' && Number.isFinite(sb.xMeters)
+          ? sb.xMeters
+          : typeof sb.offsetMeters === 'number' && Number.isFinite(sb.offsetMeters)
+          ? sb.offsetMeters
+          : 0;
+      const rawY =
+        typeof sb.yMeters === 'number' && Number.isFinite(sb.yMeters)
+          ? sb.yMeters
+          : typeof sb.heightAboveInvertM === 'number' && Number.isFinite(sb.heightAboveInvertM)
+          ? sb.heightAboveInvertM
+          : isVertShaft
+          ? 0
+          : totalHeightM * 0.5;
+      const targetX = rawX;
+      const targetY = isVertShaft ? rawY : -totalHeightM * 0.5 + rawY;
+
+      let targetEdge = candEdges[0] || meshDomain.boundaryEdges[0];
+      let bestDistSq = Infinity;
+      for (const ed of candEdges) {
+        const dx = ed.midM.x - targetX;
+        const dy = ed.midM.y - targetY;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          targetEdge = ed;
+        }
+      }
+
       if (targetEdge) {
         const d = sb.diameterMm || 25;
         const fy = sb.gradeMpa || 500;
         const capKn = sb.tensileCapacityKn || (Math.PI * Math.pow(d / 1000, 2) / 4) * (fy * 1000);
         const sbL = Math.max(1.5, sb.lengthM || boltLenM);
+
+        // Orient bolt along outward rock normal, tilted by (90° - angleDeg) along upward wall tangent
+        const nxOut = -targetEdge.nxIntoVoid;
+        const nyOut = -targetEdge.nyIntoVoid;
+        let tx = -nyOut;
+        let ty = nxOut;
+        if (!isVertShaft && ty < 0) {
+          tx = -tx;
+          ty = -ty;
+        }
+        const clampedAngleDeg = Math.max(
+          15,
+          Math.min(90, typeof sb.angleDeg === 'number' && Number.isFinite(sb.angleDeg) ? sb.angleDeg : 90)
+        );
+        const tiltRad = ((90 - clampedAngleDeg) * Math.PI) / 180;
+        let dirX = nxOut * Math.cos(tiltRad) + tx * Math.sin(tiltRad);
+        let dirY = nyOut * Math.cos(tiltRad) + ty * Math.sin(tiltRad);
+        const dirLen = Math.hypot(dirX, dirY) || 1;
+        dirX /= dirLen;
+        dirY /= dirLen;
+        // Guarantee bolt always penetrates outward into rock mass (never into excavation void)
+        if (dirX * nxOut + dirY * nyOut < 0.15) {
+          dirX = nxOut;
+          dirY = nyOut;
+        }
+
         boltBarInputs.push({
           x1M: targetEdge.midM.x,
           y1M: targetEdge.midM.y,
-          x2M: targetEdge.midM.x - targetEdge.nxIntoVoid * sbL,
-          y2M: targetEdge.midM.y - targetEdge.nyIntoVoid * sbL,
+          x2M: targetEdge.midM.x + dirX * sbL,
+          y2M: targetEdge.midM.y + dirY * sbL,
           zone: targetEdge.isCrown ? 'crown' : 'wall',
           steelAreaM2: Math.PI * Math.pow(d / 2000, 2),
           steelModulusMpa: 200000,
           spacingLongM: 1.0,
           tensileCapacityKn: capKn,
+          isSpotBolt: true,
+          label: sb.label,
         });
       }
     }
@@ -959,7 +1016,11 @@ export function buildDetailedFemDemEngineeringReport(params: {
   maxBoltAxialForceKn: number;
   boltAnchorageMarginMeters: number;
   governingDepthAfterM: number;
-  combinedStabilityStatusAfter: 'CRITICAL INSTABILITY' | 'MARGINAL / YIELDING' | 'STABLE';
+  combinedStabilityStatusAfter:
+    | 'CRITICAL INSTABILITY'
+    | 'MARGINAL / YIELDING'
+    | 'NO SUPPORT CONFIGURED'
+    | 'STABLE';
 }): FemDemDetailedEngineeringReport {
   const {
     round,
@@ -1525,17 +1586,23 @@ export function buildDetailedFemDemEngineeringReport(params: {
   }
 
   const reasons: FemDemCriticalityReason[] = [];
-  const needsAction = combinedStabilityStatusAfter !== 'STABLE';
+  const effectiveDiagStatus: FemDemCriticalityDiagnosis['overallStatus'] =
+    !supportModel.isSupportConfirmedInstalled
+      ? 'NO SUPPORT CONFIGURED'
+      : combinedStabilityStatusAfter;
+  const needsAction = effectiveDiagStatus !== 'STABLE';
 
   if (needsAction) {
     if (!supportModel.isSupportConfirmedInstalled) {
       reasons.push({
         code: 'NO_SUPPORT',
-        title: 'No Support System Configured for After-Support Reinforcement',
-        severity: 'CRITICAL',
-        calculatedFormula: `p_i = 0.000 MPa < p_cr = ${pCrMpa.toFixed(3)} MPa; FoS_FEM = ${feaBefore.continuumFos.toFixed(2)}`,
+        title: 'No Support System Configured (Unreinforced Excavation)',
+        severity: feaBefore.continuumFos < 1.05 ? 'CRITICAL' : 'MODERATE',
+        calculatedFormula: `p_i = 0.000 MPa (0 active elements) | Unreinforced FoS_FEM = ${feaBefore.continuumFos.toFixed(2)}${
+          minDemBefore !== null ? `, FoS_DEM = ${minDemBefore.toFixed(2)}` : ''
+        }`,
         explanation:
-          'Because no bolts, shotcrete, wire mesh, or steel ribs are enabled in Support System, Stage B remains at unreinforced strength.',
+          'No rock bolts, shotcrete, wire mesh, steel ribs, or pre-support are enabled in Support System. Stage B reflects natural unreinforced rock-mass response only (After = Before).',
       });
     }
 
@@ -1962,7 +2029,7 @@ export function buildDetailedFemDemEngineeringReport(params: {
     verificationChecks,
     criticalityDiagnosis: {
       needsAction,
-      overallStatus: combinedStabilityStatusAfter,
+      overallStatus: effectiveDiagStatus,
       targetFos,
       currentFemFos: feaAfter.continuumFos,
       currentDemFos: minDemAfter,

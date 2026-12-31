@@ -2382,16 +2382,19 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
     setRadialMenuPos(null);
     switch (actionId) {
       case 'joint_j1':
+      case 'trace_j1':
         setActiveTool('add_joint');
         setDraftSetId('J1');
         setDraftFeatureType('joint');
         break;
       case 'joint_j2':
+      case 'trace_j2':
         setActiveTool('add_joint');
         setDraftSetId('J2');
         setDraftFeatureType('joint');
         break;
       case 'fault_shear':
+      case 'trace_fault':
         setActiveTool('add_joint');
         setDraftSetId('Random');
         setDraftFeatureType('fault');
@@ -2400,6 +2403,7 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
         setActiveTool('lithology');
         break;
       case 'lock_3d_dip':
+      case 'lock_pen_tilt':
         if (lastStylusTelemetryRef.current?.hasHardwareTilt && selectedJointId) {
           const t = lastStylusTelemetryRef.current;
           onUpdateJointsWithHistory(
@@ -2423,6 +2427,7 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
         setActiveTool('control_point');
         break;
       case 'eraser':
+      case 'eraser_tool':
         if (selectedJointId) {
           handleDeleteSelectedJoint();
         } else {

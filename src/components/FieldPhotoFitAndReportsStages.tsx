@@ -6575,36 +6575,61 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
     const page2El = document.getElementById('field-photo-report-page-2');
     if (!page1El || !page2El) return;
 
-    const serializeWithRasterizedSvgs = async (container: HTMLElement): Promise<string> => {
-      const clone = container.cloneNode(true) as HTMLElement;
-      clone.querySelectorAll('.print\\:hidden').forEach((el) => el.remove());
-      const origSvgs = Array.from(container.querySelectorAll('svg'));
-      const cloneSvgs = Array.from(clone.querySelectorAll('svg'));
-      for (let idx = 0; idx < origSvgs.length; idx++) {
-        const svgEl = origSvgs[idx];
-        const targetCloneSvg = cloneSvgs[idx];
-        if (!targetCloneSvg) continue;
-        const pngUrl = await renderSvgElementToHighResPngDataUrl(svgEl, 3200);
-        if (pngUrl) {
-          const imgEl = document.createElement('img');
-          imgEl.src = pngUrl;
-          imgEl.setAttribute('width', isSurface ? '980' : '700');
-          imgEl.style.maxWidth = '100%';
-          imgEl.style.height = 'auto';
-          imgEl.style.border = '1px solid #0f172a';
-          imgEl.style.imageRendering = '-webkit-optimize-contrast';
-          targetCloneSvg.replaceWith(imgEl);
-        }
-      }
-      return clone.innerHTML;
-    };
-
-    const [p1Html, p2Html] = await Promise.all([
-      serializeWithRasterizedSvgs(page1El),
-      serializeWithRasterizedSvgs(page2El),
+    const svg1 = page1El.querySelector('svg') as SVGSVGElement | null;
+    const svg2 = page2El.querySelector('svg') as SVGSVGElement | null;
+    const [png1, png2] = await Promise.all([
+      renderSvgElementToHighResPngDataUrl(svg1, isSurface ? 2800 : 2200),
+      renderSvgElementToHighResPngDataUrl(svg2, isSurface ? 2800 : 2200),
     ]);
 
-    const htmlDoc = `
+    const imgWAttr = isSurface ? 920 : 650;
+    const imgWStyle = isSurface ? '255mm' : '180mm';
+    const renderPhotoWordHeader = (pageNum: number) => `
+      <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-bottom:4pt;">
+        <colgroup>
+          <col style="width:15%;" />
+          <col style="width:70%;" />
+          <col style="width:15%;" />
+        </colgroup>
+        <tr>
+          <td rowspan="2" style="text-align:center;padding:3pt;vertical-align:middle;">
+            ${activeProject.leftLogoDataUrl ? `<img src="${activeProject.leftLogoDataUrl}" height="28" style="max-height:28pt;max-width:85pt;width:auto;height:auto;display:block;margin:0 auto;border:none;" />` : `<strong style="font-size:7.5pt;">${activeProject.clientName || 'CLIENT'}</strong>`}
+          </td>
+          <td style="text-align:center;background:#f8fafc;padding:3pt 4pt;font-size:9pt;font-weight:bold;">
+            ${isSurface ? '2D SURFACE EXPOSURE PHOTOGRAPH REPORT' : '2D TUNNEL PHOTOGRAPH REPORT'} — ${activeProject.projectName} (${activeLocation.name}) [Page ${pageNum}/2]
+          </td>
+          <td rowspan="2" style="text-align:center;padding:3pt;vertical-align:middle;">
+            ${activeProject.rightLogoDataUrl ? `<img src="${activeProject.rightLogoDataUrl}" height="28" style="max-height:28pt;max-width:85pt;width:auto;height:auto;display:block;margin:0 auto;border:none;" />` : `<strong style="font-size:7.5pt;">${activeProject.contractorName || 'CONTRACTOR'}</strong>`}
+          </td>
+        </tr>
+        <tr>
+          <td style="text-align:center;font-size:7.2pt;padding:2.5pt 4pt;word-wrap:break-word;">
+            <strong>Client/Cons:</strong> ${activeProject.clientName || '-'} / ${activeProject.consultantName || '-'} &nbsp;|&nbsp;
+            <strong>${domainMap.stationPrefix}:</strong> ${stationFrom}–${stationTo}m (Span ${pullM.toFixed(1)}m) &nbsp;|&nbsp;
+            <strong>Profile:</strong> ${activeLocation.shape.replace(/_/g, ' ').toUpperCase()} (${spanW.toFixed(1)}m × ${heightH.toFixed(1)}m)
+          </td>
+        </tr>
+      </table>`;
+
+    const renderPhotoWordSign = () => `
+      <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:4pt;">
+        <colgroup>
+          <col style="width:50%;" />
+          <col style="width:50%;" />
+        </colgroup>
+        <tr>
+          <td style="font-size:7.5pt;padding:3pt 5pt;vertical-align:middle;word-wrap:break-word;">
+            <strong>CONTRACTOR GEOLOGIST:</strong> ${activeRound.contractorGeologistName || activeRound.geologistName || ''}
+            &nbsp;&nbsp;<strong>Sign:</strong> ${activeRound.contractorGeologistSign?.startsWith('data:image/') ? `<img src="${activeRound.contractorGeologistSign}" height="22" style="max-height:22pt;max-width:95pt;width:auto;height:auto;vertical-align:middle;border:none;" />` : `<em>${activeRound.contractorGeologistSign || ''}</em>`}
+          </td>
+          <td style="font-size:7.5pt;padding:3pt 5pt;vertical-align:middle;word-wrap:break-word;">
+            <strong>CLIENT GEOLOGIST:</strong> ${activeRound.clientGeologistName || ''}
+            &nbsp;&nbsp;<strong>Sign:</strong> ${activeRound.clientGeologistSign?.startsWith('data:image/') ? `<img src="${activeRound.clientGeologistSign}" height="22" style="max-height:22pt;max-width:95pt;width:auto;height:auto;vertical-align:middle;border:none;" />` : `<em>${activeRound.clientGeologistSign || ''}</em>`}
+          </td>
+        </tr>
+      </table>`;
+
+    const htmlDoc = `<!DOCTYPE html>
       <html xmlns:o="urn:schemas-microsoft-com:office:office"
             xmlns:w="urn:schemas-microsoft-com:office:word"
             xmlns="http://www.w3.org/TR/REC-html40">
@@ -6612,21 +6637,40 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
         <meta charset="utf-8" />
         <title>${activeLocation.name} - 2-Page 2D Photo Report</title>
         <style>
-          @page { size: ${isSurface ? 'A4 landscape' : 'A4 portrait'}; margin: 8mm; }
-          body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; font-size: 8.5pt; }
-          table { width: 100%; border-collapse: collapse; margin-bottom: 3pt; }
-          th, td { border: 1px solid #0f172a; padding: 2.5pt 4pt; font-size: 8pt; }
-          img { image-rendering: -webkit-optimize-contrast; }
-          .page-break { page-break-before: always; }
+          @page Section1 { size: ${isSurface ? '297mm 210mm; mso-page-orientation: landscape' : '210mm 297mm; mso-page-orientation: portrait'}; margin: 8mm 8mm 8mm 8mm; }
+          div.Section1 { page: Section1; width: 100%; }
+          body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; font-size: 8pt; margin: 0; padding: 0; background: #ffffff; }
+          table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 4pt; mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+          th, td { border: 0.75pt solid #0f172a; padding: 3pt 4pt; font-size: 7.5pt; word-wrap: break-word; overflow-wrap: break-word; }
+          img { max-width: 100%; height: auto; }
         </style>
       </head>
       <body>
-        <div>${p1Html}</div>
-        <div class="page-break"></div>
-        <div>${p2Html}</div>
+        <div class="Section1">
+          ${renderPhotoWordHeader(1)}
+          <table>
+            <tr>
+              <td style="text-align:center;padding:4pt;">
+                ${png1 ? `<img src="${png1}" width="${imgWAttr}" style="width:${imgWStyle};max-width:100%;height:auto;display:block;margin:0 auto;border:0.75pt solid #0f172a;" />` : '<em>Page 1 photograph plate unavailable</em>'}
+              </td>
+            </tr>
+          </table>
+          ${renderPhotoWordSign()}
+
+          <p style="page-break-before:always;mso-special-character:line-break;margin:0;padding:0;font-size:1pt;line-height:1pt;">&nbsp;</p>
+
+          ${renderPhotoWordHeader(2)}
+          <table>
+            <tr>
+              <td style="text-align:center;padding:4pt;">
+                ${png2 ? `<img src="${png2}" width="${imgWAttr}" style="width:${imgWStyle};max-width:100%;height:auto;display:block;margin:0 auto;border:0.75pt solid #0f172a;" />` : '<em>Page 2 photograph plate unavailable</em>'}
+              </td>
+            </tr>
+          </table>
+          ${renderPhotoWordSign()}
+        </div>
       </body>
-      </html>
-    `;
+      </html>`;
     const blob = new Blob(['\ufeff', htmlDoc], { type: 'application/msword;charset=utf-8' });
     triggerSafeBlobDownload(
       blob,
@@ -6641,9 +6685,48 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
     const svg2 = page2El?.querySelector('svg') as SVGSVGElement | null;
 
     const [png1, png2] = await Promise.all([
-      renderSvgElementToHighResPngDataUrl(svg1, 3200),
-      renderSvgElementToHighResPngDataUrl(svg2, 3200),
+      renderSvgElementToHighResPngDataUrl(svg1, 2800),
+      renderSvgElementToHighResPngDataUrl(svg2, 2800),
     ]);
+
+    const fitText = (
+      ctx: CanvasRenderingContext2D,
+      text: string,
+      maxW: number,
+      basePx: number,
+      minPx: number,
+      weight = 'bold',
+      family = 'Arial, sans-serif'
+    ): string => {
+      let px = basePx;
+      while (px > minPx) {
+        ctx.font = `${weight} ${px}px ${family}`;
+        if (ctx.measureText(text).width <= maxW) return text;
+        px -= 0.5;
+      }
+      ctx.font = `${weight} ${minPx}px ${family}`;
+      if (ctx.measureText(text).width <= maxW) return text;
+      let t = text;
+      while (t.length > 3 && ctx.measureText(`${t}…`).width > maxW) t = t.slice(0, -1);
+      return `${t}…`;
+    };
+
+    const wrapText = (ctx: CanvasRenderingContext2D, text: string, maxW: number): string[] => {
+      const words = String(text || '').split(/\s+/).filter(Boolean);
+      const lines: string[] = [];
+      let line = '';
+      for (const w of words) {
+        const cand = line ? `${line} ${w}` : w;
+        if (ctx.measureText(cand).width <= maxW) {
+          line = cand;
+        } else {
+          if (line) lines.push(line);
+          line = w;
+        }
+      }
+      if (line) lines.push(line);
+      return lines.length > 0 ? lines : [''];
+    };
 
     const includeFemDem = Boolean(activeRound.femDemAnalysis?.includeInEswaReport);
     const totalPdfPages = includeFemDem ? 3 : 2;
@@ -6666,33 +6749,34 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
         ctx.lineWidth = 3;
         ctx.strokeRect(28, 28, W - 56, H - 56);
 
-        // Top Header
+        // Top Header (fitted strictly inside border)
         ctx.lineWidth = 1.5;
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(36, 36, W - 72, 78);
         ctx.strokeRect(36, 36, W - 72, 78);
         ctx.fillStyle = '#0f172a';
-        ctx.font = 'bold 18px Arial';
         ctx.textAlign = 'center';
-        ctx.fillText(
-          `${isSurface ? '2D SURFACE EXPOSURE PHOTOGRAPH REPORT' : '2D TUNNEL PHOTOGRAPH REPORT'} — ${activeProject.projectName} (${activeLocation.name}) [Page ${pageNum}/${totalPdfPages}]`,
-          W / 2,
-          62
-        );
-        ctx.font = 'bold 13px Arial';
-        ctx.fillText(
-          `Client/Cons: ${activeProject.clientName || '-'} / ${activeProject.consultantName || '-'}   |   ${domainMap.stationPrefix} ${stationFrom}–${stationTo}m (Span ${pullM.toFixed(1)}m)   |   ${activeLocation.shape.replace(/_/g, ' ').toUpperCase()} (${spanW.toFixed(1)}m×${heightH.toFixed(1)}m)`,
-          W / 2,
-          96
-        );
+        ctx.textBaseline = 'middle';
+        const titleMaxW = W - 104;
+        const titleStr = `${isSurface ? '2D SURFACE EXPOSURE PHOTOGRAPH REPORT' : '2D TUNNEL PHOTOGRAPH REPORT'} — ${activeProject.projectName} (${activeLocation.name}) [Page ${pageNum}/${totalPdfPages}]`;
+        ctx.fillText(fitText(ctx, titleStr, titleMaxW, 17, 10), W / 2, 60);
+        const subStr = `Client/Cons: ${activeProject.clientName || '-'} / ${activeProject.consultantName || '-'}   |   ${domainMap.stationPrefix} ${stationFrom}–${stationTo}m (Span ${pullM.toFixed(1)}m)   |   ${activeLocation.shape.replace(/_/g, ' ').toUpperCase()} (${spanW.toFixed(1)}m×${heightH.toFixed(1)}m)`;
+        ctx.fillText(fitText(ctx, subStr, titleMaxW, 12.5, 8.5), W / 2, 92);
 
-        // Bottom Geologist Sign
+        // Bottom Geologist Sign (split into 2 clipped columns)
         ctx.strokeRect(36, H - 78, W - 72, 42);
+        const midX = W / 2;
+        ctx.beginPath();
+        ctx.moveTo(midX, H - 78);
+        ctx.lineTo(midX, H - 36);
+        ctx.stroke();
         ctx.textAlign = 'left';
-        ctx.font = 'bold 13.5px Arial';
-        ctx.fillText(
-          `CONTRACTOR GEOLOGIST: ${activeRound.contractorGeologistName || activeRound.geologistName || ''}  |  CLIENT GEOLOGIST: ${activeRound.clientGeologistName || ''}`,
-          48,
-          H - 52
-        );
+        const halfW = (W - 72) / 2 - 20;
+        const cLeft = `CONTRACTOR GEOLOGIST: ${activeRound.contractorGeologistName || activeRound.geologistName || ''}`;
+        const cRight = `CLIENT GEOLOGIST: ${activeRound.clientGeologistName || ''}`;
+        ctx.fillText(fitText(ctx, cLeft, halfW, 12.5, 8.5), 48, H - 57);
+        ctx.fillText(fitText(ctx, cRight, halfW, 12.5, 8.5), midX + 12, H - 57);
+        ctx.textBaseline = 'alphabetic';
 
         if (!pngUrl) {
           resolve(canvas);
@@ -6747,46 +6831,63 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
       fCtx.lineWidth = 1.5;
       fCtx.strokeRect(36, 36, W - 72, 62);
       fCtx.fillStyle = '#0f172a';
-      fCtx.font = 'bold 17px Arial';
       fCtx.textAlign = 'center';
+      fCtx.textBaseline = 'middle';
       fCtx.fillText(
-        `7. INTEGRATED FEM & DEM NUMERICAL STABILITY SUMMARY — ${femRes.excavationShapeLabel} [Page 3/3]`,
+        fitText(fCtx, `7. INTEGRATED FEM & DEM NUMERICAL STABILITY SUMMARY — ${femRes.excavationShapeLabel} [Page 3/3]`, W - 104, 16, 10),
         W / 2,
-        62
+        56
       );
-      fCtx.font = 'bold 12.5px Arial';
       fCtx.fillText(
-        `${activeProject.projectName} (${activeLocation.name})  |  ${domainMap.stationPrefix} ${stationFrom}–${stationTo}m  |  R_eq = ${femRes.equivalentRadiusM.toFixed(2)} m`,
+        fitText(fCtx, `${activeProject.projectName} (${activeLocation.name})  |  ${domainMap.stationPrefix} ${stationFrom}–${stationTo}m  |  R_eq = ${femRes.equivalentRadiusM.toFixed(2)} m`, W - 104, 12, 8.5),
         W / 2,
-        85
+        82
       );
 
-      let fy = 118;
-      const drawFemRow = (label: string, value: string, rowH = 44) => {
+      let fy = 114;
+      const labelW = Math.min(300, Math.round((W - 72) * 0.28));
+      const valW = W - 72 - labelW;
+      const drawFemRow = (label: string, value: string, minH = 38) => {
+        fCtx.font = 'bold 11.5px Arial, sans-serif';
+        const lLines = wrapText(fCtx, label, labelW - 20);
+        fCtx.font = '11px monospace';
+        const vLines = wrapText(fCtx, value, valW - 20);
+        const lineH = 15;
+        const rowH = Math.max(minH, Math.max(lLines.length, vLines.length) * lineH + 14);
+        if (fy + rowH > H - 88) return;
+
+        fCtx.fillStyle = '#f8fafc';
+        fCtx.fillRect(36, fy, labelW, rowH);
+        fCtx.fillStyle = '#ffffff';
+        fCtx.fillRect(36 + labelW, fy, valW, rowH);
         fCtx.strokeStyle = '#0f172a';
         fCtx.lineWidth = 1.2;
         fCtx.strokeRect(36, fy, W - 72, rowH);
         fCtx.beginPath();
-        fCtx.moveTo(320, fy);
-        fCtx.lineTo(320, fy + rowH);
+        fCtx.moveTo(36 + labelW, fy);
+        fCtx.lineTo(36 + labelW, fy + rowH);
         fCtx.stroke();
+
         fCtx.textAlign = 'left';
         fCtx.fillStyle = '#0f172a';
-        fCtx.font = 'bold 12.5px Arial';
-        fCtx.fillText(label, 48, fy + rowH * 0.62);
-        fCtx.font = '12.5px monospace';
-        fCtx.fillText(value.slice(0, isSurface ? 130 : 96), 334, fy + rowH * 0.62);
+        fCtx.font = 'bold 11.5px Arial, sans-serif';
+        const lStart = fy + rowH / 2 - ((lLines.length - 1) * lineH) / 2;
+        lLines.forEach((ln, i) => fCtx.fillText(ln, 46, lStart + i * lineH));
+
+        fCtx.font = '11px monospace';
+        const vStart = fy + rowH / 2 - ((vLines.length - 1) * lineH) / 2;
+        vLines.forEach((ln, i) => fCtx.fillText(ln, 36 + labelW + 10, vStart + i * lineH));
         fy += rowH;
       };
 
       drawFemRow(
         'Before Support (pi = 0 MPa)',
-        `u_max = ${femRes.femBefore.maxDisplacementMm.toFixed(2)} mm | dp = ${femRes.femBefore.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femRes.femBefore.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${femRes.minBlockFosBefore.toFixed(2)}` : ''}`
+        `Crown = ${femRes.femBefore.crownDisplacementMm.toFixed(2)} mm | Wall = ${femRes.femBefore.sidewallDisplacementMm.toFixed(2)} mm (${femRes.femBefore.tunnelConvergencePct.toFixed(2)}%) | Invert = ${femRes.femBefore.invertHeaveMm.toFixed(2)} mm | dp = ${femRes.femBefore.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femRes.femBefore.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${femRes.minBlockFosBefore.toFixed(2)}` : ''}`
       );
       drawFemRow(
         `After Support (pi = ${femRes.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)`,
         femRes.supportBreakdown.isSupportConfirmedInstalled
-          ? `u_max = ${femRes.femAfter.maxDisplacementMm.toFixed(2)} mm | dp = ${femRes.femAfter.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femRes.femAfter.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${femRes.minBlockFosAfter.toFixed(2)}` : ''}`
+          ? `Crown = ${femRes.femAfter.crownDisplacementMm.toFixed(2)} mm | Wall = ${femRes.femAfter.sidewallDisplacementMm.toFixed(2)} mm (${femRes.femAfter.tunnelConvergencePct.toFixed(2)}%) | Invert = ${femRes.femAfter.invertHeaveMm.toFixed(2)} mm | dp = ${femRes.femAfter.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femRes.femAfter.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${femRes.minBlockFosAfter.toFixed(2)}` : ''}`
           : 'Not Applicable — No Support System Installed'
       );
       drawFemRow(
@@ -6798,41 +6899,45 @@ export const FieldTwoPagePhotoReportStage: React.FC<{
         `${femRes.combinedInteraction.combinedStabilityStatusAfter} (${femRes.dominantLithology}, ${femRes.weatheringGrade})`
       );
 
-      fy += 18;
+      fy += 16;
       fCtx.fillStyle = '#f1f5f9';
       fCtx.fillRect(36, fy, W - 72, 32);
       fCtx.strokeRect(36, fy, W - 72, 32);
       fCtx.fillStyle = '#0f172a';
-      fCtx.font = 'bold 13px Arial';
+      fCtx.textAlign = 'left';
       fCtx.fillText(
-        `DEM DISCRETE KEY-BLOCK & WEDGE SUMMARY (${femRes.demKeyBlocks.length} Wedges, ${femRes.demKeyBlocks.filter((b) => b.fosAfter >= 1.5).length} Safe)`,
+        fitText(fCtx, `DEM DISCRETE KEY-BLOCK & WEDGE SUMMARY (${femRes.demKeyBlocks.length} Wedges, ${femRes.demKeyBlocks.filter((b) => b.fosAfter >= 1.5).length} Safe)`, W - 96, 12.5, 9),
         48,
-        fy + 21
+        fy + 16
       );
       fy += 32;
 
       if (femRes.demKeyBlocks.length === 0) {
-        drawFemRow('Key-Block Check', 'No multi-set wedges formed; stability governed by continuum FEM stress.', 38);
+        drawFemRow('Key-Block Check', 'No multi-set wedges formed; stability governed by continuum FEM stress.', 36);
       } else {
-        femRes.demKeyBlocks.slice(0, 12).forEach((b) => {
-          if (fy + 38 < H - 96) {
-            drawFemRow(
-              `${b.label} (${b.controllingSets.join('×')})`,
-              `${b.failureMode} | Apex ${b.apexDepthMeters.toFixed(2)}m | Wt ${b.weightKnPerM.toFixed(0)} kN/m | FoS ${b.fosBefore.toFixed(2)} -> ${b.fosAfter.toFixed(2)} (${b.statusAfter})`,
-              36
-            );
-          }
+        femRes.demKeyBlocks.slice(0, 14).forEach((b) => {
+          drawFemRow(
+            `${b.label} (${b.controllingSets.join('×')})`,
+            `${b.failureMode} | Apex ${b.apexDepthMeters.toFixed(2)}m | Wt ${b.weightKnPerM.toFixed(0)} kN/m | FoS ${b.fosBefore.toFixed(2)} -> ${b.fosAfter.toFixed(2)} (${b.statusAfter})`,
+            34
+          );
         });
       }
 
       fCtx.strokeRect(36, H - 78, W - 72, 42);
       fCtx.textAlign = 'left';
-      fCtx.font = 'bold 13.5px Arial';
+      const sigHalf = (W - 72) / 2 - 20;
       fCtx.fillText(
-        `CONTRACTOR GEOLOGIST: ${activeRound.contractorGeologistName || activeRound.geologistName || ''}  |  CLIENT GEOLOGIST: ${activeRound.clientGeologistName || ''}`,
+        fitText(fCtx, `CONTRACTOR GEOLOGIST: ${activeRound.contractorGeologistName || activeRound.geologistName || ''}`, sigHalf, 12, 8.5),
         48,
-        H - 52
+        H - 57
       );
+      fCtx.fillText(
+        fitText(fCtx, `CLIENT GEOLOGIST: ${activeRound.clientGeologistName || ''}`, sigHalf, 12, 8.5),
+        W / 2 + 12,
+        H - 57
+      );
+      fCtx.textBaseline = 'alphabetic';
       pdfCanvases.push(fCanvas);
     }
 
@@ -8418,20 +8523,26 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
 
   const handleExport3DWordReport = async () => {
     const svg3d = container3DRef.current?.querySelector('svg') as SVGSVGElement | null;
-    const png3d = await renderSvgElementToHighResPngDataUrl(svg3d, 1500);
+    const png3d = await renderSvgElementToHighResPngDataUrl(svg3d, 1800);
     const includeFemDem = Boolean(activeRound.femDemAnalysis?.includeInEswaReport);
     const femRes = includeFemDem
       ? runCompleteFemDemAnalysis(activeProject, activeLocation, activeRound)
       : null;
     const femHtml = femRes
       ? `
-        <h3 style="margin:10pt 0 4pt 0;">7. INTEGRATED FEM &amp; DEM NUMERICAL STABILITY SUMMARY — ${femRes.excavationShapeLabel}</h3>
+        <h3 style="margin:10pt 0 4pt 0;font-size:9.5pt;">7. INTEGRATED FEM &amp; DEM NUMERICAL STABILITY SUMMARY — ${femRes.excavationShapeLabel}</h3>
         <table>
+          <colgroup>
+            <col style="width:22%;" />
+            <col style="width:28%;" />
+            <col style="width:22%;" />
+            <col style="width:28%;" />
+          </colgroup>
           <tr>
             <th>Before Support (pi = 0 MPa)</th>
-            <td>u_max = ${femRes.femBefore.maxDisplacementMm.toFixed(2)} mm | dp = ${femRes.femBefore.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femRes.femBefore.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${femRes.minBlockFosBefore.toFixed(2)}` : ''}</td>
+            <td>Crown = ${femRes.femBefore.crownDisplacementMm.toFixed(2)} mm | Wall = ${femRes.femBefore.sidewallDisplacementMm.toFixed(2)} mm (${femRes.femBefore.tunnelConvergencePct.toFixed(2)}%) | Inv = ${femRes.femBefore.invertHeaveMm.toFixed(2)} mm | dp = ${femRes.femBefore.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femRes.femBefore.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${femRes.minBlockFosBefore.toFixed(2)}` : ''}</td>
             <th>After Support (pi = ${femRes.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)</th>
-            <td>${femRes.supportBreakdown.isSupportConfirmedInstalled ? `u_max = ${femRes.femAfter.maxDisplacementMm.toFixed(2)} mm | dp = ${femRes.femAfter.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femRes.femAfter.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${femRes.minBlockFosAfter.toFixed(2)}` : ''}` : 'Not Applicable — No Support Installed'}</td>
+            <td>${femRes.supportBreakdown.isSupportConfirmedInstalled ? `Crown = ${femRes.femAfter.crownDisplacementMm.toFixed(2)} mm | Wall = ${femRes.femAfter.sidewallDisplacementMm.toFixed(2)} mm (${femRes.femAfter.tunnelConvergencePct.toFixed(2)}%) | Inv = ${femRes.femAfter.invertHeaveMm.toFixed(2)} mm | dp = ${femRes.femAfter.plasticZoneDepthMeters.toFixed(2)} m | FoS(FEM) = ${femRes.femAfter.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? ` | FoS(DEM) = ${femRes.minBlockFosAfter.toFixed(2)}` : ''}` : 'Not Applicable — No Support Installed'}</td>
           </tr>
           <tr>
             <th>Installed ESWA Support</th>
@@ -8439,7 +8550,7 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
           </tr>
         </table>`
       : '';
-    const htmlDoc = `
+    const htmlDoc = `<!DOCTYPE html>
       <html xmlns:o="urn:schemas-microsoft-com:office:office"
             xmlns:w="urn:schemas-microsoft-com:office:word"
             xmlns="http://www.w3.org/TR/REC-html40">
@@ -8447,37 +8558,47 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
         <meta charset="utf-8" />
         <title>3D Geological &amp; Structural Report - ${activeLocation.name}</title>
         <style>
-          @page { size: A4 portrait; margin: 10mm; }
-          body { font-family: Arial, sans-serif; color: #0f172a; font-size: 9pt; }
-          table { width: 100%; border-collapse: collapse; margin-bottom: 6pt; }
-          th, td { border: 1px solid #0f172a; padding: 4pt 6pt; font-size: 8.5pt; }
+          @page Section1 { size: 210mm 297mm; mso-page-orientation: portrait; margin: 10mm 10mm 10mm 10mm; }
+          div.Section1 { page: Section1; width: 100%; }
+          body { font-family: Arial, sans-serif; color: #0f172a; font-size: 8.5pt; margin: 0; padding: 0; background: #ffffff; }
+          table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 6pt; mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+          th, td { border: 0.75pt solid #0f172a; padding: 3pt 5pt; font-size: 7.5pt; word-wrap: break-word; overflow-wrap: break-word; vertical-align: top; }
+          th { background: #f1f5f9; font-weight: bold; }
+          img { max-width: 100%; height: auto; }
         </style>
       </head>
       <body>
-        <h2 style="margin:0 0 6pt 0;">3D TUNNEL &amp; GEOLOGICAL REPORT — ${activeProject.projectName} (${activeLocation.name})</h2>
-        <p style="margin:0 0 8pt 0;"><strong>Chainage:</strong> CH ${activeRound.chainageFrom}–${activeRound.chainageTo}m (Pull ${activeRound.pullLengthMeters}m) | <strong>Shape:</strong> ${activeLocation.shape.toUpperCase()} (${activeLocation.widthM}m W × ${activeLocation.heightM}m H) | <strong>Q:</strong> ${qRes.qValue} (${qRes.rockClass}) | <strong>RMR:</strong> ${rmrRes.totalRmr} (${rmrRes.rmrClass}) | <strong>GSI:</strong> ${activeRound.gsiValue}</p>
-        ${
-          png3d
-            ? `<div style="text-align:center;margin-bottom:10pt;"><img src="${png3d}" width="660" style="max-width:100%;border:1px solid #0f172a;" /></div>`
-            : ''
-        }
-        <table>
-          <thead>
-            <tr><th>Trace / Set</th><th>Surface</th><th>Orientation (Dip Dir / Dip)</th><th>Strike</th></tr>
-          </thead>
-          <tbody>
-            ${activeRound.jointTraces
-              .map(
-                (tr) =>
-                  `<tr><td><strong>${tr.setId}</strong></td><td>${tr.panel.toUpperCase()}</td><td>${String(tr.dipDirection).padStart(3, '0')}° / ${tr.dipAmount}°</td><td>${String(tr.strike).padStart(3, '0')}°</td></tr>`
-              )
-              .join('')}
-          </tbody>
-        </table>
-        ${femHtml}
+        <div class="Section1">
+          <h2 style="margin:0 0 4pt 0;font-size:12pt;">3D TUNNEL &amp; GEOLOGICAL REPORT — ${activeProject.projectName} (${activeLocation.name})</h2>
+          <p style="margin:0 0 6pt 0;font-size:8pt;"><strong>Chainage:</strong> CH ${activeRound.chainageFrom}–${activeRound.chainageTo}m (Pull ${activeRound.pullLengthMeters}m) | <strong>Shape:</strong> ${activeLocation.shape.toUpperCase()} (${activeLocation.widthM}m W × ${activeLocation.heightM}m H) | <strong>Q:</strong> ${qRes.qValue} (${qRes.rockClass}) | <strong>RMR:</strong> ${rmrRes.totalRmr} (${rmrRes.rmrClass}) | <strong>GSI:</strong> ${activeRound.gsiValue}</p>
+          ${
+            png3d
+              ? `<div style="text-align:center;margin-bottom:8pt;"><img src="${png3d}" width="640" style="width:180mm;max-width:100%;height:auto;display:block;margin:0 auto;border:0.75pt solid #0f172a;" /></div>`
+              : ''
+          }
+          <table>
+            <colgroup>
+              <col style="width:18%;" />
+              <col style="width:24%;" />
+              <col style="width:36%;" />
+              <col style="width:22%;" />
+            </colgroup>
+            <thead>
+              <tr><th>Trace / Set</th><th>Surface</th><th>Orientation (Dip Dir / Dip)</th><th>Strike</th></tr>
+            </thead>
+            <tbody>
+              ${activeRound.jointTraces
+                .map(
+                  (tr) =>
+                    `<tr><td><strong>${tr.setId}</strong></td><td>${tr.panel.toUpperCase()}</td><td>${String(tr.dipDirection).padStart(3, '0')}° / ${tr.dipAmount}°</td><td>${String(tr.strike).padStart(3, '0')}°</td></tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+          ${femHtml}
+        </div>
       </body>
-      </html>
-    `;
+      </html>`;
     const blob = new Blob(['\ufeff', htmlDoc], { type: 'application/msword;charset=utf-8' });
     triggerSafeBlobDownload(
       blob,
@@ -8487,49 +8608,85 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
 
   const handleExport3DPdfReport = async () => {
     const svg3d = container3DRef.current?.querySelector('svg') as SVGSVGElement | null;
-    const png3d = await renderSvgElementToHighResPngDataUrl(svg3d, 1500);
+    const png3d = await renderSvgElementToHighResPngDataUrl(svg3d, 1800);
     const includeFemDem = Boolean(activeRound.femDemAnalysis?.includeInEswaReport);
     const femRes = includeFemDem
       ? runCompleteFemDemAnalysis(activeProject, activeLocation, activeRound)
       : null;
+
+    const DPI_SCALE = 2.0;
     const W = 1240;
     const H = 1754;
     const canvas = document.createElement('canvas');
-    canvas.width = W;
-    canvas.height = H;
+    canvas.width = W * DPI_SCALE;
+    canvas.height = H * DPI_SCALE;
     const ctx = canvas.getContext('2d')!;
+    ctx.scale(DPI_SCALE, DPI_SCALE);
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, W, H);
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 3;
     ctx.strokeRect(28, 28, W - 56, H - 56);
 
+    const fit3d = (text: string, maxW: number, basePx: number, minPx: number, weight = 'bold'): string => {
+      let px = basePx;
+      while (px > minPx) {
+        ctx.font = `${weight} ${px}px Arial, sans-serif`;
+        if (ctx.measureText(text).width <= maxW) return text;
+        px -= 0.5;
+      }
+      ctx.font = `${weight} ${minPx}px Arial, sans-serif`;
+      let t = text;
+      while (t.length > 3 && ctx.measureText(`${t}…`).width > maxW) t = t.slice(0, -1);
+      return ctx.measureText(t).width <= maxW ? t : `${t}…`;
+    };
+
+    const wrap3d = (text: string, maxW: number): string[] => {
+      const words = String(text || '').split(/\s+/).filter(Boolean);
+      const out: string[] = [];
+      let line = '';
+      for (const w of words) {
+        const cand = line ? `${line} ${w}` : w;
+        if (ctx.measureText(cand).width <= maxW) line = cand;
+        else {
+          if (line) out.push(line);
+          line = w;
+        }
+      }
+      if (line) out.push(line);
+      return out.length ? out : [''];
+    };
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(36, 36, W - 72, 74);
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(36, 36, W - 72, 74);
     ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 20px Arial';
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
     ctx.fillText(
-      `3D TUNNEL & GEOLOGICAL REPORT — ${activeProject.projectName} (${activeLocation.name})`,
+      fit3d(`3D TUNNEL & GEOLOGICAL REPORT — ${activeProject.projectName} (${activeLocation.name})`, W - 104, 19, 11),
       W / 2,
-      68
+      60
     );
-    ctx.font = 'bold 14px Arial';
     ctx.fillText(
-      `CH ${activeRound.chainageFrom}–${activeRound.chainageTo}m (Pull ${activeRound.pullLengthMeters}m)  |  Q = ${qRes.qValue} (${qRes.rockClass})  |  RMR = ${rmrRes.totalRmr} (${rmrRes.rmrClass})  |  GSI = ${activeRound.gsiValue}`,
+      fit3d(`CH ${activeRound.chainageFrom}–${activeRound.chainageTo}m (Pull ${activeRound.pullLengthMeters}m)  |  Q = ${qRes.qValue} (${qRes.rockClass})  |  RMR = ${rmrRes.totalRmr} (${rmrRes.rmrClass})  |  GSI = ${activeRound.gsiValue}`, W - 104, 13, 8.5),
       W / 2,
-      100
+      90
     );
+    ctx.textBaseline = 'alphabetic';
 
     if (png3d) {
       await new Promise<void>((resolve) => {
         const img = new Image();
         img.onload = () => {
           const availW = W - 96;
-          const availH = 1040;
+          const availH = 980;
           const sc = Math.min(availW / Math.max(1, img.width), availH / Math.max(1, img.height));
           const dw = img.width * sc;
           const dh = img.height * sc;
-          ctx.strokeRect(36, 120, W - 72, availH + 20);
-          ctx.drawImage(img, (W - dw) / 2, 130 + (availH - dh) / 2, dw, dh);
+          ctx.strokeRect(36, 122, W - 72, availH + 20);
+          ctx.drawImage(img, (W - dw) / 2, 132 + (availH - dh) / 2, dw, dh);
           resolve();
         };
         img.onerror = () => resolve();
@@ -8537,54 +8694,51 @@ export const Field3DTunnelGeologicalReportStage: React.FC<{
       });
     }
 
-    let y = 1200;
+    let y = 1152;
+    const maxY = H - 52;
     ctx.textAlign = 'left';
-    ctx.font = 'bold 15px Arial';
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 14px Arial, sans-serif';
     ctx.fillText(
-      `3D Mapped Joint Traces (${activeRound.jointTraces.length}) & Lithology Domains (${visibleLithStrokes.length}):`,
+      fit3d(`3D Mapped Joint Traces (${activeRound.jointTraces.length}) & Lithology Domains (${visibleLithStrokes.length}):`, W - 96, 14, 10),
       48,
       y
     );
-    y += 26;
-    ctx.font = '13px Arial';
-    activeRound.jointTraces.slice(0, 12).forEach((tr, i) => {
-      ctx.fillText(
-        `${i + 1}. [${tr.setId}] ${tr.panel.toUpperCase()} — Dip Dir: ${String(tr.dipDirection).padStart(3, '0')}° / Dip: ${tr.dipAmount}° (Strike ${String(tr.strike).padStart(3, '0')}°)`,
-        56,
-        y
-      );
-      y += 22;
+    y += 22;
+
+    const maxTraces = femRes ? Math.min(10, activeRound.jointTraces.length) : Math.min(20, activeRound.jointTraces.length);
+    ctx.font = '12px Arial, sans-serif';
+    activeRound.jointTraces.slice(0, maxTraces).forEach((tr, i) => {
+      if (y + 20 > maxY) return;
+      const line = `${i + 1}. [${tr.setId}] ${tr.panel.toUpperCase()} — Dip Dir: ${String(tr.dipDirection).padStart(3, '0')}° / Dip: ${tr.dipAmount}° (Strike ${String(tr.strike).padStart(3, '0')}°)`;
+      ctx.fillText(fit3d(line, W - 112, 12, 9, 'normal'), 56, y);
+      y += 19;
     });
 
-    if (femRes) {
-      y += 12;
+    if (femRes && y + 100 < maxY) {
+      y += 14;
       ctx.fillStyle = '#0e7490';
-      ctx.font = 'bold 15px Arial';
       ctx.fillText(
-        `7. INTEGRATED FEM & DEM STABILITY SUMMARY (${femRes.excavationShapeLabel}, R_eq=${femRes.equivalentRadiusM.toFixed(2)}m)`,
+        fit3d(`7. INTEGRATED FEM & DEM STABILITY SUMMARY (${femRes.excavationShapeLabel}, R_eq=${femRes.equivalentRadiusM.toFixed(2)}m)`, W - 96, 14, 10),
         48,
         y
       );
-      y += 24;
+      y += 22;
       ctx.fillStyle = '#0f172a';
-      ctx.font = '12.5px Arial';
-      ctx.fillText(
-        `Before Support: u_max=${femRes.femBefore.maxDisplacementMm.toFixed(2)}mm, dp=${femRes.femBefore.plasticZoneDepthMeters.toFixed(2)}m, FoS(FEM)=${femRes.femBefore.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? `, FoS(DEM)=${femRes.minBlockFosBefore.toFixed(2)}` : ''}`,
-        56,
-        y
-      );
-      y += 21;
-      ctx.fillText(
-        `After Support (pi=${femRes.femAfter.internalSupportPressureMpa.toFixed(3)} MPa): ${femRes.supportBreakdown.isSupportConfirmedInstalled ? `u_max=${femRes.femAfter.maxDisplacementMm.toFixed(2)}mm, dp=${femRes.femAfter.plasticZoneDepthMeters.toFixed(2)}m, FoS(FEM)=${femRes.femAfter.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? `, FoS(DEM)=${femRes.minBlockFosAfter.toFixed(2)}` : ''}` : 'No Support Installed'}`,
-        56,
-        y
-      );
-      y += 21;
-      ctx.fillText(
+      ctx.font = '12px Arial, sans-serif';
+      const femLines = [
+        `Before Support: Crown=${femRes.femBefore.crownDisplacementMm.toFixed(2)}mm, Wall=${femRes.femBefore.sidewallDisplacementMm.toFixed(2)}mm (${femRes.femBefore.tunnelConvergencePct.toFixed(2)}%), dp=${femRes.femBefore.plasticZoneDepthMeters.toFixed(2)}m, FoS(FEM)=${femRes.femBefore.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? `, FoS(DEM)=${femRes.minBlockFosBefore.toFixed(2)}` : ''}`,
+        `After Support (pi=${femRes.femAfter.internalSupportPressureMpa.toFixed(3)} MPa): ${femRes.supportBreakdown.isSupportConfirmedInstalled ? `Crown=${femRes.femAfter.crownDisplacementMm.toFixed(2)}mm, Wall=${femRes.femAfter.sidewallDisplacementMm.toFixed(2)}mm (${femRes.femAfter.tunnelConvergencePct.toFixed(2)}%), dp=${femRes.femAfter.plasticZoneDepthMeters.toFixed(2)}m, FoS(FEM)=${femRes.femAfter.continuumFactorOfSafety.toFixed(2)}${femRes.demKeyBlocks.length > 0 ? `, FoS(DEM)=${femRes.minBlockFosAfter.toFixed(2)}` : ''}` : 'No Support Installed'}`,
         `Status: ${femRes.combinedInteraction.combinedStabilityStatusAfter} | Support: ${femRes.supportBreakdown.activeSystemsSummary.join(' + ') || 'Unreinforced'} | DEM Wedges: ${femRes.demKeyBlocks.length}`,
-        56,
-        y
-      );
+      ];
+      for (const fl of femLines) {
+        const wrapped = wrap3d(fl, W - 112);
+        for (const wl of wrapped) {
+          if (y + 18 > maxY) break;
+          ctx.fillText(wl, 56, y);
+          y += 18;
+        }
+      }
     }
 
     exportCanvasesAsPdfDocument(

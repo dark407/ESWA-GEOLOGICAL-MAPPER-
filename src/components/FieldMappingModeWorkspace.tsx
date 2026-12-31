@@ -295,6 +295,7 @@ import { registerEscapeHandler } from '../engine/stepBackNavigationEngine';
 interface FieldMappingModeWorkspaceProps {
   onBackToWelcome?: () => void;
   onExitToWelcome?: () => void;
+  onGoToWelcome?: () => void;
   onOpenDataStorage?: () => void;
   onOpenCoreLogging?: () => void;
   onOpenContinuousTunnelLog?: () => void;
@@ -363,6 +364,7 @@ type FieldCanvasTool =
 export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps> = React.memo(({
   onBackToWelcome,
   onExitToWelcome,
+  onGoToWelcome,
   onOpenDataStorage,
   onOpenCoreLogging,
   onOpenContinuousTunnelLog,
@@ -5236,21 +5238,33 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     setRadialMenuPos(null);
     switch (actionId) {
       case 'joint_j1':
+      case 'trace_j1':
+        setIsCanvasPanMode(false);
         setActiveTool('3_joint_trace');
         setActiveGroupingSet('J1');
+        setStatusMessage('Active tool: Joint Trace (Set J1)');
         break;
       case 'joint_j2':
+      case 'trace_j2':
+        setIsCanvasPanMode(false);
         setActiveTool('3_joint_trace');
         setActiveGroupingSet('J2');
+        setStatusMessage('Active tool: Joint Trace (Set J2)');
         break;
       case 'fault_shear':
+      case 'trace_fault':
+        setIsCanvasPanMode(false);
         setActiveTool('5_geo_feature');
         setSelectedGeoFeatureType('fault');
+        setStatusMessage('Active tool: Fault / Shear');
         break;
       case 'lithology_contact':
+        setIsCanvasPanMode(false);
         setActiveTool('1_lithology');
+        setStatusMessage('Active tool: Lithology Contact');
         break;
       case 'lock_3d_dip':
+      case 'lock_pen_tilt':
         if (lastStylusTelemetryRef.current?.hasHardwareTilt) {
           const t = lastStylusTelemetryRef.current;
           setLiveDipDirection(t.inferredDipDirection);
@@ -5271,13 +5285,21 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
               ),
             }));
           }
+          setStatusMessage(`Locked dip from stylus tilt: ${t.inferredDipAngle}° / ${t.inferredDipDirection}°`);
+        } else {
+          setStatusMessage('Stylus tilt-to-dip toggled (requires hardware tilt pen to capture dip)');
         }
         break;
       case 'channel_sample':
+        setIsCanvasPanMode(false);
         setActiveTool('2_vein_foliation');
+        setStatusMessage('Active tool: Channel Sample / Vein');
         break;
       case 'eraser':
+      case 'eraser_tool':
+        setIsCanvasPanMode(false);
         setActiveTool('eraser');
+        setStatusMessage('Active tool: Eraser');
         break;
     }
   };
@@ -7400,7 +7422,26 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         className="relative z-20 eswa-landscape-compact-header min-h-9 sm:min-h-10 h-10 sm:h-11 px-1.5 sm:px-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 overflow-hidden safe-area-inset-box"
       >
         <div className="flex items-center gap-1.5 shrink-0" style={{ minWidth: 'max-content' }}>
-          <EswaTunnelLogo size="xs" variant="emblem" />
+          <button
+            type="button"
+            onClick={() => {
+              if (pending2DTrace) {
+                commitPending2DTraceToRound(pending2DTrace);
+              }
+              if (onGoToWelcome) {
+                onGoToWelcome();
+              } else if (onExitToWelcome) {
+                onExitToWelcome();
+              } else if (onBackToWelcome) {
+                onBackToWelcome();
+              }
+            }}
+            className="flex items-center justify-center shrink-0 rounded-lg cursor-pointer transition-transform hover:scale-105 active:scale-95 focus:outline-none focus:ring-2 focus:ring-orange-400/70"
+            title="Go to Welcome Window"
+            aria-label="Go to Welcome Window"
+          >
+            <EswaTunnelLogo size="xs" variant="emblem" />
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -14190,6 +14231,10 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                         onPointerUp={handleCanvasPointerUp}
                         onPointerCancel={handleCanvasPointerUp}
                         onPointerLeave={() => setSyncCursorCoord(null)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
                         className="w-full h-full touch-none select-none m-auto transition-all"
                       >
                 <FieldMonochromeGeologicalPatterns
@@ -16170,6 +16215,10 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                   onPointerUp={handleCanvasPointerUp}
                   onPointerCancel={handleCanvasPointerUp}
                   onPointerLeave={() => setSyncCursorCoord(null)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
                   className="w-full h-full touch-none select-none m-auto transition-all"
                 >
                   <defs>

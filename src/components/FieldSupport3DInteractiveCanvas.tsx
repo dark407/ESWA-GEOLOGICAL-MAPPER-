@@ -28,6 +28,8 @@ import {
   FieldSupportSystemConfig,
   FieldTunnelLocationItem,
   getLocationSurfaceConfig,
+  isWallIncludedSupportScope,
+  normalizeSupportSystemConfig,
 } from '../engine/fieldMappingEngine';
 import {
   normalizeVerticalShaftExcavationApproach,
@@ -141,7 +143,7 @@ function generateTunnelPerimeterPoints(
 export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractiveCanvasProps> = ({
   activeLocation,
   activeRound,
-  support,
+  support: rawSupport,
   onUpdateSupport,
   newSpotLengthM,
   setNewSpotLengthM,
@@ -151,6 +153,7 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
   setNewSpotAzimuthDeg,
   isLightMode = false,
 }) => {
+  const support = useMemo(() => normalizeSupportSystemConfig(rawSupport), [rawSupport]);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -592,8 +595,8 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
         });
         scene.add(new THREE.Mesh(scGeom, scMat));
 
-        // Center Median Shotcrete Layer if Half-Face Closed & crown_and_wall
-        if (isHalfShaft && medianCondition === 'closed' && support.shotcreteScope === 'crown_and_wall') {
+        // Center Median Shotcrete Layer if Half-Face Closed & wall-included scope
+        if (isHalfShaft && medianCondition === 'closed' && isWallIncludedSupportScope(support.shotcreteScope)) {
           const medScGeom = new THREE.BoxGeometry(visualScThick * 0.85, pullM, R * 1.96);
           const medScMesh = new THREE.Mesh(medScGeom, scMat);
           medScMesh.position.set(activeHalfIsEast ? visualScThick * 0.45 : -visualScThick * 0.45, 0, 0);
@@ -889,8 +892,8 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
             scene.add(anchorCone);
           }
 
-          // Center Median Wall Rock Bolts when Half-Shaft Closed & crown_and_wall
-          if (isHalfShaft && medianCondition === 'closed' && support.rockBoltScope === 'crown_and_wall') {
+          // Center Median Wall Rock Bolts when Half-Shaft Closed & wall-included scope
+          if (isHalfShaft && medianCondition === 'closed' && isWallIncludedSupportScope(support.rockBoltScope)) {
             const medNormal = new THREE.Vector3(activeHalfIsEast ? -1 : 1, 0, 0);
             const medBoltCount = Math.max(2, Math.round((R * 1.6) / circumfSp));
             for (let im = 0; im < medBoltCount; im++) {
@@ -1287,12 +1290,12 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
       if (support.shotcreteEnabled) {
         const scCrownOffM = Math.max(0.04, Math.min(0.25, (support.shotcreteCrownThicknessMm || 100) / 1000));
         const scWallOffM =
-          support.shotcreteScope === 'crown_and_wall'
+          isWallIncludedSupportScope(support.shotcreteScope)
             ? Math.max(0.03, Math.min(0.2, (support.shotcreteWallThicknessMm || 75) / 1000))
             : 0;
 
         const scPerimeter = perimeterPts.filter((p) =>
-          support.shotcreteScope === 'crown_and_wall' ? true : p.panel === 'crown'
+          isWallIncludedSupportScope(support.shotcreteScope) ? true : p.panel === 'crown'
         );
 
         if (scPerimeter.length >= 2) {
@@ -1342,7 +1345,7 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
 
       if (support.wireMeshEnabled) {
         const meshPerimeter = perimeterPts.filter((p) =>
-          support.wireMeshScope === 'crown_and_wall' ? true : p.panel === 'crown'
+          isWallIncludedSupportScope(support.wireMeshScope) ? true : p.panel === 'crown'
         );
         if (meshPerimeter.length >= 2) {
           const meshLinePts: THREE.Vector3[] = [];
@@ -1375,23 +1378,40 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
         }
       }
 
-      if (
-        (activeLayerFilter === 'ALL' || activeLayerFilter === 'STEEL_RIBS') &&
-        (support.latticeGirderEnabled || support.ismbEnabled)
-      ) {
-        const ribSpacing = support.latticeGirderSpacingM || support.ismbSpacingM || 1.2;
-        const numRibs = Math.max(1, Math.floor(pullM / ribSpacing));
-        const ribMat = new THREE.LineBasicMaterial({
-          color: support.ismbEnabled ? 0xa855f7 : 0x38bdf8,
-          linewidth: 3,
-        });
-
-        for (let ir = 1; ir <= numRibs; ir++) {
-          const rz = Math.min(pullM, ir * ribSpacing);
-          const ribPts = perimeterPts.map((p) => new THREE.Vector3(p.x, p.y, rz));
-          const ribGeom = new THREE.BufferGeometry().setFromPoints(ribPts);
-          const ribLine = new THREE.Line(ribGeom, ribMat);
-          scene.add(ribLine);
+      if (activeLayerFilter === 'ALL' || activeLayerFilter === 'STEEL_RIBS') {
+        if (support.latticeGirderEnabled) {
+          const lgSpacing = Math.max(0.4, support.latticeGirderSpacingM || 1.2);
+          const numLg = Math.max(1, Math.floor(pullM / lgSpacing));
+          const lgMat = new THREE.MeshStandardMaterial({
+            color: 0x38bdf8,
+            metalness: 0.72,
+            roughness: 0.3,
+          });
+          for (let ir = 1; ir <= numLg; ir++) {
+            const rz = Math.min(pullM - 0.05, ir * lgSpacing);
+            const curvePts = perimeterPts.map((p) => new THREE.Vector3(p.x, p.y, rz));
+            if (curvePts.length >= 2) {
+              const curve = new THREE.CatmullRomCurve3(curvePts);
+              scene.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 48, 0.045, 8, false), lgMat));
+            }
+          }
+        }
+        if (support.ismbEnabled) {
+          const ismbSpacing = Math.max(0.4, support.ismbSpacingM || 1.0);
+          const numIsmb = Math.max(1, Math.floor(pullM / ismbSpacing));
+          const ismbMat = new THREE.MeshStandardMaterial({
+            color: 0xf97316,
+            metalness: 0.8,
+            roughness: 0.25,
+          });
+          for (let ir = 1; ir <= numIsmb; ir++) {
+            const rz = Math.min(pullM - 0.05, ir * ismbSpacing);
+            const curvePts = perimeterPts.map((p) => new THREE.Vector3(p.x, p.y, rz));
+            if (curvePts.length >= 2) {
+              const curve = new THREE.CatmullRomCurve3(curvePts);
+              scene.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 48, 0.075, 10, false), ismbMat));
+            }
+          }
         }
       }
 
@@ -1399,50 +1419,97 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
         (activeLayerFilter === 'ALL' || activeLayerFilter === 'PATTERN_BOLTS') &&
         support.rockBoltsEnabled
       ) {
-        const boltLen = support.rockBoltLengthM || 4.0;
-        const inPlaneSpacing = Math.max(1.0, support.rockBoltInPlaneSpacingM || 1.5);
-        const longSpacing = Math.max(1.0, support.rockBoltLongitudinalSpacingM || 1.5);
-        const boltColor = 0x38bdf8;
+        const boltLen = Math.max(1.5, support.rockBoltLengthM || 4.0);
+        const inPlaneSpacing = Math.max(0.6, support.rockBoltInPlaneSpacingM || 1.5);
+        const longSpacing = Math.max(0.6, support.rockBoltLongitudinalSpacingM || 1.5);
+        const includeWalls = isWallIncludedSupportScope(support.rockBoltScope);
+        const boltPts = perimeterPts.filter((p) =>
+          includeWalls ? p.panel !== 'face' : p.panel === 'crown'
+        );
 
-        const numRings = Math.max(1, Math.floor(pullM / longSpacing));
-        const ringZOffsets = Array.from({ length: numRings }, (_, i) => (i + 0.5) * (pullM / numRings));
-
-        ringZOffsets.forEach((rz) => {
-          const crownPts = perimeterPts.filter((p) =>
-            support.rockBoltScope === 'crown_only' || support.rockBoltScope === 'crown'
-              ? p.panel === 'crown'
-              : p.panel !== 'face'
+        const cumLen: number[] = [0];
+        for (let i = 1; i < boltPts.length; i++) {
+          cumLen.push(
+            cumLen[i - 1] +
+              Math.hypot(boltPts[i].x - boltPts[i - 1].x, boltPts[i].y - boltPts[i - 1].y)
           );
-          const stride = Math.max(2, Math.round(inPlaneSpacing * 3));
-          for (let ip = 0; ip < crownPts.length; ip += stride) {
-            const pt = crownPts[ip];
-            const startPt = new THREE.Vector3(pt.x, pt.y, rz);
-            const normal = new THREE.Vector3(pt.normal.x, pt.normal.y, 0).normalize();
+        }
+        const totalArcM = cumLen[cumLen.length - 1] || 0;
+        const boltsPerRing =
+          totalArcM > 0.1
+            ? Math.max(2, Math.min(28, Math.round(totalArcM / inPlaneSpacing)))
+            : 0;
+
+        const rebarMat = new THREE.MeshStandardMaterial({
+          color: 0x38bdf8,
+          metalness: 0.72,
+          roughness: 0.28,
+          emissive: 0x0369a1,
+          emissiveIntensity: 0.35,
+        });
+        const plateMat = new THREE.MeshStandardMaterial({
+          color: 0xe2e8f0,
+          metalness: 0.85,
+          roughness: 0.2,
+        });
+        const coneMat = new THREE.MeshStandardMaterial({
+          color: 0x0284c7,
+          roughness: 0.4,
+        });
+
+        const numRings = Math.max(1, Math.round(pullM / longSpacing));
+        const ringZOffsets = Array.from(
+          { length: numRings },
+          (_, i) => ((i + 0.5) / numRings) * pullM
+        );
+
+        const plateInset = support.shotcreteEnabled ? 0.08 : 0.02;
+        ringZOffsets.forEach((rz) => {
+          for (let ib = 0; ib < boltsPerRing; ib++) {
+            const targetArc = ((ib + 0.5) / boltsPerRing) * totalArcM;
+            let seg = 0;
+            while (seg < cumLen.length - 2 && cumLen[seg + 1] < targetArc) seg++;
+            const p0 = boltPts[seg];
+            const p1 = boltPts[Math.min(boltPts.length - 1, seg + 1)];
+            const segL = Math.max(1e-5, cumLen[Math.min(cumLen.length - 1, seg + 1)] - cumLen[seg]);
+            const t = Math.max(0, Math.min(1, (targetArc - cumLen[seg]) / segL));
+            const px = p0.x + (p1.x - p0.x) * t;
+            const py = p0.y + (p1.y - p0.y) * t;
+            const normal = new THREE.Vector3(
+              p0.normal.x + (p1.normal.x - p0.normal.x) * t,
+              p0.normal.y + (p1.normal.y - p0.normal.y) * t,
+              0
+            ).normalize();
+
+            const startPt = new THREE.Vector3(px, py, rz);
+            const platePt = startPt.clone().add(normal.clone().multiplyScalar(-plateInset));
             const endPt = startPt.clone().add(normal.clone().multiplyScalar(boltLen));
+            const midPt = platePt.clone().add(endPt).multiplyScalar(0.5);
+            const actualLen = platePt.distanceTo(endPt);
 
-            const boltGeom = new THREE.BufferGeometry().setFromPoints([startPt, endPt]);
-            const boltMat = new THREE.LineBasicMaterial({
-              color: boltColor,
-              linewidth: 2,
-              transparent: true,
-              opacity: 0.65,
-            });
-            const boltLine = new THREE.Line(boltGeom, boltMat);
-            scene.add(boltLine);
+            const rebarMesh = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.036, 0.036, actualLen, 8),
+              rebarMat
+            );
+            rebarMesh.position.copy(midPt);
+            rebarMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
+            scene.add(rebarMesh);
 
-            const plateGeom = new THREE.BoxGeometry(0.18, 0.18, 0.04);
-            const plateMat = new THREE.MeshStandardMaterial({ color: 0x64748b });
-            const plateMesh = new THREE.Mesh(plateGeom, plateMat);
-            plateMesh.position.copy(startPt);
+            const plateMesh = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.045), plateMat);
+            plateMesh.position.copy(platePt);
             plateMesh.lookAt(endPt);
             scene.add(plateMesh);
+
+            const anchorCone = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.2, 8), coneMat);
+            anchorCone.position.copy(endPt);
+            anchorCone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
+            scene.add(anchorCone);
           }
         });
       }
 
       if (
         (activeLayerFilter === 'ALL' || activeLayerFilter === 'PIPE_ROOFING') &&
-        support.protectionSupportEnabled &&
         support.pipeRoofingEnabled
       ) {
         const pipeLen = support.pipeRoofingLengthM || 12.0;
@@ -1488,7 +1555,6 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
 
       if (
         (activeLayerFilter === 'ALL' || activeLayerFilter === 'FOREPOLING') &&
-        support.protectionSupportEnabled &&
         support.forepolingEnabled
       ) {
         const spileLen = support.forepolingLengthM || 4.0;
@@ -1496,6 +1562,11 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
         const spileRad = (spileAngleDeg * Math.PI) / 180;
         const crownArchPts = perimeterPts.filter((p) => p.panel === 'crown');
         const step = Math.max(1, Math.floor(crownArchPts.length / 20));
+        const spileMat = new THREE.MeshStandardMaterial({
+          color: 0xeab308,
+          metalness: 0.72,
+          roughness: 0.3,
+        });
 
         for (let ip = 0; ip < crownArchPts.length; ip += step) {
           const pt = crownArchPts[ip];
@@ -1507,11 +1578,62 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
             Math.cos(spileRad)
           ).normalize();
           const tipPt = collarPt.clone().add(dir.clone().multiplyScalar(spileLen));
+          const midPt = collarPt.clone().add(tipPt).multiplyScalar(0.5);
+          const spileMesh = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.03, 0.03, spileLen, 8),
+            spileMat
+          );
+          spileMesh.position.copy(midPt);
+          spileMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+          scene.add(spileMesh);
+        }
+      }
 
-          const spileGeom = new THREE.BufferGeometry().setFromPoints([collarPt, tipPt]);
-          const spileMat = new THREE.LineBasicMaterial({ color: 0xeab308, linewidth: 3 });
-          const spileLine = new THREE.Line(spileGeom, spileMat);
-          scene.add(spileLine);
+      if (support.groutingEnabled) {
+        const gHoleLen = Math.max(2.5, Math.min(10.0, support.groutingHoleLengthM || 6.0));
+        const gHoleCount = Math.max(4, Math.min(16, support.groutingHoleCount || 8));
+        const crownArchPts = perimeterPts.filter((p) => p.panel === 'crown');
+        if (crownArchPts.length >= 2) {
+          const groutLanceMat = new THREE.MeshStandardMaterial({
+            color: 0x14b8a6,
+            metalness: 0.65,
+            roughness: 0.3,
+          });
+          const groutBulbMat = new THREE.MeshStandardMaterial({
+            color: 0x2dd4bf,
+            transparent: true,
+            opacity: 0.25,
+            roughness: 0.5,
+          });
+          for (let ig = 0; ig < gHoleCount; ig++) {
+            const pIdx = Math.min(
+              crownArchPts.length - 1,
+              Math.floor((ig / Math.max(1, gHoleCount - 1)) * (crownArchPts.length - 1))
+            );
+            const pt = crownArchPts[pIdx];
+            const normal = new THREE.Vector3(pt.normal.x, pt.normal.y, 0).normalize();
+            const startPt = new THREE.Vector3(pt.x, pt.y, ig % 2 === 0 ? pullM * 0.35 : pullM * 0.7);
+            const dir = new THREE.Vector3(normal.x * 0.94, normal.y * 0.94, 0.34).normalize();
+            const endPt = startPt.clone().add(dir.clone().multiplyScalar(gHoleLen));
+            const midPt = startPt.clone().add(endPt).multiplyScalar(0.5);
+
+            const lanceMesh = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.032, 0.032, gHoleLen, 8),
+              groutLanceMat
+            );
+            lanceMesh.position.copy(midPt);
+            lanceMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+            scene.add(lanceMesh);
+
+            const bulbCenter = startPt.clone().add(dir.clone().multiplyScalar(gHoleLen * 0.65));
+            const bulbMesh = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.36, 0.22, gHoleLen * 0.55, 10),
+              groutBulbMat
+            );
+            bulbMesh.position.copy(bulbCenter);
+            bulbMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+            scene.add(bulbMesh);
+          }
         }
       }
 
@@ -2100,9 +2222,33 @@ export const FieldSupport3DInteractiveCanvas: React.FC<FieldSupport3DInteractive
                 item.key === 'pipeRoofingEnabled' ||
                 item.key === 'groutingEnabled'
               ) {
+                const nextFore =
+                  item.key === 'forepolingEnabled' ? nextVal : Boolean(support.forepolingEnabled);
+                const nextPipe =
+                  item.key === 'pipeRoofingEnabled' ? nextVal : Boolean(support.pipeRoofingEnabled);
+                const nextGrout =
+                  item.key === 'groutingEnabled' ? nextVal : Boolean(support.groutingEnabled);
                 onUpdateSupport({
                   [item.key]: nextVal,
-                  protectionSupportEnabled: nextVal ? true : support.protectionSupportEnabled,
+                  protectionSupportEnabled: nextFore || nextPipe || nextGrout,
+                });
+              } else if (item.key === 'shotcreteEnabled') {
+                onUpdateSupport({
+                  shotcreteEnabled: nextVal,
+                  ...(nextVal && (support.shotcreteCrownThicknessMm || 0) <= 0
+                    ? {
+                        shotcreteCrownThicknessMm: 100,
+                        shotcreteThicknessMm: 100,
+                        shotcreteWallThicknessMm: isWallIncludedSupportScope(support.shotcreteScope)
+                          ? Math.max(75, support.shotcreteWallThicknessMm || 0)
+                          : 0,
+                      }
+                    : {}),
+                });
+              } else if (item.key === 'rockBoltsEnabled') {
+                onUpdateSupport({
+                  rockBoltsEnabled: nextVal,
+                  rockBoltEnabled: nextVal,
                 });
               } else {
                 onUpdateSupport({ [item.key]: nextVal });

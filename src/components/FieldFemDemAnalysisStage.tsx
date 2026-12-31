@@ -25,16 +25,17 @@ import {
   X,
 } from 'lucide-react';
 import {
-  exportCanvasesAsPdfDocument,
   FieldExcavationRound,
   FieldProjectItem,
   FieldTunnelLocationItem,
   MappingDomainType,
+  normalizeSupportSystemConfig,
 } from '../engine/fieldMappingEngine';
 import { SurfaceGeometryParameters } from '../engine/surfaceMappingEngine';
 import {
   CompleteFemDemAnalysisResult,
   createDefaultFemDemConfig,
+  exportCompleteFemDemPdfReport,
   exportStandaloneFemDemWordReport,
   FemDemAnalysisMode,
   FemDemParameterKey,
@@ -42,6 +43,7 @@ import {
   ResolvedGeotechParameter,
   runCompleteFemDemAnalysis,
 } from '../engine/femDemAnalysisEngine';
+import { FemDemCompleteReportModalBody } from './FemDemCompleteReportModalBody';
 import { buildMarchingTriangleIsoBands } from '../engine/femDemSolver2D';
 import {
   isVerticalShaftLocation,
@@ -165,6 +167,9 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
   const [showJointNetwork, setShowJointNetwork] = useState<boolean>(true);
   const [showKeyBlocks, setShowKeyBlocks] = useState<boolean>(true);
   const [showDeformationVectors, setShowDeformationVectors] = useState<boolean>(true);
+  const beforeSvgRef = useRef<SVGSVGElement | null>(null);
+  const afterSvgRef = useRef<SVGSVGElement | null>(null);
+  const grcSvgRef = useRef<SVGSVGElement | null>(null);
 
   const isVertShaft =
     mappingDomain === 'TUNNEL' &&
@@ -382,12 +387,14 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
   const handleApplyRecommendedSupport = () => {
     const rec = analysisResult?.detailedEngineeringReport?.recommendedSupport;
     if (!rec) return;
+    const nextSupport = normalizeSupportSystemConfig({
+      ...(rec.recommendedConfig || {}),
+      userConfiguredSupport: true,
+    });
     onUpdateRound((r) => ({
       ...r,
-      supportSystem: {
-        ...(r.supportSystem || {}),
-        ...rec.recommendedConfig,
-      },
+      supportSystem: nextSupport,
+      rockSupportRecommendation: rec.summaryLabel || r.rockSupportRecommendation,
     }));
   };
 
@@ -658,6 +665,7 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
     return (
       <div className="relative w-full aspect-[578/440] max-h-[540px] mx-auto shrink-0 bg-[#0b1322] rounded-xl border border-slate-600 overflow-hidden shadow-md">
         <svg
+          ref={isAfter ? afterSvgRef : beforeSvgRef}
           viewBox={`0 0 ${svgW} ${svgH}`}
           preserveAspectRatio="xMidYMid meet"
           className="w-full h-full block select-none bg-[#0b1322]"
@@ -809,35 +817,67 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
               })}
 
             {/* =====================================================================
-                2. INSTALLED RADIAL ROCKBOLTS (REAL SOLVED AXIAL UTILIZATION IN STAGE B)
+                2. INSTALLED RADIAL ROCKBOLTS & SPOT BOLTS (ONLY IN AFTER-SUPPORT)
                 ===================================================================== */}
-            <g pointerEvents="none">
-              {(analysisResult.supportBoltVectorsSvg || []).map((bv, bIdx) => {
-                const util = isAfter && isSupportInstalled ? bv.utilizationPct ?? 0 : 0;
-                const boltStroke =
-                  isAfter && isSupportInstalled
-                    ? util > 85
+            {isAfter &&
+              isSupportInstalled &&
+              (analysisResult.supportBoltVectorsSvg || []).length > 0 && (
+                <g pointerEvents="none">
+                  {(analysisResult.supportBoltVectorsSvg || []).map((bv, bIdx) => {
+                    const util = bv.utilizationPct ?? 0;
+                    const isSpot = Boolean(bv.isSpotBolt);
+                    const boltStroke = isSpot
+                      ? '#f43f5e'
+                      : util > 85
                       ? '#ef4444'
                       : util > 55
                       ? '#f59e0b'
-                      : '#1e293b'
-                    : '#475569';
-                return (
-                  <line
-                    key={`rb-mesh-${bIdx}`}
-                    x1={bv.x1}
-                    y1={bv.y1}
-                    x2={bv.x2}
-                    y2={bv.y2}
-                    stroke={boltStroke}
-                    strokeWidth={isAfter && isSupportInstalled ? '2.2' : '1.25'}
-                    strokeDasharray={!isAfter ? '4 2.5' : undefined}
-                    strokeOpacity={isAfter ? 0.96 : 0.65}
-                    strokeLinecap="round"
-                  />
-                );
-              })}
-            </g>
+                      : '#1e293b';
+                    return (
+                      <g key={`rb-mesh-${bIdx}`}>
+                        <line
+                          x1={bv.x1}
+                          y1={bv.y1}
+                          x2={bv.x2}
+                          y2={bv.y2}
+                          stroke={boltStroke}
+                          strokeWidth={isSpot ? '2.8' : '2.2'}
+                          strokeOpacity={0.96}
+                          strokeLinecap="round"
+                        />
+                        {isSpot && (
+                          <>
+                            <circle
+                              cx={bv.x1}
+                              cy={bv.y1}
+                              r="3.6"
+                              fill="#f43f5e"
+                              stroke="#ffffff"
+                              strokeWidth="1"
+                            />
+                            {bv.label && (
+                              <text
+                                x={bv.x2 + (bv.x2 >= bv.x1 ? 3 : -3)}
+                                y={bv.y2 + (bv.y2 >= bv.y1 ? 6 : -3)}
+                                textAnchor={bv.x2 >= bv.x1 ? 'start' : 'end'}
+                                fontSize="6.5"
+                                fontFamily="IBM Plex Mono, monospace"
+                                fontWeight="bold"
+                                fill="#be123c"
+                                stroke="#ffffff"
+                                strokeWidth="2"
+                                paintOrder="stroke"
+                              >
+                                {bv.label}
+                              </text>
+                            )}
+                          </>
+                        )}
+                      </g>
+                    );
+                  })}
+                </g>
+              )}
 
             {/* =====================================================================
                 3. DEM DISCONTINUUM JOINT NETWORK & PERIMETER-SEATED KEY-BLOCK WEDGES
@@ -2349,6 +2389,7 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
           {/* Ground Reaction Curve (GRC) Card (5 cols) */}
           <div className="lg:col-span-5 bg-white border border-slate-300 rounded-xl p-3 shadow-sm flex items-center gap-3">
             <svg
+              ref={grcSvgRef}
               viewBox="0 0 280 110"
               className="w-48 sm:w-56 h-24 shrink-0 bg-slate-900 rounded-lg border border-slate-700"
             >
@@ -2528,7 +2569,8 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
           const crit = diag.criticalityDiagnosis;
           const rec = diag.recommendedSupport;
           const isCritical = crit.overallStatus === 'CRITICAL INSTABILITY';
-          const isMarginal = crit.overallStatus === 'MARGINAL / YIELDING';
+          const isNoSupport = crit.overallStatus === 'NO SUPPORT CONFIGURED';
+          const isMarginal = crit.overallStatus === 'MARGINAL / YIELDING' || isNoSupport;
           return (
             <div
               className={`rounded-xl border-2 shadow-sm overflow-hidden ${
@@ -2557,7 +2599,9 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                     <CheckCircle2 className="w-4 h-4 text-emerald-700" />
                   )}
                   <span className="text-xs font-black uppercase tracking-wider text-slate-950">
-                    {crit.needsAction
+                    {isNoSupport
+                      ? `No Support Configured — Unreinforced Assessment (Natural Rock FoS_FEM = ${crit.currentFemFos.toFixed(2)})`
+                      : crit.needsAction
                       ? `After-Support Criticality Diagnosis & Required Support Plan (${crit.overallStatus})`
                       : 'After-Support Stability Verified (Target FoS ≥ 1.50 Achieved)'}
                   </span>
@@ -3327,20 +3371,27 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="max-w-4xl w-full max-h-[90vh] bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            className="max-w-6xl w-full max-h-[92vh] bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
           >
             <div className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <FileText className="w-4 h-4 text-cyan-400" />
                 <span className="text-xs font-black uppercase tracking-wider text-white">
-                  Standalone FEM &amp; DEM Geotechnical Analysis Report —{' '}
+                  Complete A–Z FEM &amp; DEM Geotechnical Analysis Report —{' '}
                   {analysisResult.chainageLabel}
                 </span>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => exportStandaloneFemDemWordReport(analysisResult, activeRound)}
+                  onClick={() => {
+                    void exportStandaloneFemDemWordReport(analysisResult, activeRound, {
+                      beforeSvg: beforeSvgRef.current,
+                      afterSvg: afterSvgRef.current,
+                      grcSvg: grcSvgRef.current,
+                      contourLabel: contourMode,
+                    });
+                  }}
                   className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -3349,173 +3400,12 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
                 <button
                   type="button"
                   onClick={() => {
-                    const DPI_SCALE = 2.0;
-                    const W = 1240;
-                    const H = 1754;
-                    const canvas = document.createElement('canvas');
-                    canvas.width = Math.round(W * DPI_SCALE);
-                    canvas.height = Math.round(H * DPI_SCALE);
-                    const ctx = canvas.getContext('2d')!;
-                    ctx.scale(DPI_SCALE, DPI_SCALE);
-                    ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(0, 0, W, H);
-                    ctx.strokeStyle = '#0f172a';
-                    ctx.lineWidth = 3;
-                    ctx.strokeRect(28, 28, W - 56, H - 56);
-
-                    ctx.fillStyle = '#0f172a';
-                    ctx.fillRect(36, 36, W - 72, 68);
-                    ctx.fillStyle = '#ffffff';
-                    ctx.font = 'bold 20px Arial, sans-serif';
-                    ctx.fillText(
-                      'ESWA GEOLOGICAL MAPPER — STANDALONE FEM & DEM ANALYSIS REPORT',
-                      54,
-                      66
-                    );
-                    ctx.font = 'bold 13px monospace';
-                    ctx.fillStyle = '#bae6fd';
-                    ctx.fillText(
-                      `Project: ${analysisResult.projectName}  |  Location: ${analysisResult.locationName}  |  Section: ${analysisResult.chainageLabel}  |  Profile: ${analysisResult.excavationShapeLabel}`,
-                      54,
-                      90
-                    );
-
-                    let y = 126;
-                    const drawBoxRow = (label: string, value: string, h = 44) => {
-                      ctx.strokeStyle = '#0f172a';
-                      ctx.lineWidth = 1.5;
-                      ctx.strokeRect(36, y, W - 72, h);
-                      ctx.beginPath();
-                      ctx.moveTo(340, y);
-                      ctx.lineTo(340, y + h);
-                      ctx.stroke();
-                      ctx.fillStyle = '#0f172a';
-                      ctx.font = 'bold 13px Arial, sans-serif';
-                      ctx.fillText(label, 48, y + h * 0.62);
-                      ctx.font = '13px monospace';
-                      ctx.fillText(value.slice(0, 108), 354, y + h * 0.62);
-                      y += h;
-                    };
-
-                    drawBoxRow(
-                      'Rock Mass Classifications',
-                      `Q = ${analysisResult.qValue ?? 'N/A'} (${analysisResult.qClass}) | RMR89 = ${analysisResult.rmrValue ?? 'N/A'} | GSI = ${analysisResult.gsiValue ?? 'N/A'}`
-                    );
-                    drawBoxRow(
-                      'In-Situ Stress & Lithology',
-                      `sv = ${analysisResult.inSituVerticalStressMpa} MPa, sh = ${analysisResult.inSituHorizontalStressMpa} MPa | ${analysisResult.dominantLithology} (${analysisResult.weatheringGrade})`
-                    );
-                    drawBoxRow(
-                      'Before Support (pi = 0 MPa)',
-                      analysisResult.prerequisites.isBeforeAnalysisReady
-                        ? `Crn=${analysisResult.femBefore.crownDisplacementMm.toFixed(2)}mm | Wall=${analysisResult.femBefore.sidewallDisplacementMm.toFixed(2)}mm (${analysisResult.femBefore.tunnelConvergencePct.toFixed(2)}%) | Inv=${analysisResult.femBefore.invertHeaveMm.toFixed(2)}mm | dp=${analysisResult.femBefore.plasticZoneDepthMeters.toFixed(2)}m | FoS(FEM)=${analysisResult.femBefore.continuumFactorOfSafety.toFixed(2)}${analysisResult.demKeyBlocks.length > 0 ? ` | DEM=${analysisResult.minBlockFosBefore.toFixed(2)}` : ''}`
-                        : 'Prerequisite Geotechnical Data Incomplete'
-                    );
-                    drawBoxRow(
-                      `After Support (λ=${(analysisResult.relaxationFactorLambda ?? 0.4).toFixed(2)}, pi=${analysisResult.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)`,
-                      analysisResult.supportBreakdown.isSupportConfirmedInstalled
-                        ? `Crn=${analysisResult.femAfter.crownDisplacementMm.toFixed(2)}mm | Wall=${analysisResult.femAfter.sidewallDisplacementMm.toFixed(2)}mm (${analysisResult.femAfter.tunnelConvergencePct.toFixed(2)}%) | Inv=${analysisResult.femAfter.invertHeaveMm.toFixed(2)}mm | dp=${analysisResult.femAfter.plasticZoneDepthMeters.toFixed(2)}m | FoS(FEM)=${analysisResult.femAfter.continuumFactorOfSafety.toFixed(2)}${analysisResult.demKeyBlocks.length > 0 ? ` | DEM=${analysisResult.minBlockFosAfter.toFixed(2)}` : ''}`
-                        : 'Not Simulated — No Support System Configured'
-                    );
-                    drawBoxRow(
-                      'Installed ESWA Support',
-                      analysisResult.supportBreakdown.activeSystemsSummary.join(' + ') || 'Unreinforced'
-                    );
-                    drawBoxRow(
-                      'Coupled FEM/DEM Status',
-                      analysisResult.combinedInteraction.combinedStabilityStatusAfter
-                    );
-
-                    y += 18;
-                    ctx.fillStyle = '#f1f5f9';
-                    ctx.fillRect(36, y, W - 72, 34);
-                    ctx.strokeRect(36, y, W - 72, 34);
-                    ctx.fillStyle = '#0f172a';
-                    ctx.font = 'bold 14px Arial, sans-serif';
-                    ctx.fillText(
-                      `DEM KEY-BLOCK & WEDGE LIMIT-EQUILIBRIUM BREAKDOWN (${analysisResult.demKeyBlocks.length} Wedges)`,
-                      48,
-                      y + 22
-                    );
-                    y += 34;
-
-                    if (analysisResult.demKeyBlocks.length === 0) {
-                      ctx.strokeRect(36, y, W - 72, 36);
-                      ctx.font = 'italic 13px Arial, sans-serif';
-                      ctx.fillText(
-                        'No multi-set joint wedges formed — stability governed by continuum FEM stress redistribution.',
-                        48,
-                        y + 23
-                      );
-                      y += 36;
-                    } else {
-                      analysisResult.demKeyBlocks.slice(0, 14).forEach((b) => {
-                        drawBoxRow(
-                          `${b.label} (${b.controllingSets.join('×')})`,
-                          `${b.failureMode} | Apex ${b.apexDepthMeters.toFixed(2)}m | Wt ${b.weightKnPerM.toFixed(0)} kN/m | FoS: ${b.fosBefore.toFixed(2)} -> ${b.fosAfter.toFixed(2)} (${b.statusAfter})`,
-                          36
-                        );
-                      });
-                    }
-
-                    y += 18;
-                    ctx.fillStyle = '#f8fafc';
-                    ctx.fillRect(36, y, W - 72, 32);
-                    ctx.strokeRect(36, y, W - 72, 32);
-                    ctx.fillStyle = '#0f172a';
-                    ctx.font = 'bold 13px Arial, sans-serif';
-                    ctx.fillText(
-                      `CRITICALITY DIAGNOSIS (${analysisResult.detailedEngineeringReport.criticalityDiagnosis.overallStatus}) & VERIFICATION SUMMARY`,
-                      48,
-                      y + 21
-                    );
-                    y += 32;
-                    ctx.font = '12px Arial, sans-serif';
-                    analysisResult.detailedEngineeringReport.criticalityDiagnosis.reasons
-                      .slice(0, 5)
-                      .forEach((r) => {
-                        if (y < H - 140) {
-                          ctx.fillStyle = r.severity === 'CRITICAL' ? '#be123c' : r.severity === 'MODERATE' ? '#b45309' : '#047857';
-                          ctx.font = 'bold 12px Arial, sans-serif';
-                          ctx.fillText(`[${r.severity}] ${r.title.slice(0, 96)}`, 48, y + 18);
-                          y += 18;
-                          ctx.fillStyle = '#0f172a';
-                          ctx.font = '11px monospace';
-                          ctx.fillText(`  Formula: ${r.calculatedFormula.slice(0, 120)}`, 48, y + 15);
-                          y += 20;
-                        }
-                      });
-                    const recPdf = analysisResult.detailedEngineeringReport.recommendedSupport;
-                    if (recPdf && y < H - 100) {
-                      ctx.fillStyle = '#047857';
-                      ctx.font = 'bold 12.5px Arial, sans-serif';
-                      ctx.fillText(
-                        `RECOMMENDED SUPPORT TO ACHIEVE FoS >= 1.50 (Predicted FoS_FEM=${recPdf.verifiedFemFos.toFixed(2)}${recPdf.verifiedDemFos !== null ? `, FoS_DEM=${recPdf.verifiedDemFos.toFixed(2)}` : ''}):`,
-                        48,
-                        y + 18
-                      );
-                      y += 20;
-                      ctx.fillStyle = '#0f172a';
-                      ctx.font = '11.5px Arial, sans-serif';
-                      ctx.fillText(`  ${recPdf.summaryLabel.slice(0, 122)}`, 48, y + 16);
-                      y += 22;
-                    }
-                    analysisResult.combinedInteraction.engineeringSynthesis.slice(0, 4).forEach((line) => {
-                      if (y < H - 60) {
-                        ctx.fillStyle = '#334155';
-                        ctx.font = '11px Arial, sans-serif';
-                        ctx.fillText(`• ${line.slice(0, 126)}`, 48, y + 16);
-                        y += 19;
-                      }
+                    void exportCompleteFemDemPdfReport(analysisResult, activeRound, {
+                      beforeSvg: beforeSvgRef.current,
+                      afterSvg: afterSvgRef.current,
+                      grcSvg: grcSvgRef.current,
+                      contourLabel: contourMode,
                     });
-
-                    const cleanChain = analysisResult.chainageLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
-                    exportCanvasesAsPdfDocument(
-                      [canvas],
-                      `ESWA_FEM_DEM_Analysis_${cleanChain}.pdf`,
-                      'portrait',
-                      'A4'
-                    );
                   }}
                   className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
                 >
@@ -3532,146 +3422,8 @@ export const FieldFemDemAnalysisStage: React.FC<FieldFemDemAnalysisStageProps> =
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 bg-white text-slate-900 space-y-4 text-xs">
-              <div className="border-b-2 border-slate-900 pb-2 flex items-start justify-between">
-                <div>
-                  <h2 className="text-base font-black uppercase text-slate-900">
-                    ESWA GEOLOGICAL MAPPER — FEM &amp; DEM GEOTECHNICAL ANALYSIS REPORT
-                  </h2>
-                  <p className="text-xs text-slate-600 font-mono">
-                    Project: {analysisResult.projectName} | Location: {analysisResult.locationName}{' '}
-                    | Section: {analysisResult.chainageLabel} | Profile: {analysisResult.excavationShapeLabel}
-                  </p>
-                </div>
-                <div className="text-right font-mono text-[11px] text-slate-700">
-                  <div>Mode: {activeMode.toUpperCase()}</div>
-                  <div>
-                    Q={analysisResult.qValue ?? 'Not Assessed'} | RMR=
-                    {analysisResult.rmrValue ?? 'Not Assessed'} | GSI=
-                    {analysisResult.gsiValue ?? 'Not Assessed'}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 bg-slate-100 p-3 rounded-lg border border-slate-300">
-                <div>
-                  <div className="font-black uppercase text-[10px] text-slate-600">
-                    Before Support (Unreinforced)
-                  </div>
-                  {!analysisResult.prerequisites.isBeforeAnalysisReady ? (
-                    <div className="font-mono mt-1 text-rose-700 font-bold">
-                      Prerequisite Geotechnical Data Incomplete
-                    </div>
-                  ) : (
-                    <>
-                      <div className="font-mono mt-1">
-                        Crown: <strong>{analysisResult.femBefore.crownDisplacementMm.toFixed(2)} mm</strong> | Wall:{' '}
-                        <strong>{analysisResult.femBefore.sidewallDisplacementMm.toFixed(2)} mm</strong> (
-                        {analysisResult.femBefore.tunnelConvergencePct.toFixed(2)}%) | Inv:{' '}
-                        <strong>{analysisResult.femBefore.invertHeaveMm.toFixed(2)} mm</strong>
-                      </div>
-                      <div className="font-mono">
-                        Yield Depth: <strong>{analysisResult.femBefore.plasticZoneDepthMeters.toFixed(2)} m</strong> |
-                        FoS (FEM):{' '}
-                        <strong>{analysisResult.femBefore.continuumFactorOfSafety.toFixed(2)}</strong> | FoS
-                        (DEM):{' '}
-                        <strong>
-                          {analysisResult.demKeyBlocks.length > 0
-                            ? analysisResult.minBlockFosBefore.toFixed(2)
-                            : 'N/A'}
-                        </strong>
-                      </div>
-                    </>
-                  )}
-                </div>
-                <div>
-                  <div className="font-black uppercase text-[10px] text-slate-600">
-                    After Support (λ = {(analysisResult.relaxationFactorLambda ?? 0.4).toFixed(2)}, pi ={' '}
-                    {analysisResult.femAfter.internalSupportPressureMpa.toFixed(3)} MPa)
-                  </div>
-                  {!analysisResult.supportBreakdown.isSupportConfirmedInstalled ? (
-                    <div className="font-mono mt-1 text-amber-800 font-bold">
-                      Not Simulated — No Support System Configured
-                    </div>
-                  ) : (
-                    <>
-                      <div className="font-mono mt-1">
-                        Crown: <strong>{analysisResult.femAfter.crownDisplacementMm.toFixed(2)} mm</strong> | Wall:{' '}
-                        <strong>{analysisResult.femAfter.sidewallDisplacementMm.toFixed(2)} mm</strong> (
-                        {analysisResult.femAfter.tunnelConvergencePct.toFixed(2)}%) | Inv:{' '}
-                        <strong>{analysisResult.femAfter.invertHeaveMm.toFixed(2)} mm</strong>
-                      </div>
-                      <div className="font-mono">
-                        Yield Depth: <strong>{analysisResult.femAfter.plasticZoneDepthMeters.toFixed(2)} m</strong> |
-                        FoS (FEM):{' '}
-                        <strong>{analysisResult.femAfter.continuumFactorOfSafety.toFixed(2)}</strong> | FoS
-                        (DEM):{' '}
-                        <strong>
-                          {analysisResult.demKeyBlocks.length > 0
-                            ? analysisResult.minBlockFosAfter.toFixed(2)
-                            : 'N/A'}
-                        </strong>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {/* Detailed Breakdown Summary inside Standalone Report Modal */}
-              <div className="space-y-3 border-t border-slate-200 pt-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-black uppercase text-slate-900 text-xs">
-                    Criticality Reasons, Support Recommendation &amp; Verification Preview
-                  </h3>
-                  <span className="font-mono text-[10.5px] font-bold text-slate-600">
-                    Full tables export into Word (.DOC) &amp; PDF
-                  </span>
-                </div>
-
-                {analysisResult.detailedEngineeringReport.criticalityDiagnosis.reasons.map(
-                  (r, i) => (
-                    <div
-                      key={i}
-                      className="p-2.5 rounded-lg border border-slate-300 bg-slate-50 space-y-1"
-                    >
-                      <div className="font-black text-slate-900">
-                        [{r.severity}] {r.title}
-                      </div>
-                      <div className="font-mono text-[10.5px] text-sky-900">
-                        {r.calculatedFormula}
-                      </div>
-                      <div className="text-slate-700">{r.explanation}</div>
-                    </div>
-                  )
-                )}
-
-                {analysisResult.detailedEngineeringReport.recommendedSupport && (
-                  <div className="p-2.5 rounded-lg border-2 border-emerald-400 bg-emerald-50/70 space-y-1">
-                    <div className="font-black text-emerald-950 uppercase">
-                      Recommended Required Support Plan (Predicted FoS_FEM ={' '}
-                      {analysisResult.detailedEngineeringReport.recommendedSupport.verifiedFemFos.toFixed(
-                        2
-                      )}
-                      {analysisResult.detailedEngineeringReport.recommendedSupport.verifiedDemFos !==
-                      null
-                        ? ` | FoS_DEM = ${analysisResult.detailedEngineeringReport.recommendedSupport.verifiedDemFos.toFixed(
-                            2
-                          )}`
-                        : ''}
-                      )
-                    </div>
-                    <div className="font-mono text-[10.5px] text-emerald-900">
-                      {analysisResult.detailedEngineeringReport.recommendedSupport.summaryLabel}
-                    </div>
-                    <div className="text-slate-700">
-                      {
-                        analysisResult.detailedEngineeringReport.recommendedSupport
-                          .verificationNote
-                      }
-                    </div>
-                  </div>
-                )}
-              </div>
+            <div className="flex-1 overflow-y-auto p-5 bg-white text-slate-900">
+              <FemDemCompleteReportModalBody result={analysisResult} activeMode={activeMode} />
             </div>
           </div>
         </div>

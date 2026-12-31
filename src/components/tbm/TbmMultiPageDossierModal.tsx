@@ -845,16 +845,19 @@ export const TbmMultiPageDossierModal: React.FC<TbmMultiPageDossierModalProps> =
 <meta charset="utf-8" />
 <title>TBM Analytical Dossier - Ring #${chRec?.ringNumber ?? 1}</title>
 <style>
-  @page { size: 210mm 297mm; margin: 12mm; }
-  body { font-family: Calibri, Arial, sans-serif; color: #0f172a; font-size: 10pt; }
-  table { width: 100%; border-collapse: collapse; margin-bottom: 10pt; }
-  th, td { border: 1px solid #0f172a; padding: 5pt 6pt; text-align: left; font-size: 9.5pt; }
+  @page Section1 { size: 210mm 297mm; mso-page-orientation: portrait; margin: 10mm 10mm 10mm 10mm; }
+  div.Section1 { page: Section1; width: 100%; }
+  body { font-family: Calibri, Arial, sans-serif; color: #0f172a; font-size: 9pt; margin: 0; padding: 0; background: #ffffff; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 8pt; mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+  th, td { border: 0.75pt solid #0f172a; padding: 3.5pt 5pt; text-align: left; font-size: 8.5pt; word-wrap: break-word; overflow-wrap: break-word; vertical-align: top; }
   th { background-color: #e2e8f0; font-weight: bold; }
-  .sec-hdr { background-color: #0f172a; color: #ffffff; font-weight: bold; padding: 5pt 8pt; font-size: 10.5pt; margin-top: 8pt; margin-bottom: 4pt; }
-  .page-break { page-break-before: always; }
+  img { max-width: 100%; height: auto; }
+  .sec-hdr { background-color: #0f172a; color: #ffffff; font-weight: bold; padding: 4pt 6pt; font-size: 9.5pt; margin-top: 7pt; margin-bottom: 3pt; page-break-after: avoid; }
+  .page-break { page-break-before: always; mso-special-character: line-break; margin: 0; padding: 0; font-size: 1pt; line-height: 1pt; }
 </style>
 </head>
 <body>
+<div class="Section1">
   <table>
     <tr>
       <td style="width:20%;text-align:center;">
@@ -954,6 +957,7 @@ export const TbmMultiPageDossierModal: React.FC<TbmMultiPageDossierModalProps> =
       </td>
     </tr>
   </table>
+</div>
 </body>
 </html>`;
 

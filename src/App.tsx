@@ -657,6 +657,15 @@ export default function App({
     }
   }, [screen]);
 
+  const handleGoToWelcomeWindow = useCallback(() => {
+    windowHistoryStackRef.current = [];
+    setIsCoreLoggingOpen(false);
+    setIsFieldMappingModeOpen(false);
+    setInitialFieldStage(undefined);
+    setResumeFieldAtLastStage(false);
+    setScreen('welcome');
+  }, []);
+
   const [tbmParams, setTbmParams] = useState<TbmMachineParameters | undefined>(
     () => initialDraft?.settings?.tbmParams
   );
@@ -4483,6 +4492,7 @@ export default function App({
           }}
           onBackToWelcome={handleReturnToPreviousWindow}
           onExitToWelcome={handleReturnToPreviousWindow}
+          onGoToWelcome={handleGoToWelcomeWindow}
         />
         {projectMemoryModalNode}
         {continuousLoggingModalsNode}
@@ -5192,7 +5202,15 @@ export default function App({
                 <ArrowLeft className="w-4 h-4" />
                 <span>Back</span>
               </button>
-              <EswaTunnelLogo size="sm" animated={false} />
+              <button
+                type="button"
+                onClick={handleGoToWelcomeWindow}
+                className="flex items-center shrink-0 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-400/70 cursor-pointer transition-transform hover:scale-105 active:scale-95"
+                title="Go to Welcome Window"
+                aria-label="Go to Welcome Window"
+              >
+                <EswaTunnelLogo size="sm" animated={false} />
+              </button>
 
               {/* Top-Left High-Contrast Segmented Mode Selector (NATM | TBM | MINING | SURFACE MAPPING) */}
               <div className="flex items-center p-0.5 rounded-lg bg-slate-900 border border-slate-700 shadow-inner">

@@ -88,6 +88,8 @@ export interface FemBoltBarInput {
   steelModulusMpa: number;
   spacingLongM: number;
   tensileCapacityKn: number;
+  isSpotBolt?: boolean;
+  label?: string;
 }
 
 export interface FemLinerInput {

@@ -2392,6 +2392,142 @@ export function createDefaultSupportSystem(): FieldSupportSystemConfig {
   };
 }
 
+export function canonicalizeSupportScope(
+  scope?: string | null
+): 'crown_only' | 'crown_and_wall' | 'full' {
+  if (scope === 'crown_only' || scope === 'crown') return 'crown_only';
+  if (scope === 'full') return 'full';
+  return 'crown_and_wall';
+}
+
+export function isWallIncludedSupportScope(scope?: string | null): boolean {
+  return scope === 'crown_and_wall' || scope === 'full' || scope === 'crown_wall';
+}
+
+/**
+ * Normalizes a partial or legacy FieldSupportSystemConfig so that 2D SVG, 3D WebGL,
+ * Support System controls, storage persistence, and FEM/DEM read identical canonical fields.
+ */
+export function normalizeSupportSystemConfig(
+  raw?: Partial<FieldSupportSystemConfig> | null
+): FieldSupportSystemConfig {
+  const defaults = createDefaultSupportSystem();
+  if (!raw) return defaults;
+
+  const rockBoltsEnabled =
+    typeof raw.rockBoltsEnabled === 'boolean'
+      ? raw.rockBoltsEnabled
+      : typeof raw.rockBoltEnabled === 'boolean'
+      ? raw.rockBoltEnabled
+      : false;
+  const rockBoltScope = canonicalizeSupportScope(raw.rockBoltScope ?? defaults.rockBoltScope);
+  const rawInPlane = Number(
+    raw.rockBoltInPlaneSpacingM ?? raw.rockBoltSpacingInPlaneM ?? defaults.rockBoltInPlaneSpacingM
+  );
+  const rockBoltInPlaneSpacingM =
+    Number.isFinite(rawInPlane) && rawInPlane > 0 ? rawInPlane : defaults.rockBoltInPlaneSpacingM;
+  const rawLongSp = Number(
+    raw.rockBoltLongitudinalSpacingM ?? raw.rockBoltSpacingPullM ?? defaults.rockBoltLongitudinalSpacingM
+  );
+  const rockBoltLongitudinalSpacingM =
+    Number.isFinite(rawLongSp) && rawLongSp > 0 ? rawLongSp : defaults.rockBoltLongitudinalSpacingM;
+
+  const shotcreteEnabled = Boolean(raw.shotcreteEnabled);
+  const shotcreteScope = canonicalizeSupportScope(raw.shotcreteScope ?? defaults.shotcreteScope);
+  const rawCrownMm =
+    raw.shotcreteCrownThicknessMm !== undefined && raw.shotcreteCrownThicknessMm !== null
+      ? Number(raw.shotcreteCrownThicknessMm)
+      : raw.shotcreteThicknessMm !== undefined && raw.shotcreteThicknessMm !== null
+      ? Number(raw.shotcreteThicknessMm)
+      : defaults.shotcreteCrownThicknessMm;
+  const shotcreteCrownThicknessMm = Number.isFinite(rawCrownMm) && rawCrownMm >= 0 ? rawCrownMm : 0;
+  const rawWallMm =
+    raw.shotcreteWallThicknessMm !== undefined && raw.shotcreteWallThicknessMm !== null
+      ? Number(raw.shotcreteWallThicknessMm)
+      : shotcreteScope === 'crown_only'
+      ? 0
+      : shotcreteCrownThicknessMm;
+  const shotcreteWallThicknessMm = Number.isFinite(rawWallMm) && rawWallMm >= 0 ? rawWallMm : 0;
+
+  const wireMeshEnabled = Boolean(raw.wireMeshEnabled);
+  const wireMeshScope = canonicalizeSupportScope(raw.wireMeshScope ?? defaults.wireMeshScope);
+
+  const hasLgFlag = typeof raw.latticeGirderEnabled === 'boolean';
+  const hasIsmbFlag = typeof raw.ismbEnabled === 'boolean';
+  const latticeGirderEnabled = hasLgFlag
+    ? Boolean(raw.latticeGirderEnabled)
+    : raw.steelRibType === 'lattice_girder';
+  const ismbEnabled = hasIsmbFlag
+    ? Boolean(raw.ismbEnabled)
+    : raw.steelRibType === 'ismb';
+  const steelRibType: 'none' | 'lattice_girder' | 'ismb' = ismbEnabled
+    ? 'ismb'
+    : latticeGirderEnabled
+    ? 'lattice_girder'
+    : 'none';
+  const ismbSpec = raw.ismbSpec || (steelRibType === 'ismb' ? raw.steelRibSpec : undefined) || defaults.ismbSpec;
+  const rawIsmbSp = Number(raw.ismbSpacingM ?? (steelRibType === 'ismb' ? raw.steelRibSpacingM : undefined) ?? defaults.ismbSpacingM);
+  const ismbSpacingM = Number.isFinite(rawIsmbSp) && rawIsmbSp > 0 ? rawIsmbSp : defaults.ismbSpacingM;
+  const latticeGirderSpec =
+    raw.latticeGirderSpec ||
+    (steelRibType === 'lattice_girder' ? raw.steelRibSpec : undefined) ||
+    defaults.latticeGirderSpec;
+  const rawLgSp = Number(
+    raw.latticeGirderSpacingM ?? (steelRibType === 'lattice_girder' ? raw.steelRibSpacingM : undefined) ?? defaults.latticeGirderSpacingM
+  );
+  const latticeGirderSpacingM = Number.isFinite(rawLgSp) && rawLgSp > 0 ? rawLgSp : defaults.latticeGirderSpacingM;
+  const steelRibScope = raw.steelRibScope
+    ? canonicalizeSupportScope(raw.steelRibScope)
+    : undefined;
+
+  const forepolingEnabled = Boolean(raw.forepolingEnabled);
+  const pipeRoofingEnabled = Boolean(raw.pipeRoofingEnabled);
+  const groutingEnabled = Boolean(raw.groutingEnabled);
+  const protectionSupportEnabled = forepolingEnabled || pipeRoofingEnabled || groutingEnabled;
+
+  const soilNailsEnabled =
+    typeof raw.soilNailsEnabled === 'boolean'
+      ? raw.soilNailsEnabled
+      : Boolean(raw.soilNailEnabled);
+
+  return {
+    ...defaults,
+    ...raw,
+    rockBoltsEnabled,
+    rockBoltEnabled: rockBoltsEnabled,
+    rockBoltScope,
+    rockBoltInPlaneSpacingM,
+    rockBoltSpacingInPlaneM: rockBoltInPlaneSpacingM,
+    rockBoltLongitudinalSpacingM,
+    rockBoltSpacingPullM: rockBoltLongitudinalSpacingM,
+    shotcreteEnabled,
+    shotcreteScope,
+    shotcreteCrownThicknessMm,
+    shotcreteWallThicknessMm,
+    shotcreteThicknessMm: shotcreteCrownThicknessMm,
+    wireMeshEnabled,
+    wireMeshScope,
+    latticeGirderEnabled,
+    latticeGirderSpec,
+    latticeGirderSpacingM,
+    ismbEnabled,
+    ismbSpec,
+    ismbSpacingM,
+    steelRibType,
+    steelRibSpec: steelRibType === 'ismb' ? ismbSpec : latticeGirderSpec,
+    steelRibSpacingM: steelRibType === 'ismb' ? ismbSpacingM : latticeGirderSpacingM,
+    ...(steelRibScope ? { steelRibScope } : {}),
+    forepolingEnabled,
+    pipeRoofingEnabled,
+    groutingEnabled,
+    protectionSupportEnabled,
+    soilNailsEnabled,
+    soilNailEnabled: soilNailsEnabled,
+    spotBoltsEnabled: Boolean(raw.spotBoltsEnabled),
+    spotBolts: Array.isArray(raw.spotBolts) ? raw.spotBolts : [],
+  };
+}
+
 export function computePaylinePolygon(
   designPoints: FieldPoint2D[],
   offsetM: number,
@@ -3232,14 +3368,10 @@ export function loadFieldMappingStore(
             })(),
             supportSystem: (() => {
               const rawSup = r.supportSystem;
-              if (!rawSup || !rawSup.userConfiguredSupport) {
+              if (!rawSup) {
                 return createDefaultSupportSystem();
               }
-              return {
-                ...createDefaultSupportSystem(),
-                ...rawSup,
-                spotBolts: Array.isArray(rawSup.spotBolts) ? rawSup.spotBolts : [],
-              };
+              return normalizeSupportSystemConfig(rawSup);
             })(),
             surveyOverbreak: {
               ...createDefaultSurveyOverbreak(),
@@ -4593,7 +4725,7 @@ export function buildRmr89SupportConfig(
   }
 
   // Class V (RMR 0–20)
-  return {
+  return normalizeSupportSystemConfig({
     ...base,
     rockBoltsEnabled: true,
     rockBoltEnabled: true,
@@ -4622,7 +4754,7 @@ export function buildRmr89SupportConfig(
     forepolingEnabled: true,
     pipeRoofingEnabled: false,
     groutingEnabled: false,
-  };
+  });
 }
 
 export function buildBartonQSystemSupportConfig(
@@ -4963,7 +5095,7 @@ export function buildBartonQSystemSupportConfig(
 
   // Class V (Q < 1.0)
   const ultraPoorQ = qNum !== null && qNum < 0.05;
-  return {
+  return normalizeSupportSystemConfig({
     ...base,
     supportClass: 'Class V',
     rockBoltsEnabled: true,
@@ -4993,7 +5125,7 @@ export function buildBartonQSystemSupportConfig(
     forepolingEnabled: true,
     pipeRoofingEnabled: ultraPoorQ,
     groutingEnabled: ultraPoorQ,
-  };
+  });
 }
 
 export interface JunctionGeotechnicalAdjustment {
@@ -7817,83 +7949,134 @@ export function buildFieldMappingTwoPageWordHtml(
 
   const reportSubRow = isTrench
     ? `<tr>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Client/Cons:</strong> ${project.clientName || '-'} / ${project.consultantName || '-'}</td>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Station:</strong> ST ${round.chainageFrom}–${round.chainageTo}m (Pull/Length ${round.pullLengthMeters}m)</td>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Trench Size:</strong> Width ${surfParams?.trenchWidthMeters || location.widthM || 2.0}m × Depth ${surfParams?.trenchDepthMeters || location.heightM || 2.5}m</td>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Shoring &amp; Date:</strong> ${surfParams?.trenchShoringType || 'Trench Box'} | ${round.dateAndTimeOfExcavation}</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Client/Cons:</strong> ${project.clientName || '-'} / ${project.consultantName || '-'}</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Station:</strong> ST ${round.chainageFrom}–${round.chainageTo}m (L=${round.pullLengthMeters}m)</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Trench Size:</strong> ${surfParams?.trenchWidthMeters || location.widthM || 2.0}m W × ${surfParams?.trenchDepthMeters || location.heightM || 2.5}m D</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Shoring/Date:</strong> ${surfParams?.trenchShoringType || 'Trench Box'} | ${round.dateAndTimeOfExcavation}</td>
     </tr>`
     : isRockSurface
     ? `<tr>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Client/Cons:</strong> ${project.clientName || '-'} / ${project.consultantName || '-'}</td>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Station:</strong> ST ${round.chainageFrom}–${round.chainageTo}m</td>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Exposure Window:</strong> ${surfParams?.rockExposureWidthMeters || location.widthM || 12.0}m W × ${surfParams?.rockExposureHeightMeters || location.heightM || 8.0}m H</td>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Outcrop Dip &amp; Date:</strong> ${surfParams?.faceDipDirectionDeg ?? 135}° / ${surfParams?.faceDipAngleDeg ?? 60}° | ${round.dateAndTimeOfExcavation}</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Client/Cons:</strong> ${project.clientName || '-'} / ${project.consultantName || '-'}</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Station:</strong> ST ${round.chainageFrom}–${round.chainageTo}m</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Exposure:</strong> ${surfParams?.rockExposureWidthMeters || location.widthM || 12.0}m W × ${surfParams?.rockExposureHeightMeters || location.heightM || 8.0}m H</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Dip/Date:</strong> ${surfParams?.faceDipDirectionDeg ?? 135}° / ${surfParams?.faceDipAngleDeg ?? 60}° | ${round.dateAndTimeOfExcavation}</td>
     </tr>`
     : isSlopeOrBench
     ? `<tr>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Client/Cons:</strong> ${project.clientName || '-'} / ${project.consultantName || '-'}</td>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Station:</strong> ST ${round.chainageFrom}–${round.chainageTo}m</td>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>${domain === 'BENCH' ? 'Bench Geometry' : 'Slope Geometry'}:</strong> ${domain === 'BENCH' ? `Bench ${surfParams?.benchNumberLabel || 'B1'} (H=${surfParams?.benchHeightMeters || location.heightM}m, Berm=${surfParams?.bermWidthMeters || 6.0}m)` : `Slope (H=${surfParams?.slopeHeightMeters || location.heightM}m, Dip=${surfParams?.slopeFaceAngleDeg || 65}°)`}</td>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Dip Dir &amp; Date:</strong> ${surfParams?.faceDipDirectionDeg ?? 135}° / ${surfParams?.faceDipAngleDeg ?? 65}° | ${round.dateAndTimeOfExcavation}</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Client/Cons:</strong> ${project.clientName || '-'} / ${project.consultantName || '-'}</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Station:</strong> ST ${round.chainageFrom}–${round.chainageTo}m</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>${domain === 'BENCH' ? 'Bench' : 'Slope'}:</strong> ${domain === 'BENCH' ? `${surfParams?.benchNumberLabel || 'B1'} (H=${surfParams?.benchHeightMeters || location.heightM}m, Berm=${surfParams?.bermWidthMeters || 6.0}m)` : `H=${surfParams?.slopeHeightMeters || location.heightM}m, Dip=${surfParams?.slopeFaceAngleDeg || 65}°`}</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Dip Dir/Date:</strong> ${surfParams?.faceDipDirectionDeg ?? 135}° / ${surfParams?.faceDipAngleDeg ?? 65}° | ${round.dateAndTimeOfExcavation}</td>
     </tr>`
     : `<tr>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Client/Cons:</strong> ${project.clientName || '-'} / ${project.consultantName || '-'}</td>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Chainage:</strong> CH ${round.chainageFrom}–${round.chainageTo}m (Pull ${round.pullLengthMeters}m)</td>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Shape/Size:</strong> ${location.shape.replace(/_/g, ' ').toUpperCase()} (${location.widthM}m×${location.heightM}m)</td>
-      <td style="font-size:7.5pt;padding:2px 4px;"><strong>Date/Drive:</strong> ${round.dateAndTimeOfExcavation} | N${String(round.tunnelDriveDirection).padStart(3, '0')}°</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Client/Cons:</strong> ${project.clientName || '-'} / ${project.consultantName || '-'}</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Chainage:</strong> CH ${round.chainageFrom}–${round.chainageTo}m (Pull ${round.pullLengthMeters}m)</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Shape/Size:</strong> ${location.shape.replace(/_/g, ' ').toUpperCase()} (${location.widthM}m×${location.heightM}m)</td>
+      <td style="width:17.5%;font-size:7pt;padding:2.5pt 4pt;word-wrap:break-word;"><strong>Date/Drive:</strong> ${round.dateAndTimeOfExcavation} | N${String(round.tunnelDriveDirection).padStart(3, '0')}°</td>
     </tr>`;
 
+  const renderHeaderTable = (pNum: number) => `
+  <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-bottom:4pt;">
+    <colgroup>
+      <col style="width:15%;" />
+      <col style="width:17.5%;" />
+      <col style="width:17.5%;" />
+      <col style="width:17.5%;" />
+      <col style="width:17.5%;" />
+      <col style="width:15%;" />
+    </colgroup>
+    <tr>
+      <td rowspan="2" style="width:15%;text-align:center;padding:3pt;vertical-align:middle;">
+        ${
+          project.leftLogoDataUrl
+            ? `<img src="${project.leftLogoDataUrl}" height="28" style="max-height:28pt;max-width:85pt;width:auto;height:auto;display:block;margin:0 auto;border:none;" />`
+            : `<strong style="font-size:7.5pt;">${project.clientName || 'CLIENT'}</strong>`
+        }
+      </td>
+      <td colspan="4" style="width:70%;text-align:center;background:#f8fafc;padding:3pt 4pt;vertical-align:middle;">
+        <div style="font-size:8.5pt;font-weight:bold;line-height:1.2;">${reportBannerTitle(pNum)}</div>
+      </td>
+      <td rowspan="2" style="width:15%;text-align:center;padding:3pt;vertical-align:middle;">
+        ${
+          project.rightLogoDataUrl
+            ? `<img src="${project.rightLogoDataUrl}" height="28" style="max-height:28pt;max-width:85pt;width:auto;height:auto;display:block;margin:0 auto;border:none;" />`
+            : `<strong style="font-size:7.5pt;">${project.contractorName || 'CONTRACTOR'}</strong>`
+        }
+      </td>
+    </tr>
+    ${reportSubRow}
+  </table>`;
+
+  const renderWordPageBreak = () =>
+    `<p style="page-break-before:always;mso-special-character:line-break;margin:0;padding:0;font-size:1pt;line-height:1pt;">&nbsp;</p>`;
+
   const renderSignTable = () => `
-    <table style="margin-top:4px;">
+    <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:4pt;">
+      <colgroup>
+        <col style="width:50%;" />
+        <col style="width:50%;" />
+      </colgroup>
       <tr>
-        <td style="width:50%;font-size:8pt;padding:3px 6px;vertical-align:middle;">
+        <td style="width:50%;font-size:7.5pt;padding:3pt 5pt;vertical-align:middle;word-wrap:break-word;">
           <strong>CONTRACTOR GEOLOGIST:</strong> <span style="font-weight:bold;">${round.contractorGeologistName || round.contractorRepName || round.geologistName || ''}</span>
-          &nbsp;&nbsp;&nbsp;<strong>Sign:</strong> ${round.contractorGeologistSign && round.contractorGeologistSign.startsWith('data:image/') ? `<img src="${round.contractorGeologistSign}" height="26" style="max-height:26px;max-width:120px;width:auto;height:auto;object-fit:contain;vertical-align:middle;display:inline-block;border:none;" />` : `<span style="font-style:italic;font-weight:bold;">${round.contractorGeologistSign || ''}</span>`}
+          &nbsp;&nbsp;<strong>Sign:</strong> ${round.contractorGeologistSign && round.contractorGeologistSign.startsWith('data:image/') ? `<img src="${round.contractorGeologistSign}" height="22" style="max-height:22pt;max-width:95pt;width:auto;height:auto;vertical-align:middle;border:none;" />` : `<span style="font-style:italic;font-weight:bold;">${round.contractorGeologistSign || ''}</span>`}
         </td>
-        <td style="width:50%;font-size:8pt;padding:3px 6px;vertical-align:middle;">
+        <td style="width:50%;font-size:7.5pt;padding:3pt 5pt;vertical-align:middle;word-wrap:break-word;">
           <strong>CLIENT GEOLOGIST:</strong> <span style="font-weight:bold;">${round.clientGeologistName || round.clientRepName || ''}</span>
-          &nbsp;&nbsp;&nbsp;<strong>Sign:</strong> ${round.clientGeologistSign && round.clientGeologistSign.startsWith('data:image/') ? `<img src="${round.clientGeologistSign}" height="26" style="max-height:26px;max-width:120px;width:auto;height:auto;object-fit:contain;vertical-align:middle;display:inline-block;border:none;" />` : `<span style="font-style:italic;font-weight:bold;">${round.clientGeologistSign || ''}</span>`}
+          &nbsp;&nbsp;<strong>Sign:</strong> ${round.clientGeologistSign && round.clientGeologistSign.startsWith('data:image/') ? `<img src="${round.clientGeologistSign}" height="22" style="max-height:22pt;max-width:95pt;width:auto;height:auto;vertical-align:middle;border:none;" />` : `<span style="font-style:italic;font-weight:bold;">${round.clientGeologistSign || ''}</span>`}
         </td>
       </tr>
     </table>`;
 
   const renderDiscTable = () => `
-    <table>
+    <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-bottom:4pt;">
+      <colgroup>
+        <col style="width:8%;" />
+        <col style="width:10%;" />
+        <col style="width:9%;" />
+        <col style="width:11%;" />
+        <col style="width:11%;" />
+        <col style="width:10%;" />
+        <col style="width:12%;" />
+        <col style="width:11%;" />
+        <col style="width:10%;" />
+        <col style="width:8%;" />
+      </colgroup>
       <thead>
         <tr>
-          <th colspan="10" class="center" style="background:#ffffff;padding:2px 4px;font-size:8pt;">
+          <th colspan="10" class="center" style="background:#f8fafc;padding:2.5pt 4pt;font-size:7.5pt;">
             1. DISCONTINUITY / JOINT SETS PARAMETERS (J1–J5, J-BEDDING, J-RANDOM)
           </th>
         </tr>
         <tr>
-          <th class="center" style="font-size:7.5pt;padding:2px;">Set</th>
-          <th class="center" style="font-size:7.5pt;padding:2px;">Dip Dir (°)</th>
-          <th class="center" style="font-size:7.5pt;padding:2px;">Dip Amt (°)</th>
-          <th class="center" style="font-size:7.5pt;padding:2px;">Spacing</th>
-          <th class="center" style="font-size:7.5pt;padding:2px;">Persistence</th>
-          <th class="center" style="font-size:7.5pt;padding:2px;">Aperture</th>
-          <th class="center" style="font-size:7.5pt;padding:2px;">Roughness</th>
-          <th class="center" style="font-size:7.5pt;padding:2px;">Infilling</th>
-          <th class="center" style="font-size:7.5pt;padding:2px;">Weathering</th>
-          <th class="center" style="font-size:7.5pt;padding:2px;">Water</th>
+          <th class="center" style="font-size:6.8pt;padding:2pt;">Set</th>
+          <th class="center" style="font-size:6.8pt;padding:2pt;">Dip Dir (°)</th>
+          <th class="center" style="font-size:6.8pt;padding:2pt;">Dip Amt (°)</th>
+          <th class="center" style="font-size:6.8pt;padding:2pt;">Spacing</th>
+          <th class="center" style="font-size:6.8pt;padding:2pt;">Persistence</th>
+          <th class="center" style="font-size:6.8pt;padding:2pt;">Aperture</th>
+          <th class="center" style="font-size:6.8pt;padding:2pt;">Roughness</th>
+          <th class="center" style="font-size:6.8pt;padding:2pt;">Infilling</th>
+          <th class="center" style="font-size:6.8pt;padding:2pt;">Weathering</th>
+          <th class="center" style="font-size:6.8pt;padding:2pt;">Water</th>
         </tr>
       </thead>
       <tbody>
         ${activeSets
           .map(
             (s) => `<tr>
-          <td class="center" style="font-size:7.5pt;padding:2px;"><strong>${s.setId}</strong></td>
-          <td class="center" style="font-size:7.5pt;padding:2px;">${String(s.dipDirectionFrom).padStart(3, '0')}°–${String(
+          <td class="center" style="font-size:6.8pt;padding:2pt;"><strong>${s.setId}</strong></td>
+          <td class="center" style="font-size:6.8pt;padding:2pt;">${String(s.dipDirectionFrom).padStart(3, '0')}°–${String(
               s.dipDirectionTo
             ).padStart(3, '0')}°</td>
-          <td class="center" style="font-size:7.5pt;padding:2px;">${s.dipAmountFrom}°–${s.dipAmountTo}°</td>
-          <td style="font-size:7.5pt;padding:2px;">${s.spacing}</td>
-          <td style="font-size:7.5pt;padding:2px;">${s.persistence}</td>
-          <td style="font-size:7.5pt;padding:2px;">${s.aperture}</td>
-          <td style="font-size:7.5pt;padding:2px;">${s.roughness}</td>
-          <td style="font-size:7.5pt;padding:2px;">${s.infilling}</td>
-          <td style="font-size:7.5pt;padding:2px;">${s.weathering}</td>
-          <td class="center" style="font-size:7.5pt;padding:2px;">${s.groundwater}</td>
+          <td class="center" style="font-size:6.8pt;padding:2pt;">${s.dipAmountFrom}°–${s.dipAmountTo}°</td>
+          <td style="font-size:6.8pt;padding:2pt;">${s.spacing}</td>
+          <td style="font-size:6.8pt;padding:2pt;">${s.persistence}</td>
+          <td style="font-size:6.8pt;padding:2pt;">${s.aperture}</td>
+          <td style="font-size:6.8pt;padding:2pt;">${s.roughness}</td>
+          <td style="font-size:6.8pt;padding:2pt;">${s.infilling}</td>
+          <td style="font-size:6.8pt;padding:2pt;">${s.weathering}</td>
+          <td class="center" style="font-size:6.8pt;padding:2pt;">${s.groundwater}</td>
         </tr>`
           )
           .join('')}
@@ -7904,10 +8087,20 @@ export function buildFieldMappingTwoPageWordHtml(
     selClass.iSystem && round.iSystem ? calculateISystem(round.iSystem) : null;
 
   const renderClassificationTable = () => `
-    <table>
+    <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-bottom:4pt;">
+      <colgroup>
+        <col style="width:8%;" />
+        <col style="width:6%;" />
+        <col style="width:6%;" />
+        <col style="width:6%;" />
+        <col style="width:6%;" />
+        <col style="width:7%;" />
+        <col style="width:28%;" />
+        <col style="width:33%;" />
+      </colgroup>
       <thead>
         <tr>
-          <th colspan="8" class="center" style="background:#ffffff;">
+          <th colspan="8" class="center" style="background:#f8fafc;font-size:7.5pt;">
             ROCK MASS CLASSIFICATION (${[
               selClass.q ? 'BARTON Q-SYSTEM' : '',
               selClass.rmr ? 'BIENIAWSKI RMR' : '',
@@ -7919,14 +8112,14 @@ export function buildFieldMappingTwoPageWordHtml(
           </th>
         </tr>
         <tr>
-          <th class="center">RQD (%)</th>
-          <th class="center">Jn</th>
-          <th class="center">Jr</th>
-          <th class="center">Ja</th>
-          <th class="center">Jw</th>
-          <th class="center">SRF</th>
-          <th class="center">Q-System Result</th>
-          <th class="center">RMR / GSI Result</th>
+          <th class="center" style="font-size:7pt;">RQD (%)</th>
+          <th class="center" style="font-size:7pt;">Jn</th>
+          <th class="center" style="font-size:7pt;">Jr</th>
+          <th class="center" style="font-size:7pt;">Ja</th>
+          <th class="center" style="font-size:7pt;">Jw</th>
+          <th class="center" style="font-size:7pt;">SRF</th>
+          <th class="center" style="font-size:7pt;">Q-System Result</th>
+          <th class="center" style="font-size:7pt;">RMR / GSI Result</th>
         </tr>
       </thead>
       <tbody>
@@ -8031,48 +8224,28 @@ export function buildFieldMappingTwoPageWordHtml(
   <meta charset="utf-8" />
   <title>${docTitle}</title>
   <style>
-    @page Section1 { size: ${isSurface ? '297mm 210mm; mso-page-orientation: landscape' : '210mm 297mm'}; margin: 8mm 9mm 8mm 9mm; }
-    div.Section1 { page: Section1; }
-    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; font-size: 8.5pt; background: #ffffff; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 5px; background: #ffffff; }
-    th, td { border: 1px solid #0f172a; padding: 3.5px 6px; vertical-align: middle; background: #ffffff; }
-    th { font-weight: bold; text-align: left; background: #ffffff; }
+    @page Section1 { size: ${isSurface ? '297mm 210mm; mso-page-orientation: landscape' : '210mm 297mm; mso-page-orientation: portrait'}; margin: 8mm 8mm 8mm 8mm; }
+    div.Section1 { page: Section1; width: 100%; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; font-size: 7.5pt; background: #ffffff; margin: 0; padding: 0; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 4pt; background: #ffffff; mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+    th, td { border: 1pt solid #0f172a; padding: 2.5pt 4pt; vertical-align: middle; background: #ffffff; word-wrap: break-word; overflow-wrap: break-word; font-size: 7.5pt; }
+    th { font-weight: bold; text-align: left; background: #f8fafc; }
+    img { max-width: 100%; height: auto; }
     .center { text-align: center; }
-    .page-break { page-break-before: always; }
+    .page-break { page-break-before: always; mso-special-character: line-break; margin: 0; padding: 0; font-size: 1pt; line-height: 1pt; }
   </style>
 </head>
 <body>
 <div class="Section1">
   <!-- ======================= PAGE 1 ======================= -->
-  <table>
-    <tr>
-      <td rowspan="2" style="width:15%;text-align:center;padding:3px;">
-        ${
-          project.leftLogoDataUrl
-            ? `<img src="${project.leftLogoDataUrl}" height="28" style="max-height:28px;max-width:105px;width:auto;height:auto;object-fit:contain;display:block;margin:0 auto;" />`
-            : `<strong>${project.clientName || 'CLIENT'}</strong>`
-        }
-      </td>
-      <td colspan="4" style="width:70%;text-align:center;background:#ffffff;padding:2px 4px;">
-        <div style="font-size:9.5pt;font-weight:bold;">${reportBannerTitle(1)}</div>
-      </td>
-      <td rowspan="2" style="width:15%;text-align:center;padding:3px;">
-        ${
-          project.rightLogoDataUrl
-            ? `<img src="${project.rightLogoDataUrl}" height="28" style="max-height:28px;max-width:105px;width:auto;height:auto;object-fit:contain;display:block;margin:0 auto;" />`
-            : `<strong>${project.contractorName || 'CONTRACTOR'}</strong>`
-        }
-      </td>
-    </tr>
-    ${reportSubRow}
-  </table>
+  ${renderHeaderTable(1)}
 
-  <table>
+  <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-bottom:4pt;">
     <tr>
-      <td colspan="4" class="center" style="padding:4px;">
+      <td class="center" style="padding:3pt;">
         ${
           sketchCompositeDataUrl
-            ? `<img src="${sketchCompositeDataUrl}" width="${isSurface ? 980 : 690}" style="max-width:100%;height:auto;border:1px solid #0f172a;" />`
+            ? `<img src="${sketchCompositeDataUrl}" width="${isSurface ? 920 : 650}" style="width:${isSurface ? '255mm' : '180mm'};max-width:100%;height:auto;display:block;margin:0 auto;border:0.75pt solid #0f172a;" />`
             : `<p><em>${
                 isTrench
                   ? 'Trench 4-portion unrolled profile (Left Trench Wall, Trench Floor / Invert, Right Trench Wall, End Face)'
@@ -8089,29 +8262,8 @@ export function buildFieldMappingTwoPageWordHtml(
   ${renderSignTable()}
 
   <!-- ======================= PAGE 2 ======================= -->
-  <div class="page-break"></div>
-  <table>
-    <tr>
-      <td rowspan="2" style="width:15%;text-align:center;padding:3px;">
-        ${
-          project.leftLogoDataUrl
-            ? `<img src="${project.leftLogoDataUrl}" height="28" style="max-height:28px;max-width:105px;width:auto;height:auto;object-fit:contain;display:block;margin:0 auto;" />`
-            : `<strong>${project.clientName || 'CLIENT'}</strong>`
-        }
-      </td>
-      <td colspan="4" style="width:70%;text-align:center;background:#ffffff;padding:2px 4px;">
-        <div style="font-size:9.5pt;font-weight:bold;">${reportBannerTitle(2)}</div>
-      </td>
-      <td rowspan="2" style="width:15%;text-align:center;padding:3px;">
-        ${
-          project.rightLogoDataUrl
-            ? `<img src="${project.rightLogoDataUrl}" height="28" style="max-height:28px;max-width:105px;width:auto;height:auto;object-fit:contain;display:block;margin:0 auto;" />`
-            : `<strong>${project.contractorName || 'CONTRACTOR'}</strong>`
-        }
-      </td>
-    </tr>
-    ${reportSubRow}
-  </table>
+  ${renderWordPageBreak()}
+  ${renderHeaderTable(2)}
 
   ${
     isTrench
@@ -8259,35 +8411,18 @@ export function buildFieldMappingTwoPageWordHtml(
     isSurface
       ? hasSurfaceWordPage3
         ? `<!-- ======================= PAGE 3 (SURFACE DOMAINS) ======================= -->
-  <div class="page-break"></div>
-  <table>
-    <tr>
-      <td rowspan="2" style="width:15%;text-align:center;padding:3px;">
-        ${
-          project.leftLogoDataUrl
-            ? `<img src="${project.leftLogoDataUrl}" height="28" style="max-height:28px;max-width:105px;width:auto;height:auto;object-fit:contain;display:block;margin:0 auto;" />`
-            : `<strong>${project.clientName || 'CLIENT'}</strong>`
-        }
-      </td>
-      <td colspan="4" style="width:70%;text-align:center;background:#ffffff;padding:2px 4px;">
-        <div style="font-size:9.5pt;font-weight:bold;">${reportBannerTitle(3)}</div>
-      </td>
-      <td rowspan="2" style="width:15%;text-align:center;padding:3px;">
-        ${
-          project.rightLogoDataUrl
-            ? `<img src="${project.rightLogoDataUrl}" height="28" style="max-height:28px;max-width:105px;width:auto;height:auto;object-fit:contain;display:block;margin:0 auto;" />`
-            : `<strong>${project.contractorName || 'CONTRACTOR'}</strong>`
-        }
-      </td>
-    </tr>
-    ${reportSubRow}
-  </table>
+  ${renderWordPageBreak()}
+  ${renderHeaderTable(3)}
 
-  <table>
+  <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-bottom:4pt;">
+    <colgroup>
+      <col style="width:28%;" />
+      <col style="width:72%;" />
+    </colgroup>
     ${
       !skipStabilization
         ? `<tr>
-      <th colspan="2" style="background:#ffffff;">
+      <th colspan="2" style="background:#f8fafc;">
         ${
           isTrench
             ? '4. 2D TRENCH CROSS-SECTION &amp; EXCAVATION SAFETY SYSTEM'
@@ -8302,7 +8437,7 @@ export function buildFieldMappingTwoPageWordHtml(
     ${
       supportDrawingDataUrl
         ? `<tr>
-      <td colspan="2" class="center"><img src="${supportDrawingDataUrl}" width="${isSurface ? 760 : 520}" style="max-width:100%;height:auto;border:1px solid #0f172a;" /></td>
+      <td colspan="2" class="center"><img src="${supportDrawingDataUrl}" width="720" style="width:220mm;max-width:100%;height:auto;display:block;margin:0 auto;border:0.75pt solid #0f172a;" /></td>
     </tr>`
         : ''
     }
@@ -8397,17 +8532,17 @@ export function buildFieldMappingTwoPageWordHtml(
     <tr>
       <th>Installed Support System (${sup.supportClass === 'Custom' ? sup.customClassLabel || 'Custom' : sup.supportClass})</th>
       <td>
-        <strong>Rock Bolts:</strong> ${sup.rockBoltEnabled ? `${sup.rockBoltType}, L=${sup.rockBoltLengthM}m, Ø${sup.rockBoltDiameterMm}mm @ ${sup.rockBoltSpacingInPlaneM}m × ${sup.rockBoltSpacingPullM}m (${sup.rockBoltScope === 'crown' ? 'Crown Only' : 'Crown + Walls'})` : 'None'} |
-        <strong>Shotcrete:</strong> ${sup.shotcreteEnabled ? `${sup.shotcreteThicknessMm}mm ${sup.shotcreteType} (${sup.shotcreteScope === 'crown' ? 'Crown Only' : 'Crown + Walls'})` : 'None'} |
-        <strong>Wire Mesh:</strong> ${sup.wireMeshEnabled ? `${sup.wireMeshType} (${sup.wireMeshScope === 'crown' ? 'Crown Only' : 'Crown + Walls'})` : 'None'} |
+        <strong>Rock Bolts:</strong> ${sup.rockBoltEnabled || sup.rockBoltsEnabled ? `${sup.rockBoltType}, L=${sup.rockBoltLengthM}m, Ø${sup.rockBoltDiameterMm}mm @ ${sup.rockBoltSpacingInPlaneM ?? sup.rockBoltInPlaneSpacingM}m × ${sup.rockBoltSpacingPullM ?? sup.rockBoltLongitudinalSpacingM}m (${canonicalizeSupportScope(sup.rockBoltScope) === 'crown_only' ? 'Crown Only' : canonicalizeSupportScope(sup.rockBoltScope) === 'full' ? 'Full Ring' : 'Crown + Walls'})` : 'None'} |
+        <strong>Shotcrete:</strong> ${sup.shotcreteEnabled ? `${sup.shotcreteThicknessMm ?? sup.shotcreteCrownThicknessMm}mm ${sup.shotcreteType} (${canonicalizeSupportScope(sup.shotcreteScope) === 'crown_only' ? 'Crown Only' : canonicalizeSupportScope(sup.shotcreteScope) === 'full' ? 'Full Ring' : 'Crown + Walls'})` : 'None'} |
+        <strong>Wire Mesh:</strong> ${sup.wireMeshEnabled ? `${sup.wireMeshType} (${canonicalizeSupportScope(sup.wireMeshScope) === 'crown_only' ? 'Crown Only' : canonicalizeSupportScope(sup.wireMeshScope) === 'full' ? 'Full Ring' : 'Crown + Walls'})` : 'None'} |
         <strong>Steel Ribs:</strong> ${sup.steelRibType === 'none' ? 'None' : `${sup.steelRibSpec} @ ${sup.steelRibSpacingM}m c/c`}
         ${
           sup.spotBolts && sup.spotBolts.length > 0
             ? `<br/><strong>Spot Bolts (${sup.spotBolts.length}):</strong> ` +
               sup.spotBolts
                 .map(
-                  (sb, idx) =>
-                    `SB${idx + 1} [${sb.panel.replace('_', ' ').toUpperCase()}: Pull=${sb.pullM.toFixed(2)}m, X=${sb.xM.toFixed(2)}m, Y=${sb.yM.toFixed(2)}m, L=${sb.lengthM.toFixed(1)}m, ∠${sb.angleDeg}°]`
+                  (sb: any, idx: number) =>
+                    `SB${idx + 1} [${String(sb.panel || 'face').replace('_', ' ').toUpperCase()}: Pull=${Number(sb.pullM ?? sb.pullMeter ?? 0).toFixed(2)}m, X=${Number(sb.xM ?? sb.xMeters ?? 0).toFixed(2)}m, Y=${Number(sb.yM ?? sb.yMeters ?? 0).toFixed(2)}m, L=${Number(sb.lengthM ?? 3).toFixed(1)}m, ∠${Number(sb.angleDeg ?? 90)}°]`
                 )
                 .join('; ')
             : ''
@@ -8418,7 +8553,7 @@ export function buildFieldMappingTwoPageWordHtml(
       supportDrawingDataUrl
         ? `<tr>
       <th>2D Support System Drawing</th>
-      <td class="center"><img src="${supportDrawingDataUrl}" width="520" style="max-width:100%;height:auto;border:1px solid #0f172a;" /></td>
+      <td class="center"><img src="${supportDrawingDataUrl}" width="460" style="width:128mm;max-width:100%;height:auto;display:block;margin:0 auto;border:0.75pt solid #0f172a;" /></td>
     </tr>`
         : ''
     }
@@ -8531,10 +8666,10 @@ export function renderSvgElementToHighResPngDataUrl(
       const vb = svgEl.viewBox?.baseVal;
       const vbW = vb && vb.width > 0 ? vb.width : svgEl.clientWidth || 920;
       const vbH = vb && vb.height > 0 ? vb.height : svgEl.clientHeight || 610;
-      const outW = Math.max(2800, targetW);
-      const outH = targetH
-        ? Math.max(1800, Math.round((outW * targetH) / Math.max(1, targetW)))
-        : Math.max(400, Math.round((outW * vbH) / Math.max(1, vbW)));
+      const outW = Math.max(800, Math.round(targetW));
+      const outH = targetH && targetH > 0
+        ? Math.max(200, Math.round((outW * targetH) / Math.max(1, targetW)))
+        : Math.max(200, Math.round((outW * vbH) / Math.max(1, vbW)));
 
       const clone = svgEl.cloneNode(true) as SVGSVGElement;
       clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
@@ -8965,6 +9100,73 @@ export async function exportFieldMappingTwoPagePdfSheet(
     ? Number((Math.PI * Math.pow(spanW / 2, 2)).toFixed(2))
     : Number((spanW * wallH + (Math.PI * spanW * crownH) / 4).toFixed(2));
 
+  const wrapCanvasText = (
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    maxW: number
+  ): string[] => {
+    const safeMaxW = Math.max(20, maxW);
+    const out: string[] = [];
+    const paragraphs = String(text || '').split(/\r?\n/);
+    for (const para of paragraphs) {
+      const words = para.split(/\s+/).filter(Boolean);
+      if (words.length === 0) {
+        if (out.length > 0) out.push('');
+        continue;
+      }
+      let line = '';
+      for (const word of words) {
+        const candidate = line ? `${line} ${word}` : word;
+        if (ctx.measureText(candidate).width <= safeMaxW) {
+          line = candidate;
+        } else {
+          if (line) out.push(line);
+          // Hard-break single token wider than cell
+          if (ctx.measureText(word).width > safeMaxW) {
+            let chunk = '';
+            for (const ch of word) {
+              if (ctx.measureText(chunk + ch).width > safeMaxW && chunk) {
+                out.push(chunk);
+                chunk = ch;
+              } else {
+                chunk += ch;
+              }
+            }
+            line = chunk;
+          } else {
+            line = word;
+          }
+        }
+      }
+      if (line) out.push(line);
+    }
+    return out.length > 0 ? out : [''];
+  };
+
+  const fitSingleLineFont = (
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    maxW: number,
+    basePx: number,
+    minPx: number,
+    weight = 'bold'
+  ): string => {
+    const safeMaxW = Math.max(20, maxW);
+    let px = basePx;
+    while (px > minPx) {
+      ctx.font = `${weight} ${Math.round(px)}px Arial, sans-serif`;
+      if (ctx.measureText(text).width <= safeMaxW) return text;
+      px -= Math.max(0.5, scale * 0.5);
+    }
+    ctx.font = `${weight} ${Math.round(minPx)}px Arial, sans-serif`;
+    if (ctx.measureText(text).width <= safeMaxW) return text;
+    let clipped = text;
+    while (clipped.length > 3 && ctx.measureText(`${clipped}…`).width > safeMaxW) {
+      clipped = clipped.slice(0, -1);
+    }
+    return `${clipped}…`;
+  };
+
   const drawHeaderAndSign = (ctx: CanvasRenderingContext2D, pageNum: number) => {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
@@ -9059,7 +9261,7 @@ export async function exportFieldMappingTwoPagePdfSheet(
       );
     }
 
-    // Center Title Block
+    // Center Title Block (fitted strictly inside logo boundaries)
     const domainHeaderTitle = isTrench
       ? `ENGINEERING GEOLOGICAL TRENCH LOG & UNROLLED SIDEWALL/FLOOR MAP`
       : isRockSurface
@@ -9068,32 +9270,33 @@ export async function exportFieldMappingTwoPagePdfSheet(
       ? `ENGINEERING GEOLOGICAL ${isBench ? 'BENCH' : 'SLOPE'} LOG & SMR STABILITY REPORT`
       : `ENGINEERING GEOLOGICAL FACE LOG`;
 
+    const centerBoxW = Math.max(120, hW - logoW * 2 - Math.round(18 * scale));
+    const titleStr = `${domainHeaderTitle} — ${project.projectName || 'PROJECT'} (${location.name}) [Page ${pageNum}/${totalPagesCount}]`;
     ctx.fillStyle = '#0f172a';
-    ctx.font = `bold ${Math.round(15 * scale)}px Arial, sans-serif`;
     ctx.textAlign = 'center';
-    ctx.fillText(
-      `${domainHeaderTitle} — ${project.projectName || 'PROJECT'} (${location.name}) [Page ${pageNum}/${totalPagesCount}]`,
-      W / 2,
-      hY + Math.round(headerH * 0.35)
-    );
+    ctx.textBaseline = 'middle';
+    const fittedTitle = fitSingleLineFont(ctx, titleStr, centerBoxW, 14.5 * scale, 8.5 * scale, 'bold');
+    ctx.fillText(fittedTitle, W / 2, hY + Math.round(headerH * 0.27));
 
     const geomSub = isTrench
-      ? `Trench Box: ${surfParams?.trenchWidthMeters || spanW}m W × ${surfParams?.trenchDepthMeters || totalH}m D × L=${pullAdvanceM.toFixed(1)}m (4 Portions)`
+      ? `Trench: ${surfParams?.trenchWidthMeters || spanW}m W × ${surfParams?.trenchDepthMeters || totalH}m D × L=${pullAdvanceM.toFixed(1)}m`
       : isRockSurface
-      ? `Outcrop Window: ${surfParams?.rockExposureWidthMeters || spanW}m W × ${surfParams?.rockExposureHeightMeters || totalH}m H (Dip ${surfParams?.faceDipDirectionDeg ?? 135}°/${surfParams?.faceDipAngleDeg ?? 60}°)`
+      ? `Outcrop: ${surfParams?.rockExposureWidthMeters || spanW}m W × ${surfParams?.rockExposureHeightMeters || totalH}m H (Dip ${surfParams?.faceDipDirectionDeg ?? 135}°/${surfParams?.faceDipAngleDeg ?? 60}°)`
       : isSlopeOrBench
       ? `${isBench ? 'Bench' : 'Slope'}: H=${isBench ? (surfParams?.benchHeightMeters || totalH) : (surfParams?.slopeHeightMeters || totalH)}m, W=${spanW}m, Dip=${surfParams?.faceDipDirectionDeg ?? 135}°/${surfParams?.faceDipAngleDeg ?? 65}°`
-      : `${location.shape.replace(/_/g, ' ').toUpperCase()} (Span W=${spanW}m × H=${totalH}m | Wall=${wallH}m | Crown Arc=${crownArcM}m | Perim=${unfoldedPerimM}m | Area=${designCrossSectionAreaM2}m²) | Drive: N${String(round.tunnelDriveDirection || 0).padStart(3, '0')}°`;
+      : `${location.shape.replace(/_/g, ' ').toUpperCase()} (${spanW}×${totalH}m | Wall ${wallH}m | Arc ${crownArcM}m | Perim ${unfoldedPerimM}m | Area ${designCrossSectionAreaM2}m²) | N${String(round.tunnelDriveDirection || 0).padStart(3, '0')}°`;
 
-    ctx.font = `bold ${Math.round(10.5 * scale)}px Arial, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.fillText(
-      `Station: CH ${round.chainageFrom}–${round.chainageTo}m (Pull=${pullAdvanceM.toFixed(2)}m) | ${geomSub} | ${round.dateAndTimeOfExcavation}`,
-      W / 2,
-      hY + Math.round(headerH * 0.82)
-    );
+    const subStr = `Station: CH ${round.chainageFrom}–${round.chainageTo}m (Pull ${pullAdvanceM.toFixed(2)}m) | ${geomSub} | ${round.dateAndTimeOfExcavation}`;
+    ctx.font = `bold ${Math.round(9.5 * scale)}px Arial, sans-serif`;
+    const subLines = wrapCanvasText(ctx, subStr, centerBoxW).slice(0, 2);
+    const subLineH = Math.round(12 * scale);
+    const subStartY = hY + Math.round(headerH * (subLines.length > 1 ? 0.68 : 0.76)) - ((subLines.length - 1) * subLineH) / 2;
+    subLines.forEach((ln, idx) => {
+      ctx.fillText(ln, W / 2, subStartY + idx * subLineH);
+    });
+    ctx.textBaseline = 'alphabetic';
 
-    // Bottom Sign-off Box
+    // Bottom Sign-off Box (strictly clipped to left/right halves)
     const sY = H - margin - innerPad - signH;
     ctx.strokeRect(margin + innerPad, sY, hW, signH);
     ctx.beginPath();
@@ -9101,59 +9304,58 @@ export async function exportFieldMappingTwoPagePdfSheet(
     ctx.lineTo(margin + innerPad + hW * 0.5, sY + signH);
     ctx.stroke();
 
-    ctx.fillStyle = '#0f172a';
-    ctx.font = `bold ${Math.round(12 * scale)}px Arial, sans-serif`;
-    ctx.textAlign = 'left';
+    const drawSignCell = (
+      xStart: number,
+      cellW: number,
+      roleLabel: string,
+      personName: string,
+      signImg: HTMLImageElement | null,
+      rawSign: string | undefined
+    ) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(xStart + 2 * scale, sY + 2 * scale, cellW - 4 * scale, signH - 4 * scale);
+      ctx.clip();
 
-    const contractorNameText = `CONTRACTOR GEOLOGIST: ${round.contractorGeologistName || round.contractorRepName || round.geologistName || ''}   Sign: `;
-    ctx.fillText(contractorNameText, margin + innerPad + 12 * scale, sY + Math.round(signH * 0.62));
-    if (contractorSignImg) {
-      const textW = ctx.measureText(contractorNameText).width;
-      const maxSigW = Math.max(40 * scale, hW * 0.5 - textW - 24 * scale);
-      const maxSigH = signH - 6 * scale;
-      const sc = Math.min(maxSigW / Math.max(1, contractorSignImg.width), maxSigH / Math.max(1, contractorSignImg.height));
-      const dw = contractorSignImg.width * sc;
-      const dh = contractorSignImg.height * sc;
-      ctx.drawImage(
-        contractorSignImg,
-        margin + innerPad + 12 * scale + textW,
-        sY + (signH - dh) / 2,
-        dw,
-        dh
-      );
-    } else {
-      const textW = ctx.measureText(contractorNameText).width;
-      const signText =
-        round.contractorGeologistSign && !round.contractorGeologistSign.startsWith('data:image/')
-          ? round.contractorGeologistSign
-          : '';
-      ctx.fillText(signText, margin + innerPad + 12 * scale + textW, sY + Math.round(signH * 0.62));
-    }
+      ctx.fillStyle = '#0f172a';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const padX = Math.round(10 * scale);
+      const maxLabelW = cellW * (signImg ? 0.62 : 0.92) - padX;
+      const prefix = `${roleLabel}: ${personName || ''}${signImg ? '   Sign:' : rawSign && !rawSign.startsWith('data:image/') ? `   Sign: ${rawSign}` : '   Sign:'}`;
+      const fitted = fitSingleLineFont(ctx, prefix, maxLabelW, 11 * scale, 7.5 * scale, 'bold');
+      ctx.fillText(fitted, xStart + padX, sY + signH / 2);
 
-    const clientNameText = `CLIENT GEOLOGIST: ${round.clientGeologistName || round.clientRepName || ''}   Sign: `;
-    ctx.fillText(clientNameText, margin + innerPad + hW * 0.5 + 12 * scale, sY + Math.round(signH * 0.62));
-    if (clientSignImg) {
-      const textW = ctx.measureText(clientNameText).width;
-      const maxSigW = Math.max(40 * scale, hW * 0.5 - textW - 24 * scale);
-      const maxSigH = signH - 6 * scale;
-      const sc = Math.min(maxSigW / Math.max(1, clientSignImg.width), maxSigH / Math.max(1, clientSignImg.height));
-      const dw = clientSignImg.width * sc;
-      const dh = clientSignImg.height * sc;
-      ctx.drawImage(
-        clientSignImg,
-        margin + innerPad + hW * 0.5 + 12 * scale + textW,
-        sY + (signH - dh) / 2,
-        dw,
-        dh
-      );
-    } else {
-      const textW = ctx.measureText(clientNameText).width;
-      const signText =
-        round.clientGeologistSign && !round.clientGeologistSign.startsWith('data:image/')
-          ? round.clientGeologistSign
-          : '';
-      ctx.fillText(signText, margin + innerPad + hW * 0.5 + 12 * scale + textW, sY + Math.round(signH * 0.62));
-    }
+      if (signImg) {
+        const textW = ctx.measureText(fitted).width;
+        const sigLeft = xStart + padX + textW + Math.round(8 * scale);
+        const maxSigW = Math.max(24 * scale, xStart + cellW - sigLeft - padX);
+        const maxSigH = signH - 8 * scale;
+        const sc = Math.min(maxSigW / Math.max(1, signImg.width), maxSigH / Math.max(1, signImg.height));
+        const dw = signImg.width * sc;
+        const dh = signImg.height * sc;
+        ctx.drawImage(signImg, sigLeft, sY + (signH - dh) / 2, dw, dh);
+      }
+      ctx.restore();
+      ctx.textBaseline = 'alphabetic';
+    };
+
+    drawSignCell(
+      margin + innerPad,
+      hW * 0.5,
+      'CONTRACTOR GEOLOGIST',
+      round.contractorGeologistName || round.contractorRepName || round.geologistName || '',
+      contractorSignImg,
+      round.contractorGeologistSign
+    );
+    drawSignCell(
+      margin + innerPad + hW * 0.5,
+      hW * 0.5,
+      'CLIENT GEOLOGIST',
+      round.clientGeologistName || round.clientRepName || '',
+      clientSignImg,
+      round.clientGeologistSign
+    );
   };
 
   // ==========================================================================
@@ -9168,22 +9370,63 @@ export async function exportFieldMappingTwoPagePdfSheet(
   const p1ContentW = W - (margin + innerPad) * 2;
   const p1AvailH = yBottom - yTop;
 
-  // Discontinuity table dimensions
-  const thH = Math.round(28 * scale);
+  // Discontinuity table dimensions (pre-measure wrapped row heights so table & sketch never collide)
+  const cols = [
+    { label: 'Set', pct: 0.08 },
+    { label: 'Dip Dir (°)', pct: 0.10 },
+    { label: 'Dip Amt (°)', pct: 0.10 },
+    { label: 'Spacing', pct: 0.11 },
+    { label: 'Persistence', pct: 0.11 },
+    { label: 'Aperture', pct: 0.10 },
+    { label: 'Roughness', pct: 0.12 },
+    { label: 'Infilling', pct: 0.11 },
+    { label: 'Weathering', pct: 0.10 },
+    { label: 'Water', pct: 0.07 },
+  ];
+  const thH = Math.round(26 * scale);
   const chH = Math.round(26 * scale);
-  const rowCount = Math.max(1, Math.min(10, activeSets.length || 1));
-  const rowH = Math.round(26 * scale);
-  const discTableH = thH + chH + rowCount * rowH;
+  const baseRowH = Math.round(25 * scale);
+  const cellLineH = Math.round(12 * scale);
+  const setsToRender = activeSets.length > 0 ? activeSets.slice(0, 10) : [];
+  ctx1.font = `${Math.round(9.5 * scale)}px Arial, sans-serif`;
+  const measuredSetRows = setsToRender.map((s) => {
+    const vals = [
+      s.setId,
+      `${String(s.dipDirectionFrom || 0).padStart(3, '0')}°–${String(s.dipDirectionTo || 0).padStart(3, '0')}°`,
+      `${s.dipAmountFrom || 0}°–${s.dipAmountTo || 0}°`,
+      s.spacing || '-',
+      s.persistence || '-',
+      s.aperture || '-',
+      s.roughness || '-',
+      s.infilling || '-',
+      s.weathering || '-',
+      s.groundwater || 'Dry',
+    ];
+    const wrappedCells = vals.map((v, cIdx) => {
+      const cW = p1ContentW * cols[cIdx].pct - Math.round(8 * scale);
+      return wrapCanvasText(ctx1, String(v || '-'), cW).slice(0, 2);
+    });
+    const maxLines = Math.max(1, ...wrappedCells.map((wl) => wl.length));
+    return {
+      wrappedCells,
+      height: Math.max(baseRowH, maxLines * cellLineH + Math.round(10 * scale)),
+    };
+  });
+  const totalRowsH =
+    measuredSetRows.length === 0
+      ? baseRowH
+      : measuredSetRows.reduce((sum, r) => sum + r.height, 0);
+  const discTableH = thH + chH + totalRowsH;
 
   // The remaining available vertical space is fully given to the Geological Sketch Box
-  const sketchBoxH = p1AvailH - discTableH - Math.round(14 * scale);
+  const sketchBoxH = Math.max(Math.round(180 * scale), p1AvailH - discTableH - Math.round(12 * scale));
   const sketchBoxY = yTop;
 
   ctx1.lineWidth = Math.round(1.5 * scale);
   ctx1.strokeRect(margin + innerPad, sketchBoxY, p1ContentW, sketchBoxH);
 
   if (sketchImg) {
-    const pad = Math.round(12 * scale);
+    const pad = Math.round(10 * scale);
     const availW = p1ContentW - pad * 2;
     const availH = sketchBoxH - pad * 2;
     const sc = Math.min(availW / Math.max(1, sketchImg.width), availH / Math.max(1, sketchImg.height));
@@ -9209,85 +9452,83 @@ export async function exportFieldMappingTwoPagePdfSheet(
     ctx1.fillStyle = '#f8fafc';
     ctx1.fillRect(margin + innerPad + 2, sketchBoxY + 2, p1ContentW - 4, sketchBoxH - 4);
     ctx1.fillStyle = '#0f172a';
-    ctx1.font = `bold ${Math.round(15 * scale)}px Arial, sans-serif`;
+    ctx1.font = `bold ${Math.round(14 * scale)}px Arial, sans-serif`;
     ctx1.textAlign = 'center';
-    ctx1.fillText(sketchBoxFallbackTitle, W / 2, sketchBoxY + sketchBoxH / 2 - 15 * scale);
-    ctx1.font = `${Math.round(12 * scale)}px Arial, sans-serif`;
-    ctx1.fillText(`Station ${round.chainageFrom} to ${round.chainageTo}m (${activeSets.length} Discontinuity Sets Recorded)`, W / 2, sketchBoxY + sketchBoxH / 2 + 15 * scale);
+    ctx1.fillText(sketchBoxFallbackTitle, W / 2, sketchBoxY + sketchBoxH / 2 - 14 * scale, p1ContentW - 24 * scale);
+    ctx1.font = `${Math.round(11.5 * scale)}px Arial, sans-serif`;
+    ctx1.fillText(`Station ${round.chainageFrom} to ${round.chainageTo}m (${activeSets.length} Discontinuity Sets Recorded)`, W / 2, sketchBoxY + sketchBoxH / 2 + 14 * scale, p1ContentW - 24 * scale);
   }
 
-  // Discontinuity Sets Table on Page 1
-  const tY = sketchBoxY + sketchBoxH + Math.round(14 * scale);
+  // Discontinuity Sets Table on Page 1 (with crisp vertical borders & wrapped clipped cells)
+  const tY = sketchBoxY + sketchBoxH + Math.round(12 * scale);
   ctx1.fillStyle = '#f1f5f9';
   ctx1.fillRect(margin + innerPad, tY, p1ContentW, thH);
   ctx1.strokeRect(margin + innerPad, tY, p1ContentW, thH);
   ctx1.fillStyle = '#0f172a';
-  ctx1.font = `bold ${Math.round(13.5 * scale)}px Arial, sans-serif`;
   ctx1.textAlign = 'center';
-  ctx1.fillText('1. DISCONTINUITY / JOINT SETS PARAMETERS (J1–J5, J-BEDDING, J-RANDOM)', W / 2, tY + Math.round(thH * 0.65));
-
-  const cols = [
-    { label: 'Set', pct: 0.08 },
-    { label: 'Dip Dir (°)', pct: 0.10 },
-    { label: 'Dip Amt (°)', pct: 0.10 },
-    { label: 'Spacing', pct: 0.11 },
-    { label: 'Persistence', pct: 0.11 },
-    { label: 'Aperture', pct: 0.10 },
-    { label: 'Roughness', pct: 0.12 },
-    { label: 'Infilling', pct: 0.11 },
-    { label: 'Weathering', pct: 0.10 },
-    { label: 'Water', pct: 0.07 },
-  ];
+  ctx1.textBaseline = 'middle';
+  ctx1.font = `bold ${Math.round(12.5 * scale)}px Arial, sans-serif`;
+  ctx1.fillText('1. DISCONTINUITY / JOINT SETS PARAMETERS (J1–J5, J-BEDDING, J-RANDOM)', W / 2, tY + thH / 2, p1ContentW - 12 * scale);
 
   let curY = tY + thH;
   ctx1.fillStyle = '#f8fafc';
   ctx1.fillRect(margin + innerPad, curY, p1ContentW, chH);
   ctx1.strokeRect(margin + innerPad, curY, p1ContentW, chH);
   ctx1.fillStyle = '#0f172a';
-  ctx1.font = `bold ${Math.round(11.5 * scale)}px Arial, sans-serif`;
+  ctx1.font = `bold ${Math.round(10 * scale)}px Arial, sans-serif`;
 
   let curX = margin + innerPad;
-  cols.forEach((c) => {
+  cols.forEach((c, idx) => {
     const cW = p1ContentW * c.pct;
-    ctx1.fillText(c.label, curX + cW / 2, curY + Math.round(chH * 0.65));
+    if (idx > 0) {
+      ctx1.beginPath();
+      ctx1.moveTo(curX, curY);
+      ctx1.lineTo(curX, curY + chH);
+      ctx1.stroke();
+    }
+    ctx1.fillText(c.label, curX + cW / 2, curY + chH / 2, cW - 6 * scale);
     curX += cW;
   });
   curY += chH;
 
-  const setsToRender = activeSets.length > 0 ? activeSets.slice(0, 10) : [];
-  if (setsToRender.length === 0) {
-    ctx1.strokeRect(margin + innerPad, curY, p1ContentW, rowH);
-    ctx1.font = `italic ${Math.round(11.5 * scale)}px Arial, sans-serif`;
-    ctx1.fillText('No grouped discontinuity sets mapped on face canvas.', W / 2, curY + Math.round(rowH * 0.65));
+  if (measuredSetRows.length === 0) {
+    ctx1.strokeRect(margin + innerPad, curY, p1ContentW, baseRowH);
+    ctx1.font = `italic ${Math.round(10.5 * scale)}px Arial, sans-serif`;
+    ctx1.fillText('No grouped discontinuity sets mapped on face canvas.', W / 2, curY + baseRowH / 2);
   } else {
-    setsToRender.forEach((s, idx) => {
-      ctx1.fillStyle = idx % 2 === 0 ? '#ffffff' : '#fcfcfd';
-      ctx1.fillRect(margin + innerPad, curY, p1ContentW, rowH);
-      ctx1.strokeRect(margin + innerPad, curY, p1ContentW, rowH);
+    measuredSetRows.forEach((rowObj, idx) => {
+      const rH = rowObj.height;
+      ctx1.fillStyle = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+      ctx1.fillRect(margin + innerPad, curY, p1ContentW, rH);
+      ctx1.strokeRect(margin + innerPad, curY, p1ContentW, rH);
       ctx1.fillStyle = '#0f172a';
-      ctx1.font = `${Math.round(11 * scale)}px Arial, sans-serif`;
+      ctx1.font = `${Math.round(9.5 * scale)}px Arial, sans-serif`;
 
       let rx = margin + innerPad;
-      const vals = [
-        s.setId,
-        `${String(s.dipDirectionFrom || 0).padStart(3, '0')}°–${String(s.dipDirectionTo || 0).padStart(3, '0')}°`,
-        `${s.dipAmountFrom || 0}°–${s.dipAmountTo || 0}°`,
-        s.spacing || '-',
-        s.persistence || '-',
-        s.aperture || '-',
-        s.roughness || '-',
-        s.infilling || '-',
-        s.weathering || '-',
-        s.groundwater || 'Dry',
-      ];
-      vals.forEach((v, cIdx) => {
+      rowObj.wrappedCells.forEach((lines, cIdx) => {
         const cW = p1ContentW * cols[cIdx].pct;
-        ctx1.fillText(String(v || '-'), rx + cW / 2, curY + Math.round(rowH * 0.65));
+        if (cIdx > 0) {
+          ctx1.beginPath();
+          ctx1.moveTo(rx, curY);
+          ctx1.lineTo(rx, curY + rH);
+          ctx1.stroke();
+        }
+        ctx1.save();
+        ctx1.beginPath();
+        ctx1.rect(rx + 2 * scale, curY + 1 * scale, cW - 4 * scale, rH - 2 * scale);
+        ctx1.clip();
+        ctx1.font = `${cIdx === 0 ? 'bold ' : ''}${Math.round(9.5 * scale)}px Arial, sans-serif`;
+        const startLineY = curY + rH / 2 - ((lines.length - 1) * cellLineH) / 2;
+        lines.forEach((ln, li) => {
+          ctx1.fillText(ln, rx + cW / 2, startLineY + li * cellLineH);
+        });
+        ctx1.restore();
         rx += cW;
       });
-      curY += rowH;
+      curY += rH;
     });
   }
+  ctx1.textBaseline = 'alphabetic';
 
   // ==========================================================================
   // PAGE 2: EXCAVATION DIMENSIONS + ISRM INDICES + ROCK MASS RATINGS + SUPPORT
@@ -9306,19 +9547,62 @@ export async function exportFieldMappingTwoPagePdfSheet(
     currY: number,
     title: string,
     val: string,
-    h = Math.round(34 * scale)
+    minH = Math.round(30 * scale)
   ): number => {
+    const labelColW = Math.round(Math.min(260 * scale, p2ContentW * 0.28));
+    const valColW = p2ContentW - labelColW;
+    const padX = Math.round(10 * scale);
+    const padY = Math.round(7 * scale);
+    const lineH = Math.round(14 * scale);
+
+    targetCtx.font = `bold ${Math.round(10.5 * scale)}px Arial, sans-serif`;
+    const titleLines = wrapCanvasText(targetCtx, title, labelColW - padX * 2);
+    targetCtx.font = `${Math.round(10 * scale)}px Arial, sans-serif`;
+    const valLines = wrapCanvasText(targetCtx, val, valColW - padX * 2);
+
+    const maxLines = Math.max(titleLines.length, valLines.length);
+    const h = Math.max(minH, maxLines * lineH + padY * 2);
+
+    targetCtx.fillStyle = '#f8fafc';
+    targetCtx.fillRect(margin + innerPad, currY, labelColW, h);
+    targetCtx.fillStyle = '#ffffff';
+    targetCtx.fillRect(margin + innerPad + labelColW, currY, valColW, h);
+
+    targetCtx.strokeStyle = '#0f172a';
+    targetCtx.lineWidth = Math.round(1.1 * scale);
     targetCtx.strokeRect(margin + innerPad, currY, p2ContentW, h);
     targetCtx.beginPath();
-    targetCtx.moveTo(margin + innerPad + Math.round(270 * scale), currY);
-    targetCtx.lineTo(margin + innerPad + Math.round(270 * scale), currY + h);
+    targetCtx.moveTo(margin + innerPad + labelColW, currY);
+    targetCtx.lineTo(margin + innerPad + labelColW, currY + h);
     targetCtx.stroke();
+
     targetCtx.fillStyle = '#0f172a';
-    targetCtx.font = `bold ${Math.round(11.5 * scale)}px Arial, sans-serif`;
     targetCtx.textAlign = 'left';
-    targetCtx.fillText(title, margin + innerPad + 12 * scale, currY + Math.round(h * 0.62));
-    targetCtx.font = `${Math.round(11 * scale)}px Arial, sans-serif`;
-    targetCtx.fillText(val.slice(0, 138), margin + innerPad + Math.round(282 * scale), currY + Math.round(h * 0.62));
+    targetCtx.textBaseline = 'middle';
+
+    targetCtx.font = `bold ${Math.round(10.5 * scale)}px Arial, sans-serif`;
+    const titleStartY = currY + h / 2 - ((titleLines.length - 1) * lineH) / 2;
+    targetCtx.save();
+    targetCtx.beginPath();
+    targetCtx.rect(margin + innerPad + 2, currY + 2, labelColW - 4, h - 4);
+    targetCtx.clip();
+    titleLines.forEach((ln, idx) => {
+      targetCtx.fillText(ln, margin + innerPad + padX, titleStartY + idx * lineH);
+    });
+    targetCtx.restore();
+
+    targetCtx.font = `${Math.round(10 * scale)}px Arial, sans-serif`;
+    const valStartY = currY + h / 2 - ((valLines.length - 1) * lineH) / 2;
+    targetCtx.save();
+    targetCtx.beginPath();
+    targetCtx.rect(margin + innerPad + labelColW + 2, currY + 2, valColW - 4, h - 4);
+    targetCtx.clip();
+    valLines.forEach((ln, idx) => {
+      targetCtx.fillText(ln, margin + innerPad + labelColW + padX, valStartY + idx * lineH);
+    });
+    targetCtx.restore();
+    targetCtx.textBaseline = 'alphabetic';
+
     return currY + h;
   };
 
@@ -9381,27 +9665,46 @@ export async function exportFieldMappingTwoPagePdfSheet(
     const srfVal = round.qSystem?.srf ?? 1.0;
 
     const iSysPdfRes = selClass.iSystem && round.iSystem ? calculateISystem(round.iSystem) : null;
-    const qRowH = Math.round((iSysPdfRes?.isComplete ? 62 : 42) * scale);
+    const classLineH = Math.round(15 * scale);
+    const classMaxW = p2ContentW - Math.round(24 * scale);
+    ctx2.font = `bold ${Math.round(10.5 * scale)}px Arial, sans-serif`;
+    const classLines: string[] = [
+      ...wrapCanvasText(
+        ctx2,
+        `Q-System: ${selClass.q ? `RQD=${rqdVal}%, Jn=${jnVal}, Jr=${jrVal}, Ja=${jaVal}, Jw=${jwVal}, SRF=${srfVal}  =>  Q = ${qValue} (${rockClass})` : 'Not Selected'}`,
+        classMaxW
+      ),
+      ...wrapCanvasText(
+        ctx2,
+        `RMR89: ${selClass.rmr ? `${totalRmr} (${rmrClass})` : 'N/A'}   |   Hoek-Brown GSI: ${selClass.gsi ? `${round.gsiValue ?? 60} (${round.rockMassStructuralType || 'Interlocking'} / ${round.surfaceQualityType || 'Good'})` : 'N/A'}`,
+        classMaxW
+      ),
+      ...(iSysPdfRes?.isComplete
+        ? wrapCanvasText(
+            ctx2,
+            `I-System (2021): (I)=${iSysPdfRes.iValue}% (${iSysPdfRes.iClassId}) | Ai=${iSysPdfRes.ai?.toFixed(2)} Ci=${iSysPdfRes.ci?.toFixed(2)} Hi=${iSysPdfRes.hi?.toFixed(2)} Pi=${iSysPdfRes.pi?.toFixed(2)} Si=${iSysPdfRes.si?.toFixed(2)} DFi=${iSysPdfRes.dfi?.toFixed(2)} ETi=${iSysPdfRes.eti?.toFixed(2)}`,
+            classMaxW
+          )
+        : []),
+    ];
+    const qRowH = Math.max(Math.round(42 * scale), classLines.length * classLineH + Math.round(14 * scale));
+    ctx2.fillStyle = '#ffffff';
+    ctx2.fillRect(margin + innerPad, y2, p2ContentW, qRowH);
     ctx2.strokeRect(margin + innerPad, y2, p2ContentW, qRowH);
+    ctx2.fillStyle = '#0f172a';
     ctx2.textAlign = 'left';
-    ctx2.font = `bold ${Math.round(11.5 * scale)}px Arial, sans-serif`;
-    ctx2.fillText(
-      `Q-System: ${selClass.q ? `RQD=${rqdVal}%, Jn=${jnVal}, Jr=${jrVal}, Ja=${jaVal}, Jw=${jwVal}, SRF=${srfVal}  =>  Q = ${qValue} (${rockClass})` : 'Not Selected'}`,
-      margin + innerPad + 12 * scale,
-      y2 + Math.round((iSysPdfRes?.isComplete ? 18 : qRowH * 0.38))
-    );
-    ctx2.fillText(
-      `RMR89: ${selClass.rmr ? `${totalRmr} (${rmrClass})` : 'N/A'}   |   Hoek-Brown GSI: ${selClass.gsi ? `${round.gsiValue ?? 60} (${round.rockMassStructuralType || 'Interlocking'} / ${round.surfaceQualityType || 'Good'})` : 'N/A'}`,
-      margin + innerPad + 12 * scale,
-      y2 + Math.round((iSysPdfRes?.isComplete ? 36 : qRowH * 0.78))
-    );
-    if (iSysPdfRes?.isComplete) {
-      ctx2.fillText(
-        `I-System (2021): (I)=${iSysPdfRes.iValue}% (${iSysPdfRes.iClassId}) | Ai=${iSysPdfRes.ai?.toFixed(2)} Ci=${iSysPdfRes.ci?.toFixed(2)} Hi=${iSysPdfRes.hi?.toFixed(2)} Pi=${iSysPdfRes.pi?.toFixed(2)} Si=${iSysPdfRes.si?.toFixed(2)} DFi=${iSysPdfRes.dfi?.toFixed(2)} ETi=${iSysPdfRes.eti?.toFixed(2)}`,
-        margin + innerPad + 12 * scale,
-        y2 + Math.round(54 * scale)
-      );
-    }
+    ctx2.textBaseline = 'middle';
+    ctx2.font = `bold ${Math.round(10.5 * scale)}px Arial, sans-serif`;
+    const clsStartY = y2 + qRowH / 2 - ((classLines.length - 1) * classLineH) / 2;
+    ctx2.save();
+    ctx2.beginPath();
+    ctx2.rect(margin + innerPad + 2, y2 + 2, p2ContentW - 4, qRowH - 4);
+    ctx2.clip();
+    classLines.forEach((ln, idx) => {
+      ctx2.fillText(ln, margin + innerPad + 12 * scale, clsStartY + idx * classLineH);
+    });
+    ctx2.restore();
+    ctx2.textBaseline = 'alphabetic';
     y2 += qRowH;
   }
 
@@ -9468,12 +9771,16 @@ export async function exportFieldMappingTwoPagePdfSheet(
     }
   }
 
-  // Geological Description Box
+  // Geological Description Box (newline-preserving wrap + clipped bounds)
   const descText = round.geologicalDescription || generateProfessionalGeologicalDescription(round, location);
   const availDescSpace = Math.max(Math.round(70 * scale), yBottom - y2 - Math.round(84 * scale));
-  const descBoxH = Math.min(Math.round((isLandscape ? 160 : 104) * scale), availDescSpace);
+  const descBoxH = Math.min(Math.round((isLandscape ? 160 : 112) * scale), availDescSpace);
+  ctx2.fillStyle = '#ffffff';
+  ctx2.fillRect(margin + innerPad, y2, p2ContentW, descBoxH);
   ctx2.strokeRect(margin + innerPad, y2, p2ContentW, descBoxH);
-  ctx2.font = `bold ${Math.round(12 * scale)}px Arial, sans-serif`;
+  ctx2.fillStyle = '#0f172a';
+  ctx2.textAlign = 'left';
+  ctx2.font = `bold ${Math.round(11 * scale)}px Arial, sans-serif`;
   ctx2.fillText(
     isSurface
       ? 'Overall Geological, Lithology, Discontinuity & Stability Description:'
@@ -9481,25 +9788,20 @@ export async function exportFieldMappingTwoPagePdfSheet(
     margin + innerPad + 12 * scale,
     y2 + 18 * scale
   );
-  ctx2.font = `${Math.round(11 * scale)}px Arial, sans-serif`;
-
-  const words = descText.replace(/\n+/g, ' ').split(' ');
-  let descLine = '';
-  let ly = y2 + 36 * scale;
-  const maxDescLineW = p2ContentW - 24 * scale;
-  for (const w of words) {
-    if (ctx2.measureText(descLine + w).width > maxDescLineW) {
-      ctx2.fillText(descLine, margin + innerPad + 12 * scale, ly);
-      descLine = w + ' ';
-      ly += 16 * scale;
-      if (ly > y2 + descBoxH - 12 * scale) break;
-    } else {
-      descLine += w + ' ';
-    }
+  ctx2.font = `${Math.round(10 * scale)}px Arial, sans-serif`;
+  const descLines = wrapCanvasText(ctx2, descText, p2ContentW - 24 * scale);
+  let ly = y2 + 34 * scale;
+  const descLineH = Math.round(14.5 * scale);
+  ctx2.save();
+  ctx2.beginPath();
+  ctx2.rect(margin + innerPad + 4, y2 + 22 * scale, p2ContentW - 8, descBoxH - 26 * scale);
+  ctx2.clip();
+  for (const dl of descLines) {
+    if (ly > y2 + descBoxH - 8 * scale) break;
+    ctx2.fillText(dl, margin + innerPad + 12 * scale, ly);
+    ly += descLineH;
   }
-  if (descLine && ly <= y2 + descBoxH - 12 * scale) {
-    ctx2.fillText(descLine, margin + innerPad + 12 * scale, ly);
-  }
+  ctx2.restore();
   y2 += descBoxH;
 
   const pdfPages: HTMLCanvasElement[] = [page1, page2];
@@ -9761,56 +10063,88 @@ export async function exportFieldMappingTwoPagePdfSheet(
       { label: 'Wedge / Block ID', pct: 0.22 },
       { label: 'Controlling Sets & Mode', pct: 0.30 },
       { label: 'Apex / Weight', pct: 0.18 },
-      { label: 'FoS Before', pct: 0.14 },
-      { label: 'FoS After Support', pct: 0.16 },
+      { label: 'FoS Before', pct: 0.12 },
+      { label: 'FoS After Support', pct: 0.18 },
     ];
     const kbHeaderH = Math.round(26 * scale);
     fCtx.fillStyle = '#f8fafc';
     fCtx.fillRect(margin + innerPad, fy, p2ContentW, kbHeaderH);
     fCtx.strokeRect(margin + innerPad, fy, p2ContentW, kbHeaderH);
     fCtx.fillStyle = '#0f172a';
-    fCtx.font = `bold ${Math.round(11 * scale)}px Arial, sans-serif`;
+    fCtx.textAlign = 'center';
+    fCtx.textBaseline = 'middle';
+    fCtx.font = `bold ${Math.round(10.5 * scale)}px Arial, sans-serif`;
     let kx = margin + innerPad;
-    kbCols.forEach((c) => {
+    kbCols.forEach((c, cIdx) => {
       const cw = p2ContentW * c.pct;
-      fCtx.fillText(c.label, kx + cw / 2, fy + Math.round(kbHeaderH * 0.65));
+      if (cIdx > 0) {
+        fCtx.beginPath();
+        fCtx.moveTo(kx, fy);
+        fCtx.lineTo(kx, fy + kbHeaderH);
+        fCtx.stroke();
+      }
+      fCtx.fillText(c.label, kx + cw / 2, fy + kbHeaderH / 2, cw - 6 * scale);
       kx += cw;
     });
     fy += kbHeaderH;
 
-    const kbRowH = Math.round(28 * scale);
+    const kbBaseRowH = Math.round(26 * scale);
+    const kbLineH = Math.round(13 * scale);
     if (femDemSummary.keyBlocks.length === 0) {
-      fCtx.strokeRect(margin + innerPad, fy, p2ContentW, kbRowH);
-      fCtx.font = `italic ${Math.round(11 * scale)}px Arial, sans-serif`;
+      fCtx.strokeRect(margin + innerPad, fy, p2ContentW, kbBaseRowH);
+      fCtx.font = `italic ${Math.round(10.5 * scale)}px Arial, sans-serif`;
       fCtx.fillText(
         'No multi-set wedge intersections formed — rock mass governed by continuum FEM response.',
         W / 2,
-        fy + Math.round(kbRowH * 0.65)
+        fy + kbBaseRowH / 2,
+        p2ContentW - 16 * scale
       );
     } else {
-      femDemSummary.keyBlocks.slice(0, 12).forEach((b, idx) => {
-        if (fy + kbRowH > yBottom) return;
-        fCtx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#fcfcfd';
-        fCtx.fillRect(margin + innerPad, fy, p2ContentW, kbRowH);
-        fCtx.strokeRect(margin + innerPad, fy, p2ContentW, kbRowH);
-        fCtx.fillStyle = '#0f172a';
-        fCtx.font = `${Math.round(10.5 * scale)}px Arial, sans-serif`;
+      fCtx.font = `${Math.round(9.5 * scale)}px Arial, sans-serif`;
+      femDemSummary.keyBlocks.slice(0, 14).forEach((b, idx) => {
         const vals = [
           b.label,
-          `${b.controllingSets.join(' x ')} (${b.failureMode})`,
+          `${b.controllingSets.join(' × ')} (${b.failureMode})`,
           `${b.apexDepthMeters.toFixed(2)} m / ${b.weightKnPerM.toFixed(0)} kN/m`,
           b.fosBefore.toFixed(2),
           `${b.fosAfter.toFixed(2)} (${b.statusAfter})`,
         ];
+        const wrappedCells = vals.map((v, cIdx) =>
+          wrapCanvasText(fCtx, v, p2ContentW * kbCols[cIdx].pct - Math.round(10 * scale)).slice(0, 2)
+        );
+        const maxLines = Math.max(1, ...wrappedCells.map((wl) => wl.length));
+        const rH = Math.max(kbBaseRowH, maxLines * kbLineH + Math.round(10 * scale));
+        if (fy + rH > yBottom) return;
+
+        fCtx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+        fCtx.fillRect(margin + innerPad, fy, p2ContentW, rH);
+        fCtx.strokeRect(margin + innerPad, fy, p2ContentW, rH);
+        fCtx.fillStyle = '#0f172a';
         let rx = margin + innerPad;
-        vals.forEach((v, cIdx) => {
+        wrappedCells.forEach((lines, cIdx) => {
           const cw = p2ContentW * kbCols[cIdx].pct;
-          fCtx.fillText(v.slice(0, 36), rx + cw / 2, fy + Math.round(kbRowH * 0.65));
+          if (cIdx > 0) {
+            fCtx.beginPath();
+            fCtx.moveTo(rx, fy);
+            fCtx.lineTo(rx, fy + rH);
+            fCtx.stroke();
+          }
+          fCtx.save();
+          fCtx.beginPath();
+          fCtx.rect(rx + 2, fy + 2, cw - 4, rH - 4);
+          fCtx.clip();
+          fCtx.font = `${cIdx === 0 ? 'bold ' : ''}${Math.round(9.5 * scale)}px Arial, sans-serif`;
+          const startY = fy + rH / 2 - ((lines.length - 1) * kbLineH) / 2;
+          lines.forEach((ln, li) => {
+            fCtx.fillText(ln, rx + cw / 2, startY + li * kbLineH);
+          });
+          fCtx.restore();
           rx += cw;
         });
-        fy += kbRowH;
+        fy += rH;
       });
     }
+    fCtx.textBaseline = 'alphabetic';
 
     pdfPages.push(femPage);
   }

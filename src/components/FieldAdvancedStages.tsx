@@ -71,6 +71,8 @@ import {
   getQStandardClassFromValue,
   buildRmr89SupportConfig,
   buildBartonQSystemSupportConfig,
+  isWallIncludedSupportScope,
+  normalizeSupportSystemConfig,
 } from '../engine/fieldMappingEngine';
 import { triggerSafeTextDownload } from '../engine/safeDownload';
 import {
@@ -2870,7 +2872,7 @@ export const FieldRockMassClassificationsStage: React.FC<{
         iSystem: nextSys === 'i_system' ? true : prevSel.iSystem,
         primarySystem: nextSys,
       };
-      const withSys: FieldExcavationRound = {
+      return {
         ...r,
         selectedClassifications: nextSel,
         qSystem: {
@@ -2878,7 +2880,6 @@ export const FieldRockMassClassificationsStage: React.FC<{
           nmtModeEnabled: nextSys === 'nmt',
         },
       };
-      return applyAutoSupportForSystem(withSys, nextSys, true);
     });
     if (nextSys === 'nmt' || nextSys === 'q') setActiveTab('q');
     else if (nextSys === 'rmr') setActiveTab('rmr');
@@ -2886,70 +2887,23 @@ export const FieldRockMassClassificationsStage: React.FC<{
   };
 
   const updateRoundQParam = (key: keyof FieldExcavationRound['qSystem'], val: number | null) => {
-    onUpdateRound((r) => {
-      const nextQ = {
+    onUpdateRound((r) => ({
+      ...r,
+      qSystem: {
         ...r.qSystem,
         [key]: val,
-      };
-      const qCalc = computeFieldQValue(nextQ);
-      const currSup = r.supportSystem || createDefaultSupportSystem();
-      const activeBasis =
-        r.qSystem?.nmtModeEnabled || currSup.supportBasis === 'nmt'
-          ? 'nmt'
-          : primarySystem === 'q' || currSup.supportBasis === 'q'
-          ? 'q'
-          : null;
-      const updated: FieldExcavationRound = {
-        ...r,
-        qSystem: nextQ,
-      };
-      if (activeBasis && !currSup.userConfiguredSupport && qCalc.qValue !== null) {
-        return applyAutoSupportForSystem(updated, activeBasis, false);
-      }
-      return updated;
-    });
+      },
+    }));
   };
 
   const updateRoundISystem = (next: ISystemInput) => {
     const res = calculateISystem(next);
-    const rx = buildISystemSupportPrescription(next, res, {
-      isVerticalShaft: isVerticalShaftClass,
-    });
     onUpdateRound((r) => {
       const prevSel = r.selectedClassifications || { q: true, rmr: true, gsi: true };
       const nextSel =
         res.isComplete && r.selectedClassifications?.iSystem === undefined
           ? { ...prevSel, iSystem: true }
           : prevSel;
-      const currSup = r.supportSystem || createDefaultSupportSystem();
-      const shouldSyncSupport =
-        rx !== null &&
-        (currSup.supportBasis === 'i_system' ||
-          prevSel.primarySystem === 'i_system' ||
-          (!currSup.userConfiguredSupport &&
-            ((nextSel.iSystem && !nextSel.q && !nextSel.rmr) ||
-              activeTab === 'i_system' ||
-              simpleSurfaceTab === 'i_system')));
-
-      if (shouldSyncSupport && rx) {
-        const nextSupport = applyISystemPrescriptionToSupportConfig(currSup, rx, false);
-        const updatedRound: FieldExcavationRound = {
-          ...r,
-          iSystem: next,
-          iSystemValue: res.iValue,
-          iSystemClass: res.iClassId ?? undefined,
-          selectedClassifications: { ...nextSel, primarySystem: 'i_system' },
-          pullLengthMeters: rx.pullLengthM,
-          supportSystem: nextSupport,
-        };
-        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
-          nextSupport,
-          updatedRound,
-          activeLocation
-        );
-        return updatedRound;
-      }
-
       return {
         ...r,
         iSystem: next,
@@ -2966,8 +2920,11 @@ export const FieldRockMassClassificationsStage: React.FC<{
     });
     if (!rx) return;
     onUpdateRound((r) => {
-      const curr = r.supportSystem || createDefaultSupportSystem();
-      const nextSupport = applyISystemPrescriptionToSupportConfig(curr, rx, false);
+      const curr = normalizeSupportSystemConfig(r.supportSystem);
+      const nextSupport = normalizeSupportSystemConfig({
+        ...applyISystemPrescriptionToSupportConfig(curr, rx, true),
+        userConfiguredSupport: true,
+      });
       const nextSel = {
         ...(r.selectedClassifications || { q: true, rmr: true, gsi: true }),
         iSystem: true,
@@ -2996,7 +2953,6 @@ export const FieldRockMassClassificationsStage: React.FC<{
       ? 'i_system'
       : primarySystem;
     onUpdateRound((r) => {
-      const curr = r.supportSystem || createDefaultSupportSystem();
       const prevSel = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
       const nextSel: FieldExcavationRound['selectedClassifications'] = {
         ...prevSel,
@@ -3005,19 +2961,11 @@ export const FieldRockMassClassificationsStage: React.FC<{
         iSystem: targetBasis === 'i_system' ? true : prevSel.iSystem,
         primarySystem: targetBasis,
       };
-      const baseRound: FieldExcavationRound = {
+      return {
         ...r,
         surfaceSkipRockClassification: false,
         selectedClassifications: nextSel,
       };
-      if (!curr.userConfiguredSupport || (viewingISystemTab && curr.supportBasis !== 'i_system')) {
-        return applyAutoSupportForSystem(
-          baseRound,
-          targetBasis,
-          viewingISystemTab && curr.supportBasis !== 'i_system'
-        );
-      }
-      return baseRound;
     });
     onContinueToSupport();
   };
@@ -3026,21 +2974,12 @@ export const FieldRockMassClassificationsStage: React.FC<{
     onUpdateRound((r) => {
       const nextSys = { ...r.rmrSystem, ...patch };
       const res = computeFieldRmrValue(nextSys);
-      const currSup = r.supportSystem || createDefaultSupportSystem();
-      const isRmrActive =
-        primarySystem === 'rmr' ||
-        currSup.supportBasis === 'rmr' ||
-        activeTab === 'rmr';
-      const updated: FieldExcavationRound = {
+      return {
         ...r,
         rmrSystem: nextSys,
         rmrTotal: res.totalRmr,
         rmrRockClass: res.rmrClass,
       };
-      if (isRmrActive && !currSup.userConfiguredSupport && res.totalRmr !== null) {
-        return applyAutoSupportForSystem(updated, 'rmr', false);
-      }
-      return updated;
     });
   };
 
@@ -4731,7 +4670,8 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
   pullLengthM?: number;
   compact?: boolean;
   compactForReport?: boolean;
-}> = ({ svgId, location, round, support, compact = false, compactForReport = false }) => {
+}> = ({ svgId, location, round, support: rawSupport, compact = false, compactForReport = false }) => {
+  const support = useMemo(() => normalizeSupportSystemConfig(rawSupport), [rawSupport]);
   const isCompact = compact || compactForReport;
   const surf = useMemo(() => getLocationSurfaceConfig(location), [location]);
   const W = Math.max(1.5, surf.tunnelW || location.widthM || 8);
@@ -4741,8 +4681,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
     round?.undergroundSubMode === 'vertical_shaft';
 
   const preSupportActive = Boolean(
-    support.protectionSupportEnabled ||
-      support.forepolingEnabled ||
+    support.forepolingEnabled ||
       support.pipeRoofingEnabled ||
       support.groutingEnabled
   );
@@ -4799,7 +4738,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       const spacingM = Math.max(0.6, support.rockBoltInPlaneSpacingM || 1.5);
       const boltLenM = Math.max(1.5, support.rockBoltLengthM || 4.0);
       const boltLenPx = Math.min(44, Math.max(20, boltLenM * pxPerMeter * 0.52));
-      const fullRing = support.rockBoltScope === 'crown_and_wall' || !isHalfShaft;
+      const fullRing = isWallIncludedSupportScope(support.rockBoltScope) || !isHalfShaft;
       const arcM = fullRing ? shaftPerimM : shaftPerimM * 0.5;
       const count = Math.max(4, Math.min(24, Math.round(arcM / spacingM)));
       const list: {
@@ -4916,7 +4855,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       shaftRightCallouts.push({
         key: 'shaft-sc',
         title: `SHOTCRETE (${support.shotcreteType || 'SFRS'})`,
-        detail: `Ring ${support.shotcreteCrownThicknessMm || 100}mm${support.shotcreteScope === 'crown_and_wall' ? ` / ${support.shotcreteWallThicknessMm || 75}mm` : ''}`,
+        detail: `Ring ${support.shotcreteCrownThicknessMm || 100}mm${isWallIncludedSupportScope(support.shotcreteScope) ? ` / ${support.shotcreteWallThicknessMm || 75}mm` : ''}`,
         color: '#0f172a',
         targetX: cxShaft + (rShaftPx + shotcreteThickPx) * Math.sin(ang),
         targetY: cyShaft - (rShaftPx + shotcreteThickPx) * Math.cos(ang),
@@ -4985,7 +4924,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       shaftSupportsList.push({
         label: 'Radial Shaft Pattern Bolts',
         text: `${support.rockBoltType || '25mm SN Dowel'}, L=${support.rockBoltLengthM || 4.0}m @ ${support.rockBoltInPlaneSpacingM || 1.5}m (circumf.) × ${support.rockBoltLongitudinalSpacingM || 1.5}m (ring) (${
-          support.rockBoltScope === 'crown_and_wall' ? 'Full 360° Ring' : 'Active Quads'
+          isWallIncludedSupportScope(support.rockBoltScope) ? 'Full 360° Ring' : 'Active Quads'
         })`,
         fill: '#1d4ed8',
         symbol: 'bolts',
@@ -4995,7 +4934,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       shaftSupportsList.push({
         label: 'Shotcrete Shaft Ring',
         text: `${support.shotcreteType || 'SFRS'} — Primary Ring: ${support.shotcreteCrownThicknessMm || 100}mm${
-          support.shotcreteScope === 'crown_and_wall'
+          isWallIncludedSupportScope(support.shotcreteScope)
             ? `, Lower/Median: ${support.shotcreteWallThicknessMm || 75}mm (Full 360° Ring)`
             : ' (Active Quads)'
         }`,
@@ -5007,7 +4946,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       shaftSupportsList.push({
         label: 'Shaft Wall Wire Mesh',
         text: `${support.wireMeshType || 'Welded Wire Mesh'} (${
-          support.wireMeshScope === 'crown_and_wall' ? 'Full 360° Shaft Wall Ring' : 'Active Quads'
+          isWallIncludedSupportScope(support.wireMeshScope) ? 'Full 360° Shaft Wall Ring' : 'Active Quads'
         })`,
         fill: '#0f766e',
         symbol: 'mesh',
@@ -5720,12 +5659,12 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
     if (!support.shotcreteEnabled) return null;
     const crownOffPx = shotcreteCrownOffPx;
     const wallOffPx =
-      support.shotcreteScope === 'crown_and_wall'
+      isWallIncludedSupportScope(support.shotcreteScope)
         ? Math.max(6, Math.min(22, (support.shotcreteWallThicknessMm || 100) * 0.09))
         : 0;
 
     const filtered = profilePts.filter(
-      (p) => support.shotcreteScope === 'crown_and_wall' || p.isCrown
+      (p) => isWallIncludedSupportScope(support.shotcreteScope) || p.isCrown
     );
     if (filtered.length < 2) return null;
     const outer = filtered.map((p) => {
@@ -5745,7 +5684,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
   const wireMeshPathD = useMemo(() => {
     if (!support.wireMeshEnabled) return '';
     const filtered = profilePts.filter(
-      (p) => support.wireMeshScope === 'crown_and_wall' || p.isCrown
+      (p) => isWallIncludedSupportScope(support.wireMeshScope) || p.isCrown
     );
     if (filtered.length < 2) return '';
     return filtered
@@ -5757,14 +5696,14 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       .join(' ');
   }, [support.wireMeshEnabled, support.wireMeshScope, profilePts]);
 
-  // Systematic Rock Bolts along perimeter based on spacing
+  // Systematic Rock Bolts along perimeter based on symmetric metric arc spacing
   const systematicBolts = useMemo(() => {
     if (!support.rockBoltsEnabled) return [];
     const boltLenM = Math.max(1.5, support.rockBoltLengthM || 4.0);
     const boltLenPx = Math.min(62, Math.max(24, boltLenM * scale * 0.82));
     const spacingM = Math.max(0.6, support.rockBoltInPlaneSpacingM || 1.5);
     const filtered = profilePts.filter(
-      (p) => support.rockBoltScope === 'crown_and_wall' || p.isCrown
+      (p) => isWallIncludedSupportScope(support.rockBoltScope) || p.isCrown
     );
     if (filtered.length < 2) return [];
 
@@ -5777,7 +5716,8 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       cumM.push(cumM[i - 1] + dPx / scale);
     }
     const totalM = cumM[cumM.length - 1];
-    const count = Math.max(2, Math.min(18, Math.floor(totalM / spacingM)));
+    if (totalM <= 0.01) return [];
+    const count = Math.max(2, Math.min(20, Math.round(totalM / spacingM)));
     const bolts: {
       x0: number;
       y0: number;
@@ -5787,19 +5727,26 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       ny: number;
     }[] = [];
 
-    for (let b = 0; b <= count; b++) {
-      const targetM = (b / count) * totalM;
-      if (targetM < 0.35 || targetM > totalM - 0.35) continue;
+    for (let b = 0; b < count; b++) {
+      const targetM = ((b + 0.5) / count) * totalM;
       let seg = 0;
       while (seg < cumM.length - 2 && cumM[seg + 1] < targetM) seg++;
-      const p = filtered[seg];
+      const p0 = filtered[seg];
+      const p1 = filtered[Math.min(filtered.length - 1, seg + 1)];
+      const segLen = Math.max(1e-6, cumM[Math.min(cumM.length - 1, seg + 1)] - cumM[seg]);
+      const t = Math.max(0, Math.min(1, (targetM - cumM[seg]) / segLen));
+      const px = p0.x + (p1.x - p0.x) * t;
+      const py = p0.y + (p1.y - p0.y) * t;
+      const nLen = Math.hypot(p0.nx + (p1.nx - p0.nx) * t, p0.ny + (p1.ny - p0.ny) * t) || 1;
+      const nx = (p0.nx + (p1.nx - p0.nx) * t) / nLen;
+      const ny = (p0.ny + (p1.ny - p0.ny) * t) / nLen;
       bolts.push({
-        x0: p.x,
-        y0: p.y,
-        x1: p.x + p.nx * boltLenPx,
-        y1: p.y + p.ny * boltLenPx,
-        nx: p.nx,
-        ny: p.ny,
+        x0: px,
+        y0: py,
+        x1: px + nx * boltLenPx,
+        y1: py + ny * boltLenPx,
+        nx,
+        ny,
       });
     }
     return bolts;
@@ -6033,7 +5980,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         key: 'co-shotcrete',
         title: `SHOTCRETE (${support.shotcreteType || 'SFRS'})`,
         detail: `Crn ${support.shotcreteCrownThicknessMm || 100}mm${
-          support.shotcreteScope === 'crown_and_wall'
+          isWallIncludedSupportScope(support.shotcreteScope)
             ? ` / Wall ${support.shotcreteWallThicknessMm || 75}mm`
             : ' (Crown)'
         }`,
@@ -6045,7 +5992,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
   }
   if (support.wireMeshEnabled && wireMeshPathD) {
     const wmPts = profilePts.filter(
-      (p) => support.wireMeshScope === 'crown_and_wall' || p.isCrown
+      (p) => isWallIncludedSupportScope(support.wireMeshScope) || p.isCrown
     );
     const pWm = wmPts[Math.min(wmPts.length - 1, Math.floor(wmPts.length * 0.82))];
     if (pWm) {
@@ -6053,7 +6000,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
         key: 'co-wiremesh',
         title: 'WIRE MESH',
         detail: `${(support.wireMeshType || 'Welded Mesh').slice(0, 18)} (${
-          support.wireMeshScope === 'crown_and_wall' ? 'C+W' : 'Crown'
+          isWallIncludedSupportScope(support.wireMeshScope) ? 'C+W' : 'Crown'
         })`,
         color: '#0f766e',
         targetX: pWm.x - pWm.nx * 5,
@@ -6127,7 +6074,11 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       list.push({
         label: 'Rock Bolts',
         text: `${support.rockBoltType || '25mm SN Dowel'}, L=${support.rockBoltLengthM || 4.0}m @ ${support.rockBoltInPlaneSpacingM || 1.5}m × ${support.rockBoltLongitudinalSpacingM || 1.5}m (${
-          support.rockBoltScope === 'crown_and_wall' ? 'Crown+Wall' : 'Crown Only'
+          support.rockBoltScope === 'full'
+            ? 'Full Ring'
+            : isWallIncludedSupportScope(support.rockBoltScope)
+            ? 'Crown+Wall'
+            : 'Crown Only'
         })`,
         fill: '#1d4ed8',
         symbol: 'bolts',
@@ -6138,8 +6089,10 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       list.push({
         label: 'Shotcrete',
         text: `${support.shotcreteType || 'SFRS'} — Crown: ${support.shotcreteCrownThicknessMm || 100}mm${
-          support.shotcreteScope === 'crown_and_wall'
-            ? `, Wall: ${support.shotcreteWallThicknessMm || 75}mm`
+          isWallIncludedSupportScope(support.shotcreteScope)
+            ? `, Wall: ${support.shotcreteWallThicknessMm || 75}mm${
+                support.shotcreteScope === 'full' ? ' (Full Ring)' : ''
+              }`
             : ' (Crown Only)'
         }`,
         fill: '#0f172a',
@@ -6151,7 +6104,11 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
       list.push({
         label: 'Wire Mesh',
         text: `${support.wireMeshType || 'Welded Wire Mesh'} (${
-          support.wireMeshScope === 'crown_and_wall' ? 'Crown+Wall' : 'Crown Only'
+          support.wireMeshScope === 'full'
+            ? 'Full Ring'
+            : isWallIncludedSupportScope(support.wireMeshScope)
+            ? 'Crown+Wall'
+            : 'Crown Only'
         })`,
         fill: '#0f766e',
         symbol: 'mesh',
@@ -6494,7 +6451,7 @@ export const FieldSupportSystem2DDrawingSvg: React.FC<{
           {profilePts
             .filter(
               (p, idx) =>
-                idx % 3 === 0 && (support.wireMeshScope === 'crown_and_wall' || p.isCrown)
+                idx % 3 === 0 && (isWallIncludedSupportScope(support.wireMeshScope) || p.isCrown)
             )
             .map((p, idx) => (
               <rect
@@ -6685,13 +6642,7 @@ export const FieldSupportSystemStage: React.FC<{
   onContinueToSurvey,
 }) => {
   const support = useMemo(
-    () => ({
-      ...createDefaultSupportSystem(),
-      ...(activeRound.supportSystem || {}),
-      spotBolts: Array.isArray(activeRound.supportSystem?.spotBolts)
-        ? activeRound.supportSystem.spotBolts
-        : [],
-    }),
+    () => normalizeSupportSystemConfig(activeRound.supportSystem),
     [activeRound.supportSystem]
   );
   const spot3DSvgRef = useRef<SVGSVGElement | null>(null);
@@ -6848,140 +6799,107 @@ export const FieldSupportSystemStage: React.FC<{
   };
 
   const handleSelectSupportBasis = (basis: 'q' | 'rmr' | 'q_rmr' | 'nmt' | 'i_system') => {
-    if (basis === 'nmt') {
-      onUpdateRound((r) => {
-        const curr = r.supportSystem || createDefaultSupportSystem();
-        const prevSel = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
-        const qCalc = computeFieldQValue(r.qSystem);
-        const nextSupport =
-          qCalc.qValue !== null
-            ? buildBartonQSystemSupportConfig(curr, {
-                qValue: qCalc.qValue,
-                spanM: activeLocation.widthM || 8,
-                esr: r.qSystem?.esrValue || 1.0,
-                mode: 'nmt',
-                isVerticalShaft,
-                userConfigured: false,
-              })
-            : {
-                ...curr,
-                supportBasis: 'nmt' as const,
-                userConfiguredSupport: false,
-              };
-        const updatedRound: FieldExcavationRound = {
-          ...r,
-          selectedClassifications: { ...prevSel, q: true, gsi: true, primarySystem: 'nmt' },
-          qSystem: { ...r.qSystem, nmtModeEnabled: true },
-          supportSystem: nextSupport,
-        };
-        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
-          nextSupport,
-          updatedRound,
-          activeLocation
-        );
-        return updatedRound;
-      });
-      return;
-    }
-
-    if (basis === 'i_system') {
-      onUpdateRound((r) => {
-        const curr = r.supportSystem || createDefaultSupportSystem();
-        const nextSel = {
-          ...(r.selectedClassifications || { q: true, rmr: true, gsi: true }),
-          iSystem: true,
-          gsi: true,
-          primarySystem: 'i_system' as const,
-        };
-        if (iSysRx) {
-          const nextSupport = applyISystemPrescriptionToSupportConfig(curr, iSysRx, false);
-          const updatedRound: FieldExcavationRound = {
-            ...r,
-            selectedClassifications: nextSel,
-            qSystem: { ...r.qSystem, nmtModeEnabled: false },
-            pullLengthMeters: iSysRx.pullLengthM,
-            supportSystem: nextSupport,
-          };
-          updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
-            nextSupport,
-            updatedRound,
-            activeLocation
-          );
-          return updatedRound;
-        }
-        return {
-          ...r,
-          selectedClassifications: nextSel,
-          qSystem: { ...r.qSystem, nmtModeEnabled: false },
-          supportSystem: {
-            ...curr,
-            supportBasis: 'i_system',
-            userConfiguredSupport: false,
-          },
-        };
-      });
-      return;
-    }
-
-    if (basis === 'q') {
-      onUpdateRound((r) => {
-        const curr = r.supportSystem || createDefaultSupportSystem();
-        const prevSel = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
-        const qCalc = computeFieldQValue(r.qSystem);
-        const nextSupport =
-          qCalc.qValue !== null
-            ? buildBartonQSystemSupportConfig(curr, {
-                qValue: qCalc.qValue,
-                spanM: activeLocation.widthM || 8,
-                esr: r.qSystem?.esrValue || 1.0,
-                mode: 'q',
-                isVerticalShaft,
-                userConfigured: false,
-              })
-            : {
-                ...curr,
-                supportBasis: 'q' as const,
-                userConfiguredSupport: false,
-              };
-        const updatedRound: FieldExcavationRound = {
-          ...r,
-          selectedClassifications: { ...prevSel, q: true, gsi: true, primarySystem: 'q' },
-          qSystem: { ...r.qSystem, nmtModeEnabled: false },
-          supportSystem: nextSupport,
-        };
-        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
-          nextSupport,
-          updatedRound,
-          activeLocation
-        );
-        return updatedRound;
-      });
-      return;
-    }
-
-    // basis === 'rmr'
+    const nextPrimary = basis === 'q_rmr' ? 'rmr' : basis;
     onUpdateRound((r) => {
-      const curr = r.supportSystem || createDefaultSupportSystem();
+      const curr = normalizeSupportSystemConfig(r.supportSystem);
       const prevSel = r.selectedClassifications || { q: true, rmr: true, gsi: true, iSystem: false };
-      const rmrCalc = computeFieldRmrValue(r.rmrSystem);
-      const nextSupport =
-        rmrCalc.totalRmr !== null
-          ? buildRmr89SupportConfig(curr, {
-              rmrTotal: rmrCalc.totalRmr,
-              isVerticalShaft,
-              userConfigured: false,
-            })
-          : {
-              ...curr,
-              supportBasis: 'rmr' as const,
-              userConfiguredSupport: false,
-            };
-      const updatedRound: FieldExcavationRound = {
+      return {
         ...r,
-        selectedClassifications: { ...prevSel, rmr: true, gsi: true, primarySystem: 'rmr' },
-        qSystem: { ...r.qSystem, nmtModeEnabled: false },
-        supportSystem: nextSupport,
+        selectedClassifications: {
+          ...prevSel,
+          q: nextPrimary === 'q' || nextPrimary === 'nmt' ? true : prevSel.q,
+          rmr: nextPrimary === 'rmr' ? true : prevSel.rmr,
+          iSystem: nextPrimary === 'i_system' ? true : prevSel.iSystem,
+          gsi: true,
+          primarySystem: nextPrimary,
+        },
+        qSystem: {
+          ...r.qSystem,
+          nmtModeEnabled: nextPrimary === 'nmt',
+        },
+        supportSystem: {
+          ...curr,
+          supportBasis: basis,
+        },
       };
+    });
+  };
+
+  const handleLoadRecommendedSupportForBasis = (
+    basis: 'q' | 'rmr' | 'nmt' | 'i_system'
+  ) => {
+    onUpdateRound((r) => {
+      const curr = normalizeSupportSystemConfig(r.supportSystem);
+      if (basis === 'nmt') {
+        const qCalc = computeFieldQValue(r.qSystem);
+        if (qCalc.qValue === null) return r;
+        const nextSupport = normalizeSupportSystemConfig(
+          buildBartonQSystemSupportConfig(curr, {
+            qValue: qCalc.qValue,
+            spanM: activeLocation.widthM || 8,
+            esr: r.qSystem?.esrValue || 1.0,
+            mode: 'nmt',
+            isVerticalShaft,
+            userConfigured: true,
+          })
+        );
+        const updatedRound: FieldExcavationRound = { ...r, supportSystem: nextSupport };
+        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+          nextSupport,
+          updatedRound,
+          activeLocation
+        );
+        return updatedRound;
+      }
+      if (basis === 'i_system') {
+        if (!iSysRx) return r;
+        const nextSupport = normalizeSupportSystemConfig({
+          ...applyISystemPrescriptionToSupportConfig(curr, iSysRx, true),
+          userConfiguredSupport: true,
+        });
+        const updatedRound: FieldExcavationRound = {
+          ...r,
+          pullLengthMeters: iSysRx.pullLengthM,
+          supportSystem: nextSupport,
+        };
+        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+          nextSupport,
+          updatedRound,
+          activeLocation
+        );
+        return updatedRound;
+      }
+      if (basis === 'q') {
+        const qCalc = computeFieldQValue(r.qSystem);
+        if (qCalc.qValue === null) return r;
+        const nextSupport = normalizeSupportSystemConfig(
+          buildBartonQSystemSupportConfig(curr, {
+            qValue: qCalc.qValue,
+            spanM: activeLocation.widthM || 8,
+            esr: r.qSystem?.esrValue || 1.0,
+            mode: 'q',
+            isVerticalShaft,
+            userConfigured: true,
+          })
+        );
+        const updatedRound: FieldExcavationRound = { ...r, supportSystem: nextSupport };
+        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
+          nextSupport,
+          updatedRound,
+          activeLocation
+        );
+        return updatedRound;
+      }
+      const rmrCalc = computeFieldRmrValue(r.rmrSystem);
+      if (rmrCalc.totalRmr === null) return r;
+      const nextSupport = normalizeSupportSystemConfig(
+        buildRmr89SupportConfig(curr, {
+          rmrTotal: rmrCalc.totalRmr,
+          isVerticalShaft,
+          userConfigured: true,
+        })
+      );
+      const updatedRound: FieldExcavationRound = { ...r, supportSystem: nextSupport };
       updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
         nextSupport,
         updatedRound,
@@ -6991,113 +6909,36 @@ export const FieldSupportSystemStage: React.FC<{
     });
   };
 
-  // Auto-populate support system when I-System mode is active and user hasn't manually customized support yet
-  useEffect(() => {
-    if (!isISystemMode || !iSysRx) return;
-    if (support.userConfiguredSupport) return;
-    if (support.supportBasis === 'i_system' && support.supportClass === iSysRx.iClassId) return;
-
+  const handleClearAllSupport = () => {
     onUpdateRound((r) => {
-      const curr = r.supportSystem || createDefaultSupportSystem();
-      if (curr.userConfiguredSupport) return r;
-      if (curr.supportBasis === 'i_system' && curr.supportClass === iSysRx.iClassId) return r;
-      const nextSupport = applyISystemPrescriptionToSupportConfig(curr, iSysRx, false);
-      const updatedRound: FieldExcavationRound = {
+      const blank = normalizeSupportSystemConfig({
+        ...createDefaultSupportSystem(),
+        supportBasis: r.supportSystem?.supportBasis || 'auto',
+        supportClass: '',
+        userConfiguredSupport: true,
+        shotcreteEnabled: false,
+        wireMeshEnabled: false,
+        rockBoltsEnabled: false,
+        rockBoltEnabled: false,
+        latticeGirderEnabled: false,
+        ismbEnabled: false,
+        steelRibType: 'none',
+        spotBoltsEnabled: false,
+        spotBolts: [],
+        protectionSupportEnabled: false,
+        forepolingEnabled: false,
+        pipeRoofingEnabled: false,
+        groutingEnabled: false,
+        soilNailEnabled: false,
+        soilNailsEnabled: false,
+      });
+      return {
         ...r,
-        pullLengthMeters: iSysRx.pullLengthM,
-        supportSystem: nextSupport,
+        supportSystem: blank,
+        rockSupportRecommendation: 'No Support Configured (Unreinforced Excavation)',
       };
-      updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
-        nextSupport,
-        updatedRound,
-        activeLocation
-      );
-      return updatedRound;
     });
-  }, [
-    isISystemMode,
-    iSysRx,
-    support.userConfiguredSupport,
-    support.supportBasis,
-    support.supportClass,
-  ]);
-
-  // Auto-populate strict support prescription for Q-System, RMR89, or NMT when not manually customized
-  useEffect(() => {
-    if (support.userConfiguredSupport) return;
-
-    if (isRmrMode && rmrRes.totalRmr !== null) {
-      const targetClass = getRmrClassFromScore(rmrRes.totalRmr);
-      if (support.supportBasis === 'rmr' && support.supportClass === targetClass) return;
-      onUpdateRound((r) => {
-        const curr = r.supportSystem || createDefaultSupportSystem();
-        if (curr.userConfiguredSupport) return r;
-        const rmrCalc = computeFieldRmrValue(r.rmrSystem);
-        if (rmrCalc.totalRmr === null) return r;
-        const nextSupport = buildRmr89SupportConfig(curr, {
-          rmrTotal: rmrCalc.totalRmr,
-          isVerticalShaft,
-          userConfigured: false,
-        });
-        const updatedRound: FieldExcavationRound = {
-          ...r,
-          supportSystem: nextSupport,
-        };
-        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
-          nextSupport,
-          updatedRound,
-          activeLocation
-        );
-        return updatedRound;
-      });
-      return;
-    }
-
-    if ((isQMode || isNmtMode) && qRes.qValue !== null) {
-      const mode: 'q' | 'nmt' = isNmtMode ? 'nmt' : 'q';
-      const targetClass =
-        mode === 'nmt'
-          ? getNmtRockClassFromQ(qRes.qValue).fullName
-          : getQStandardClassFromValue(qRes.qValue);
-      if (support.supportBasis === mode && support.supportClass === targetClass) return;
-      onUpdateRound((r) => {
-        const curr = r.supportSystem || createDefaultSupportSystem();
-        if (curr.userConfiguredSupport) return r;
-        const qCalc = computeFieldQValue(r.qSystem);
-        if (qCalc.qValue === null) return r;
-        const nextSupport = buildBartonQSystemSupportConfig(curr, {
-          qValue: qCalc.qValue,
-          spanM: activeLocation.widthM || 8,
-          esr: r.qSystem?.esrValue || 1.0,
-          mode,
-          isVerticalShaft,
-          userConfigured: false,
-        });
-        const updatedRound: FieldExcavationRound = {
-          ...r,
-          supportSystem: nextSupport,
-        };
-        updatedRound.rockSupportRecommendation = buildSupportRecommendationText(
-          nextSupport,
-          updatedRound,
-          activeLocation
-        );
-        return updatedRound;
-      });
-    }
-  }, [
-    isRmrMode,
-    isQMode,
-    isNmtMode,
-    rmrRes.totalRmr,
-    qRes.qValue,
-    activeRound.qSystem?.esrValue,
-    activeLocation.widthM,
-    isVerticalShaft,
-    support.userConfiguredSupport,
-    support.supportBasis,
-    support.supportClass,
-  ]);
+  };
 
   const applyISystemClassPreset = (classId: ISystemClassId) => {
     const rx =
@@ -7111,10 +6952,12 @@ export const FieldSupportSystemStage: React.FC<{
             special: iSysInput.specialBehaviors,
             isVerticalShaft,
           });
-    const isManualDiff = Boolean(iSysRes.iClassId && iSysRes.iClassId !== classId);
     onUpdateRound((r) => {
-      const curr = r.supportSystem || createDefaultSupportSystem();
-      const nextSupport = applyISystemPrescriptionToSupportConfig(curr, rx, isManualDiff);
+      const curr = normalizeSupportSystemConfig(r.supportSystem);
+      const nextSupport = normalizeSupportSystemConfig({
+        ...applyISystemPrescriptionToSupportConfig(curr, rx, true),
+        userConfiguredSupport: true,
+      });
       const updatedRound: FieldExcavationRound = {
         ...r,
         pullLengthMeters: rx.pullLengthM,
@@ -7162,8 +7005,37 @@ export const FieldSupportSystemStage: React.FC<{
 
   const updateSupport = (patch: Partial<FieldSupportSystemConfig>) => {
     onUpdateRound((r) => {
-      const curr = r.supportSystem || createDefaultSupportSystem();
-      const next = { ...curr, ...patch, userConfiguredSupport: true };
+      const curr = normalizeSupportSystemConfig(r.supportSystem);
+      const merged: Partial<FieldSupportSystemConfig> = { ...curr, ...patch };
+      if (patch.rockBoltEnabled !== undefined && patch.rockBoltsEnabled === undefined) {
+        merged.rockBoltsEnabled = patch.rockBoltEnabled;
+      }
+      if (patch.rockBoltsEnabled !== undefined && patch.rockBoltEnabled === undefined) {
+        merged.rockBoltEnabled = patch.rockBoltsEnabled;
+      }
+      if (patch.rockBoltSpacingInPlaneM !== undefined && patch.rockBoltInPlaneSpacingM === undefined) {
+        merged.rockBoltInPlaneSpacingM = patch.rockBoltSpacingInPlaneM;
+      }
+      if (patch.rockBoltSpacingPullM !== undefined && patch.rockBoltLongitudinalSpacingM === undefined) {
+        merged.rockBoltLongitudinalSpacingM = patch.rockBoltSpacingPullM;
+      }
+      if (patch.shotcreteEnabled === true) {
+        const nextCrown = Number(merged.shotcreteCrownThicknessMm ?? merged.shotcreteThicknessMm ?? 0);
+        if (nextCrown <= 0) {
+          merged.shotcreteCrownThicknessMm = 100;
+          merged.shotcreteThicknessMm = 100;
+        }
+        if (
+          isWallIncludedSupportScope(merged.shotcreteScope) &&
+          Number(merged.shotcreteWallThicknessMm ?? 0) <= 0
+        ) {
+          merged.shotcreteWallThicknessMm = Math.min(75, Number(merged.shotcreteCrownThicknessMm || 100));
+        }
+      }
+      const next = normalizeSupportSystemConfig({
+        ...merged,
+        userConfiguredSupport: true,
+      });
       return {
         ...r,
         supportSystem: next,
@@ -7173,19 +7045,19 @@ export const FieldSupportSystemStage: React.FC<{
   };
 
   const applyNmtClassPreset = (nmtCls: FieldNmtClassItem) => {
-    const isManualDiff =
-      calculatedNmtClass !== null ? calculatedNmtClass.code !== nmtCls.code : true;
     onUpdateRound((r) => {
-      const curr = r.supportSystem || createDefaultSupportSystem();
-      const nextSupport = buildBartonQSystemSupportConfig(curr, {
-        qValue: qRes.qValue,
-        spanM: activeLocation.widthM || 8,
-        esr: r.qSystem?.esrValue || 1.0,
-        mode: 'nmt',
-        overrideNmtCode: nmtCls.code,
-        isVerticalShaft,
-        userConfigured: isManualDiff,
-      });
+      const curr = normalizeSupportSystemConfig(r.supportSystem);
+      const nextSupport = normalizeSupportSystemConfig(
+        buildBartonQSystemSupportConfig(curr, {
+          qValue: qRes.qValue,
+          spanM: activeLocation.widthM || 8,
+          esr: r.qSystem?.esrValue || 1.0,
+          mode: 'nmt',
+          overrideNmtCode: nmtCls.code,
+          isVerticalShaft,
+          userConfigured: true,
+        })
+      );
       const updatedRound: FieldExcavationRound = {
         ...r,
         supportSystem: nextSupport,
@@ -7206,27 +7078,27 @@ export const FieldSupportSystemStage: React.FC<{
       updateSupport({ supportClass: 'Custom' });
       return;
     }
-    const isManualDiff =
-      calculatedSupportClass !== null ? calculatedSupportClass !== cls : true;
 
     onUpdateRound((r) => {
-      const curr = r.supportSystem || createDefaultSupportSystem();
-      const nextSupport = isRmrMode
-        ? buildRmr89SupportConfig(curr, {
-            rmrTotal: rmrRes.totalRmr,
-            overrideClass: cls,
-            isVerticalShaft,
-            userConfigured: isManualDiff,
-          })
-        : buildBartonQSystemSupportConfig(curr, {
-            qValue: qRes.qValue,
-            spanM: activeLocation.widthM || 8,
-            esr: r.qSystem?.esrValue || 1.0,
-            mode: 'q',
-            overrideClass: cls,
-            isVerticalShaft,
-            userConfigured: isManualDiff,
-          });
+      const curr = normalizeSupportSystemConfig(r.supportSystem);
+      const nextSupport = normalizeSupportSystemConfig(
+        isRmrMode
+          ? buildRmr89SupportConfig(curr, {
+              rmrTotal: rmrRes.totalRmr,
+              overrideClass: cls,
+              isVerticalShaft,
+              userConfigured: true,
+            })
+          : buildBartonQSystemSupportConfig(curr, {
+              qValue: qRes.qValue,
+              spanM: activeLocation.widthM || 8,
+              esr: r.qSystem?.esrValue || 1.0,
+              mode: 'q',
+              overrideClass: cls,
+              isVerticalShaft,
+              userConfigured: true,
+            })
+      );
       const updatedRound: FieldExcavationRound = {
         ...r,
         supportSystem: nextSupport,
@@ -8753,16 +8625,24 @@ export const FieldSupportSystemStage: React.FC<{
                   {isVerticalShaft ? ' • 360° Shaft Ring' : ''}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5">
-                {support.userConfiguredSupport && calculatedSupportClass && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {calculatedSupportClass && (
                   <button
                     type="button"
-                    onClick={() => handleSelectSupportBasis(isQMode ? 'q' : 'rmr')}
+                    onClick={() => handleLoadRecommendedSupportForBasis(isQMode ? 'q' : 'rmr')}
                     className="text-[10px] text-emerald-300 hover:text-emerald-200 font-mono font-bold px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 cursor-pointer"
                   >
-                    Reset to Auto ({isQMode ? 'Q' : 'RMR89'} {calculatedSupportClass})
+                    Load {isQMode ? 'Q' : 'RMR89'} Recommended ({calculatedSupportClass})
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={handleClearAllSupport}
+                  className="text-[10px] text-rose-300 hover:text-rose-200 font-mono font-bold px-2 py-0.5 rounded bg-rose-950/60 border border-rose-500/40 cursor-pointer"
+                  title="Disable all support elements (No Support / Unreinforced)"
+                >
+                  No Support (Clear All)
+                </button>
                 <button
                   type="button"
                   onClick={() => handleToggleNmtWorkflow(true)}
@@ -8820,7 +8700,7 @@ export const FieldSupportSystemStage: React.FC<{
                       type="button"
                       onClick={() => updateSupport({ shotcreteScope: 'crown_and_wall' })}
                       className={`py-1 px-2 rounded border font-bold text-[11px] cursor-pointer ${
-                        support.shotcreteScope === 'crown_and_wall'
+                        isWallIncludedSupportScope(support.shotcreteScope)
                           ? 'bg-amber-500 text-slate-950 border-amber-300'
                           : 'bg-slate-950 text-slate-300 border-slate-800'
                       }`}
@@ -8862,7 +8742,7 @@ export const FieldSupportSystemStage: React.FC<{
                         className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-1 font-mono text-amber-300"
                       />
                     </div>
-                    {support.shotcreteScope === 'crown_and_wall' && (
+                    {isWallIncludedSupportScope(support.shotcreteScope) && (
                       <div>
                         <label className="block text-[10px] text-slate-400">
                           {isVerticalShaft ? 'Lower/Median (mm)' : 'Wall (mm)'}
@@ -8918,7 +8798,7 @@ export const FieldSupportSystemStage: React.FC<{
                       type="button"
                       onClick={() => updateSupport({ wireMeshScope: 'crown_and_wall' })}
                       className={`py-1 px-2 rounded border font-bold text-[11px] cursor-pointer ${
-                        support.wireMeshScope === 'crown_and_wall'
+                        isWallIncludedSupportScope(support.wireMeshScope)
                           ? 'bg-emerald-500 text-slate-950 border-emerald-300'
                           : 'bg-slate-950 text-slate-300 border-slate-800'
                       }`}
@@ -8962,10 +8842,16 @@ export const FieldSupportSystemStage: React.FC<{
                     {isVerticalShaft ? 'Shaft Sector' : 'Zone'}
                   </label>
                   <select
-                    value={support.rockBoltScope ?? 'crown_and_wall'}
+                    value={
+                      support.rockBoltScope === 'full'
+                        ? 'full'
+                        : isWallIncludedSupportScope(support.rockBoltScope)
+                        ? 'crown_and_wall'
+                        : 'crown_only'
+                    }
                     onChange={(e) =>
                       updateSupport({
-                        rockBoltScope: e.target.value as 'crown_only' | 'crown_and_wall',
+                        rockBoltScope: e.target.value as 'crown_only' | 'crown_and_wall' | 'full',
                       })
                     }
                     className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-white"
@@ -8976,6 +8862,7 @@ export const FieldSupportSystemStage: React.FC<{
                     <option value="crown_and_wall">
                       {isVerticalShaft ? 'Full 360° Shaft Ring' : 'Crown + Wall'}
                     </option>
+                    <option value="full">Full Ring (incl. Invert)</option>
                   </select>
                 </div>
                 <div>
@@ -9547,7 +9434,7 @@ export const FieldSupportSystemStage: React.FC<{
                         stroke="#38bdf8"
                         strokeWidth="2.8"
                       />
-                      {support.shotcreteScope === 'crown_and_wall' && (
+                      {isWallIncludedSupportScope(support.shotcreteScope) && (
                         <>
                           <polygon
                             points={tunnel3DGeom.leftWallPointsStr}
@@ -9581,7 +9468,7 @@ export const FieldSupportSystemStage: React.FC<{
                         return (
                           <React.Fragment key={`mesh-25d-${mIdx}`}>
                             <line x1={pCOut.x} y1={pCOut.y} x2={pCIn.x} y2={pCIn.y} />
-                            {support.wireMeshScope === 'crown_and_wall' && (
+                            {isWallIncludedSupportScope(support.wireMeshScope) && (
                               <>
                                 <line x1={pLOut.x} y1={pLOut.y} x2={pLIn.x} y2={pLIn.y} />
                                 <line x1={pROut.x} y1={pROut.y} x2={pRIn.x} y2={pRIn.y} />
@@ -9622,32 +9509,46 @@ export const FieldSupportSystemStage: React.FC<{
                     />
                   ))}
 
-                  {/* Systematic Pattern Rock Bolts on 2.5D Profile */}
+                  {/* Systematic Pattern Rock Bolts on 2.5D Profile (Crown + Walls when scoped) */}
                   {Boolean(support.rockBoltsEnabled) &&
-                    [0.33, 0.67].map((tRing, rIdx) =>
-                      [0.2, 0.5, 0.8].map((uPos, bIdx) => {
-                        const cOut = samplePointAlongPolyline(tunnel3DGeom.outerCrown, uPos);
-                        const cIn = samplePointAlongPolyline(tunnel3DGeom.innerCrown, uPos);
-                        const bx = cOut.x + (cIn.x - cOut.x) * tRing;
-                        const by = cOut.y + (cIn.y - cOut.y) * tRing;
-                        const ang = (uPos - 0.5) * 1.1;
-                        const ex = bx + Math.sin(ang) * 16;
-                        const ey = by - Math.cos(ang) * 16;
-                        return (
-                          <g key={`sys-25d-${rIdx}-${bIdx}`} pointerEvents="none">
-                            <line
-                              x1={bx}
-                              y1={by}
-                              x2={ex}
-                              y2={ey}
-                              stroke="#3b82f6"
-                              strokeWidth="2"
-                            />
-                            <circle cx={bx} cy={by} r="2.8" fill="#60a5fa" stroke="#0f172a" strokeWidth="0.9" />
-                          </g>
-                        );
-                      })
-                    )}
+                    [0.33, 0.67].map((tRing, rIdx) => (
+                      <React.Fragment key={`sys-25d-ring-${rIdx}`}>
+                        {[0.2, 0.5, 0.8].map((uPos, bIdx) => {
+                          const cOut = samplePointAlongPolyline(tunnel3DGeom.outerCrown, uPos);
+                          const cIn = samplePointAlongPolyline(tunnel3DGeom.innerCrown, uPos);
+                          const bx = cOut.x + (cIn.x - cOut.x) * tRing;
+                          const by = cOut.y + (cIn.y - cOut.y) * tRing;
+                          const ang = (uPos - 0.5) * 1.1;
+                          const ex = bx + Math.sin(ang) * 16;
+                          const ey = by - Math.cos(ang) * 16;
+                          return (
+                            <g key={`sys-25d-c-${rIdx}-${bIdx}`} pointerEvents="none">
+                              <line x1={bx} y1={by} x2={ex} y2={ey} stroke="#3b82f6" strokeWidth="2" />
+                              <circle cx={bx} cy={by} r="2.8" fill="#60a5fa" stroke="#0f172a" strokeWidth="0.9" />
+                            </g>
+                          );
+                        })}
+                        {isWallIncludedSupportScope(support.rockBoltScope) &&
+                          [0.35, 0.7].map((wRatio, wIdx) => {
+                            const lOut = samplePointAlongPolyline(tunnel3DGeom.outerLeft, wRatio);
+                            const lIn = samplePointAlongPolyline(tunnel3DGeom.innerLeft, wRatio);
+                            const lbx = lOut.x + (lIn.x - lOut.x) * tRing;
+                            const lby = lOut.y + (lIn.y - lOut.y) * tRing;
+                            const rOut = samplePointAlongPolyline(tunnel3DGeom.outerRight, wRatio);
+                            const rIn = samplePointAlongPolyline(tunnel3DGeom.innerRight, wRatio);
+                            const rbx = rOut.x + (rIn.x - rOut.x) * tRing;
+                            const rby = rOut.y + (rIn.y - rOut.y) * tRing;
+                            return (
+                              <React.Fragment key={`sys-25d-w-${rIdx}-${wIdx}`}>
+                                <line x1={lbx} y1={lby} x2={lbx - 15} y2={lby} stroke="#3b82f6" strokeWidth="2" />
+                                <circle cx={lbx} cy={lby} r="2.6" fill="#60a5fa" stroke="#0f172a" strokeWidth="0.9" />
+                                <line x1={rbx} y1={rby} x2={rbx + 15} y2={rby} stroke="#3b82f6" strokeWidth="2" />
+                                <circle cx={rbx} cy={rby} r="2.6" fill="#60a5fa" stroke="#0f172a" strokeWidth="0.9" />
+                              </React.Fragment>
+                            );
+                          })}
+                      </React.Fragment>
+                    ))}
                   {activeLocation.shape !== 'rectangular' && (
                     <g stroke="#38bdf8" strokeOpacity="0.55" strokeWidth="1.1" strokeDasharray="3 2">
                       <line
@@ -9721,7 +9622,7 @@ export const FieldSupportSystemStage: React.FC<{
                   >
                     {isVerticalShaft
                       ? `SHAFT BOTTOM FACE (${pullM}m | Ø${W}m)`
-                      : `FACE (${pullM}m | {W}m×{H}m)`}
+                      : `FACE (${pullM}m | ${W}m×${H}m)`}
                   </text>
 
                   {/* Render Placed Spot Bolts in 3D on Tunnel Profile (ONLY IF ENABLED) */}

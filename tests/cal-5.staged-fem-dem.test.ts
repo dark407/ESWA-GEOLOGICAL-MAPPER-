@@ -9,6 +9,10 @@ import {
   parseAndBuildSupportEngineeringModel,
 } from '../src/engine/femDemReportDiagnosticsEngine';
 import { runCompleteFemDemAnalysis } from '../src/engine/femDemAnalysisEngine';
+import {
+  isWallIncludedSupportScope,
+  normalizeSupportSystemConfig,
+} from '../src/engine/fieldMappingEngine';
 
 function makeCirclePerimeter(r: number, n = 64): MetricPoint2D[] {
   return Array.from({ length: n }, (_, i) => {
@@ -500,5 +504,149 @@ describe('Cal-5: 3-stage convergence-confinement, Euler-Bernoulli beams, single 
     });
     expect(fShort.boltsIntersectingCount).toBe(1);
     expect(fShort.boltSupportKn).toBe(0);
+  });
+
+  it('7. Spot bolts map to exact nearest boundary coordinates and angleDeg orientation (not panel midpoint)', () => {
+    const perim = makeHorseshoePerimeter(8.0, 7.2, 3.6);
+    const mesh = buildConformalTunnelMesh({
+      rawPerimeterMeters: perim,
+      spanWidthM: 8.0,
+      totalHeightM: 7.2,
+      splHeightFromInvertM: 3.6,
+      overburdenDepthM: 100,
+      isVertShaft: false,
+      lithologyAssigner: () => ({
+        lithologyName: 'Quartzite',
+        lithologyColor: '#94a3b8',
+        eModulusMpa: 5000,
+        poissonRatio: 0.25,
+        cohesionMpa: 1.5,
+        frictionDeg: 35,
+        unitWeightKnM3: 26,
+        ucsCmMpa: 15,
+      }),
+    });
+
+    // Two spot bolts placed on left_wall at distinctly different heights above invert (1.0m vs 3.4m)
+    const model = parseAndBuildSupportEngineeringModel({
+      supportSystem: {
+        ...normalizeSupportSystemConfig(null),
+        spotBoltsEnabled: true,
+        spotBolts: [
+          {
+            id: 'sb-low',
+            label: 'SB-LOW',
+            panel: 'left_wall',
+            u: 0.5,
+            v: 0.85,
+            pullMeter: 1.5,
+            xMeters: -4.0,
+            yMeters: 1.0,
+            lengthM: 4.0,
+            angleDeg: 90,
+          },
+          {
+            id: 'sb-high',
+            label: 'SB-HIGH',
+            panel: 'left_wall',
+            u: 0.5,
+            v: 0.15,
+            pullMeter: 1.5,
+            xMeters: -4.0,
+            yMeters: 3.4,
+            lengthM: 4.0,
+            angleDeg: 45,
+          },
+        ],
+      },
+      equivalentRadiusM: 4.0,
+      spanWidthM: 8.0,
+      totalHeightM: 7.2,
+      effectiveP0Mpa: 4.0,
+      isVertShaft: false,
+      isShaftHalfFace: false,
+      shaftHalfSide: 'right_half',
+      shaftMedianStatus: 'closed',
+      meshDomain: mesh,
+    });
+
+    expect(model.boltBarInputs).toHaveLength(2);
+    const low = model.boltBarInputs.find((b) => b.label === 'SB-LOW')!;
+    const high = model.boltBarInputs.find((b) => b.label === 'SB-HIGH')!;
+    expect(low.isSpotBolt).toBe(true);
+    expect(high.isSpotBolt).toBe(true);
+    // Low bolt collar sits ~2.4 m below high bolt collar (matching yMeters 1.0 vs 3.4)
+    expect(high.y1M - low.y1M).toBeGreaterThan(1.5);
+    // Low bolt at 90° is essentially horizontal outward; high bolt at 45° tilts noticeably upward
+    expect(Math.abs(low.y2M - low.y1M)).toBeLessThan(0.5);
+    expect(high.y2M - high.y1M).toBeGreaterThan(1.5);
+  });
+
+  it('8. Stale protectionSupportEnabled=true with sub-toggles false emits zero phantom support and NO SUPPORT CONFIGURED', () => {
+    const { project, location, round } = makeTestProjectAndRound({
+      supportSystem: {
+        rockBoltEnabled: false,
+        rockBoltsEnabled: false,
+        shotcreteEnabled: false,
+        wireMeshEnabled: false,
+        latticeGirderEnabled: false,
+        ismbEnabled: false,
+        steelRibType: 'none',
+        spotBoltsEnabled: false,
+        protectionSupportEnabled: true,
+        forepolingEnabled: false,
+        pipeRoofingEnabled: false,
+        groutingEnabled: false,
+      },
+    });
+    const res = runCompleteFemDemAnalysis(project, location, round, 'TUNNEL');
+
+    expect(res.supportBreakdown.isSupportConfirmedInstalled).toBe(false);
+    expect(res.supportBreakdown.activeSystemsSummary).toHaveLength(0);
+    expect(res.combinedInteraction.combinedStabilityStatusAfter).toBe('NO SUPPORT CONFIGURED');
+    expect(res.detailedEngineeringReport.criticalityDiagnosis.overallStatus).toBe(
+      'NO SUPPORT CONFIGURED'
+    );
+    expect(res.detailedEngineeringReport.criticalityDiagnosis.needsAction).toBe(true);
+    expect(res.femAfter.internalSupportPressureMpa).toBe(0);
+    expect(res.femAfter.crownDisplacementMm).toBe(res.femBefore.crownDisplacementMm);
+  });
+
+  it('9. normalizeSupportSystemConfig keeps 2D/3D/FEM alias fields and scopes synchronized', () => {
+    const norm = normalizeSupportSystemConfig({
+      rockBoltEnabled: true,
+      rockBoltScope: 'crown',
+      rockBoltSpacingInPlaneM: 1.2,
+      rockBoltSpacingPullM: 1.4,
+      shotcreteEnabled: true,
+      shotcreteScope: 'crown_wall',
+      shotcreteThicknessMm: 150,
+      wireMeshEnabled: true,
+      wireMeshScope: 'full',
+      steelRibType: 'ismb',
+      steelRibSpec: 'ISMB 200',
+      steelRibSpacingM: 0.8,
+      protectionSupportEnabled: true,
+      forepolingEnabled: false,
+      pipeRoofingEnabled: false,
+      groutingEnabled: false,
+    });
+
+    expect(norm.rockBoltsEnabled).toBe(true);
+    expect(norm.rockBoltEnabled).toBe(true);
+    expect(norm.rockBoltScope).toBe('crown_only');
+    expect(norm.rockBoltInPlaneSpacingM).toBe(1.2);
+    expect(norm.rockBoltLongitudinalSpacingM).toBe(1.4);
+    expect(norm.shotcreteCrownThicknessMm).toBe(150);
+    expect(norm.shotcreteThicknessMm).toBe(150);
+    expect(norm.shotcreteScope).toBe('crown_and_wall');
+    expect(isWallIncludedSupportScope(norm.shotcreteScope)).toBe(true);
+    expect(norm.wireMeshScope).toBe('full');
+    expect(isWallIncludedSupportScope(norm.wireMeshScope)).toBe(true);
+    expect(norm.ismbEnabled).toBe(true);
+    expect(norm.latticeGirderEnabled).toBe(false);
+    expect(norm.ismbSpec).toBe('ISMB 200');
+    expect(norm.ismbSpacingM).toBe(0.8);
+    expect(norm.protectionSupportEnabled).toBe(false);
   });
 });

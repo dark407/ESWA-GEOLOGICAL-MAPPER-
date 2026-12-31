@@ -18,11 +18,16 @@ import {
   FieldTunnelLocationItem,
   getLocationSurfaceConfig,
   MappingDomainType,
+  normalizeSupportSystemConfig,
   parseChainageStringToMeters,
   registerFemDemExportSummaryResolver,
   resolveRockDisplayInfo,
 } from './fieldMappingEngine';
-import { triggerSafeBlobDownload } from './safeDownload';
+import {
+  exportCompleteFemDemPdfReport,
+  exportCompleteFemDemWordReport,
+  type FemDemReportSvgCaptures,
+} from './femDemFullReportExportEngine';
 import { calculateISystem } from './iSystemClassificationEngine';
 import { SurfaceGeometryParameters } from './surfaceMappingEngine';
 import {
@@ -67,6 +72,8 @@ export type {
   FemDemSupportUpgradeDelta,
   FemDemVerificationCheck,
 };
+export { exportCompleteFemDemPdfReport };
+export type { FemDemReportSvgCaptures };
 
 export type FemDemAnalysisMode = 'fem' | 'dem' | 'combined';
 
@@ -428,6 +435,8 @@ export interface CompleteFemDemAnalysisResult {
     zone: 'crown' | 'wall';
     axialForceKn?: number;
     utilizationPct?: number;
+    isSpotBolt?: boolean;
+    label?: string;
   }[];
   // DEM Results
   demJointPlanes: DemJointPlane2D[];
@@ -450,7 +459,11 @@ export interface CompleteFemDemAnalysisResult {
     boltAnchorageMarginMeters: number;
     isBoltLengthAdequateForYieldAndWedge: boolean;
     combinedStabilityStatusBefore: 'CRITICAL INSTABILITY' | 'MARGINAL / YIELDING' | 'STABLE';
-    combinedStabilityStatusAfter: 'CRITICAL INSTABILITY' | 'MARGINAL / YIELDING' | 'STABLE';
+    combinedStabilityStatusAfter:
+      | 'CRITICAL INSTABILITY'
+      | 'MARGINAL / YIELDING'
+      | 'NO SUPPORT CONFIGURED'
+      | 'STABLE';
     engineeringSynthesis: string[];
   };
   methodologyAndLimitations: {
@@ -2598,7 +2611,7 @@ export function runCompleteFemDemAnalysis(
   const sigmaCmPreCheck = Math.max(0.15, pScm.value);
   const effectiveP0PreCheck = Math.max(0.15, p0_Mpa + pPoreWater.value / 1000);
   const supportModelPreMesh = parseAndBuildSupportEngineeringModel({
-    supportSystem: round.supportSystem,
+    supportSystem: normalizeSupportSystemConfig(round.supportSystem),
     pullLengthMeters: round.pullLengthMeters,
     equivalentRadiusM,
     spanWidthM,
@@ -3226,7 +3239,7 @@ export function runCompleteFemDemAnalysis(
 
   // Build unified structural bolt bars & composite liner on conformal meshDomain (supports crown_only, crown_wall, full-ring)
   const supportModel = parseAndBuildSupportEngineeringModel({
-    supportSystem: round.supportSystem,
+    supportSystem: normalizeSupportSystemConfig(round.supportSystem),
     pullLengthMeters: round.pullLengthMeters,
     equivalentRadiusM,
     spanWidthM,
@@ -3441,6 +3454,8 @@ export function runCompleteFemDemAnalysis(
     zone: b.zone,
     axialForceKn: isSupportConfirmedInstalled ? feaAfter.boltForcesKn[idx] ?? 0 : 0,
     utilizationPct: isSupportConfirmedInstalled ? feaAfter.boltUtilizationsPct[idx] ?? 0 : 0,
+    ...(b.isSpotBolt ? { isSpotBolt: true } : {}),
+    ...(b.label ? { label: b.label } : {}),
   }));
   const maxBoltAxialForceKn =
     supportBoltVectorsSvg.reduce((m, b) => Math.max(m, b.axialForceKn || 0), 0);
@@ -4220,14 +4235,19 @@ export function runCompleteFemDemAnalysis(
       ? 'MARGINAL / YIELDING'
       : 'STABLE';
 
-  const combinedStabilityStatusAfter: 'CRITICAL INSTABILITY' | 'MARGINAL / YIELDING' | 'STABLE' =
-    femAfterOut.continuumFactorOfSafety < 1.05 || effectiveDemFosAfter < 1.05
-      ? 'CRITICAL INSTABILITY'
-      : femAfterOut.continuumFactorOfSafety < 1.5 ||
-        effectiveDemFosAfter < 1.5 ||
-        feaAfter.hasUnlinedInvertWarning
-      ? 'MARGINAL / YIELDING'
-      : 'STABLE';
+  const combinedStabilityStatusAfter:
+    | 'CRITICAL INSTABILITY'
+    | 'MARGINAL / YIELDING'
+    | 'NO SUPPORT CONFIGURED'
+    | 'STABLE' = !isSupportConfirmedInstalled
+    ? 'NO SUPPORT CONFIGURED'
+    : femAfterOut.continuumFactorOfSafety < 1.05 || effectiveDemFosAfter < 1.05
+    ? 'CRITICAL INSTABILITY'
+    : femAfterOut.continuumFactorOfSafety < 1.5 ||
+      effectiveDemFosAfter < 1.5 ||
+      feaAfter.hasUnlinedInvertWarning
+    ? 'MARGINAL / YIELDING'
+    : 'STABLE';
 
   const engineeringSynthesis: string[] = [
     `Logged Geological Reference Basis: ${
@@ -4567,387 +4587,10 @@ export function runCompleteFemDemAnalysis(
 
 export function exportStandaloneFemDemWordReport(
   result: CompleteFemDemAnalysisResult,
-  round: FieldExcavationRound
-): void {
-  const dateStr = round.dateAndTimeOfExcavation || new Date().toISOString().slice(0, 10);
-  const paramRowsHtml = result.parameters
-    .map(
-      (p) => `
-      <tr>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${p.label} (${p.symbol})</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-weight:bold;text-align:right;">${p.value} ${p.unit}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;">${p.applicableRange}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;color:${
-          p.provenance === 'REFERENCE_ESTIMATED'
-            ? '#b45309'
-            : p.provenance === 'MISSING_INPUT'
-            ? '#be123c'
-            : p.provenance === 'ENGINEER_OVERRIDE'
-            ? '#6d28d9'
-            : '#047857'
-        };">${p.provenanceBadge}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:9pt;">${p.referenceSource}</td>
-      </tr>`
-    )
-    .join('');
-
-  const blockRowsHtml =
-    result.demKeyBlocks.length > 0
-      ? result.demKeyBlocks
-          .map(
-            (b) => `
-      <tr>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${b.label}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;">${b.controllingSets.join(' × ')} (${b.failureMode})</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;text-align:right;">${b.apexDepthMeters.toFixed(2)} m / ${b.weightKnPerM.toFixed(0)} kN/m</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-weight:bold;text-align:right;color:${b.fosBefore < 1.1 ? '#be123c' : '#b45309'};">${b.fosBefore.toFixed(2)} (${b.statusBefore})</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-weight:bold;text-align:right;color:${b.fosAfter >= 1.5 ? '#047857' : '#b45309'};">${b.fosAfter.toFixed(2)} (${b.statusAfter})</td>
-      </tr>`
-          )
-          .join('')
-      : `<tr><td colspan="5" style="border:1px solid #1e293b;padding:6px;text-align:center;color:#64748b;">No discontinuity sets, joint traces, or fault planes logged — DEM key-block wedges inactive.</td></tr>`;
-
-  const lithoSharesHtml =
-    result.loggedReferenceBasis.lithologyShares.length > 0
-      ? result.loggedReferenceBasis.lithologyShares
-          .map((s) => `${s.rockName} (${s.weightPct}% — ${s.rockFamily})`)
-          .join(' + ')
-      : 'Unmapped Rock Mass Baseline';
-
-  const diag = result.detailedEngineeringReport;
-  const inputStepsHtml = diag.inputDerivationSteps
-    .map(
-      (s) => `
-      <tr>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${s.stepNumber}. ${s.title}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${s.loggedBasis}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-size:8.5pt;">${s.formula}<br/><em>${s.substitutedCalc}</em></td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-weight:bold;">${s.outputSummary}</td>
-      </tr>`
-    )
-    .join('');
-
-  const modelStepsHtml = diag.numericalModelingSteps
-    .map(
-      (m) => `
-      <tr>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${m.stageName}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${m.solverMethod}<br/><em>${m.liveConfiguration}</em></td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${m.mathematicalLaw}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-size:8.5pt;font-weight:bold;">${m.computedOutcome}</td>
-      </tr>`
-    )
-    .join('');
-
-  const supportRelHtml = diag.supportRelations
-    .map(
-      (sr) => `
-      <tr>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${sr.name} <span style="color:${sr.active ? '#047857' : '#64748b'};">[${sr.active ? 'ACTIVE' : 'OFF'}]</span></td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${sr.specSummary}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-size:8.5pt;">p=${sr.pressureLabel}<br/>k=${sr.stiffnessLabel}<br/>DEM=${sr.demContributionLabel}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;"><strong>Formula:</strong> ${sr.calculationFormula}<br/><strong>FEM:</strong> ${sr.femMechanism}<br/><strong>DEM:</strong> ${sr.demMechanism}</td>
-      </tr>`
-    )
-    .join('');
-
-  const verifyHtml = diag.verificationChecks
-    .map(
-      (v) => `
-      <tr>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${v.criterion}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;text-align:center;color:${
-          v.status === 'PASS' ? '#047857' : v.status === 'WARN' ? '#b45309' : '#be123c'
-        };">${v.status}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-size:8.5pt;">${v.measuredValue}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${v.targetCriterion}<br/><em>${v.verificationMethod}</em></td>
-      </tr>`
-    )
-    .join('');
-
-  const critReasonsHtml = diag.criticalityDiagnosis.reasons
-    .map(
-      (r) => `
-      <tr>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;color:${
-          r.severity === 'CRITICAL' ? '#be123c' : r.severity === 'MODERATE' ? '#b45309' : '#047857'
-        };">${r.severity}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${r.title}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-size:8.5pt;">${r.calculatedFormula}</td>
-        <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${r.explanation}</td>
-      </tr>`
-    )
-    .join('');
-
-  const recPlanHtml = diag.recommendedSupport
-    ? `
-    <h2>5. Software-Recommended Required Support Plan to Achieve FoS ≥ ${diag.recommendedSupport.targetFos.toFixed(2)}</h2>
-    <p><strong>Verification Note:</strong> ${diag.recommendedSupport.verificationNote}</p>
-    <p style="font-family:monospace;">
-      <strong>Predicted After-Recommendation Metrics:</strong>
-      FoS_FEM = ${diag.recommendedSupport.verifiedFemFos.toFixed(2)} |
-      ${diag.recommendedSupport.verifiedDemFos !== null ? `FoS_DEM = ${diag.recommendedSupport.verifiedDemFos.toFixed(2)} | ` : ''}
-      u_max = ${diag.recommendedSupport.verifiedMaxDispMm.toFixed(2)} mm |
-      d_p = ${diag.recommendedSupport.verifiedPlasticDepthM.toFixed(2)} m |
-      p_eq = ${diag.recommendedSupport.verifiedTotalPressureMpa.toFixed(3)} MPa
-    </p>
-    <table>
-      <thead>
-        <tr>
-          <th>Support Element</th>
-          <th>Current Configured Spec</th>
-          <th>Recommended Upgrade Spec</th>
-          <th>Engineering Justification</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${diag.recommendedSupport.changesList
-          .map(
-            (c) => `
-          <tr>
-            <td style="border:1px solid #1e293b;padding:4px 6px;font-weight:bold;">${c.element}</td>
-            <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-size:8.5pt;">${c.currentSpec}</td>
-            <td style="border:1px solid #1e293b;padding:4px 6px;font-family:monospace;font-weight:bold;color:#047857;font-size:8.5pt;">${c.recommendedSpec}</td>
-            <td style="border:1px solid #1e293b;padding:4px 6px;font-size:8.5pt;">${c.engineeringReason}</td>
-          </tr>`
-          )
-          .join('')}
-      </tbody>
-    </table>`
-    : '';
-
-  const html = `
-  <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
-  <head>
-    <meta charset="utf-8" />
-    <title>ESWA Standalone FEM & DEM Geotechnical Analysis Report — ${result.chainageLabel}</title>
-    <style>
-      body { font-family: Calibri, Arial, sans-serif; font-size: 10pt; color: #0f172a; margin: 18mm; }
-      h1 { font-size: 14pt; text-transform: uppercase; margin-bottom: 4px; color: #0f172a; }
-      h2 { font-size: 11pt; text-transform: uppercase; background: #f1f5f9; padding: 4px 8px; border-left: 4px solid #0284c7; margin-top: 14px; margin-bottom: 6px; }
-      table { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 9.5pt; }
-      th { background: #e2e8f0; border: 1px solid #1e293b; padding: 5px 6px; text-align: left; font-weight: bold; }
-      td { border: 1px solid #1e293b; padding: 4px 6px; }
-    </style>
-  </head>
-  <body>
-    <h1>ESWA GEOLOGICAL MAPPER — STANDALONE FEM &amp; DEM ANALYSIS REPORT</h1>
-    <p style="margin-top:0;color:#475569;font-size:9.5pt;">
-      <strong>Project:</strong> ${result.projectName} &nbsp;|&nbsp;
-      <strong>Location:</strong> ${result.locationName} &nbsp;|&nbsp;
-      <strong>Chainage:</strong> ${result.chainageLabel} &nbsp;|&nbsp;
-      <strong>Date:</strong> ${dateStr}
-    </p>
-
-    <h2>1. Excavation Geometry, Logged Geological Reference Basis &amp; Classifications</h2>
-    <table>
-      <tr>
-        <th>Excavation Profile &amp; Dimensions</th>
-        <td>${result.excavationShapeLabel} (${result.spanWidthM.toFixed(2)}m Span × ${result.totalHeightM.toFixed(2)}m Height; R_eq = ${result.equivalentRadiusM.toFixed(2)}m)</td>
-        <th>Area-Weighted Logged Lithology</th>
-        <td>${lithoSharesHtml} (${result.weatheringGrade}, ${result.strengthGrade})</td>
-      </tr>
-      <tr>
-        <th>Intact UCS &amp; Joint Reference Basis</th>
-        <td colspan="3"><strong>UCS Basis:</strong> ${result.loggedReferenceBasis.loggedUcsSourceLabel} &nbsp;|&nbsp; <strong>Joints &amp; Structural Basis:</strong> ${result.loggedReferenceBasis.loggedJointsSummaryLabel} (${result.loggedReferenceBasis.loggedStructuresSummaryLabel})</td>
-      </tr>
-      <tr>
-        <th>ESWA Classifications (${result.loggedReferenceBasis.classificationSourceLabel})</th>
-        <td>Q = ${result.qValue} (${result.qClass}) &nbsp;|&nbsp; RMR89 = ${result.rmrValue} (${result.rmrClass}) &nbsp;|&nbsp; GSI = ${result.gsiValue}</td>
-        <th>In-Situ Stress &amp; Groundwater</th>
-        <td>σv = ${result.inSituVerticalStressMpa} MPa, σh = ${result.inSituHorizontalStressMpa} MPa (p0 = ${result.inSituHydrostaticStressMpa} MPa) | ${result.groundwaterSummary}</td>
-      </tr>
-    </table>
-
-    <h2>2. Input Parameter Calculation Ledger (Empirical Equations Substituted with Live Logged Data)</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Derivation Step</th>
-          <th>Logged Field Basis</th>
-          <th>Governing Formula &amp; Substitution</th>
-          <th>Computed Output</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${inputStepsHtml}
-      </tbody>
-    </table>
-
-    <h2>3. Numerical Modeling Workflow (2D CST FEM + Goodman–Shi DEM + Ground–Support Coupling)</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Numerical Stage</th>
-          <th>Solver &amp; Mesh Configuration</th>
-          <th>Governing Constitutional Law</th>
-          <th>Computed Outcome</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${modelStepsHtml}
-      </tbody>
-    </table>
-
-    <h2>4. Before-Support vs. After-Support Comparison &amp; Criticality Diagnosis (${diag.criticalityDiagnosis.overallStatus})</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Engineering Response Metric</th>
-          <th>Unit</th>
-          <th>BEFORE SUPPORT (Unreinforced)</th>
-          <th>AFTER SUPPORT (ESWA Installed Support)</th>
-          <th>Net Engineering Change</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td><strong>Internal Support Pressure (p_i)</strong></td>
-          <td>MPa</td>
-          <td>0.000</td>
-          <td><strong>${result.femAfter.internalSupportPressureMpa.toFixed(3)}</strong></td>
-          <td>+${result.femAfter.internalSupportPressureMpa.toFixed(3)} MPa confining pressure</td>
-        </tr>
-        <tr>
-          <td><strong>Plastic Yield Zone Depth (R_p - R_eq)</strong></td>
-          <td>m</td>
-          <td>${result.femBefore.plasticZoneDepthMeters.toFixed(2)} m (R_p = ${result.femBefore.plasticZoneRadiusMeters.toFixed(2)}m)</td>
-          <td><strong>${result.femAfter.plasticZoneDepthMeters.toFixed(2)} m (R_p = ${result.femAfter.plasticZoneRadiusMeters.toFixed(2)}m)</strong></td>
-          <td>-${(result.femBefore.plasticZoneDepthMeters - result.femAfter.plasticZoneDepthMeters).toFixed(2)} m yield reduction</td>
-        </tr>
-        <tr>
-          <td><strong>Crown Displacement (u_crown)</strong></td>
-          <td>mm</td>
-          <td>${result.femBefore.crownDisplacementMm.toFixed(2)} mm</td>
-          <td><strong>${result.femAfter.crownDisplacementMm.toFixed(2)} mm</strong></td>
-          <td>-${(result.femBefore.crownDisplacementMm - result.femAfter.crownDisplacementMm).toFixed(2)} mm crown reduction</td>
-        </tr>
-        <tr>
-          <td><strong>Sidewall Displacement (u_wall) &amp; Convergence</strong></td>
-          <td>mm (%)</td>
-          <td>${result.femBefore.sidewallDisplacementMm.toFixed(2)} mm (${result.femBefore.tunnelConvergencePct.toFixed(2)}%)</td>
-          <td><strong>${result.femAfter.sidewallDisplacementMm.toFixed(2)} mm (${result.femAfter.tunnelConvergencePct.toFixed(2)}%)</strong></td>
-          <td>-${(result.femBefore.sidewallDisplacementMm - result.femAfter.sidewallDisplacementMm).toFixed(2)} mm wall reduction</td>
-        </tr>
-        <tr>
-          <td><strong>Invert Heave (u_invert)</strong></td>
-          <td>mm</td>
-          <td>${result.femBefore.invertHeaveMm.toFixed(2)} mm</td>
-          <td><strong>${result.femAfter.invertHeaveMm.toFixed(2)} mm</strong></td>
-          <td>-${(result.femBefore.invertHeaveMm - result.femAfter.invertHeaveMm).toFixed(2)} mm invert reduction</td>
-        </tr>
-        <tr>
-          <td><strong>Max Tangential Stress (σ_θ,max)</strong></td>
-          <td>MPa</td>
-          <td>${result.femBefore.maxTangentialStressMpa.toFixed(2)} MPa</td>
-          <td><strong>${result.femAfter.maxTangentialStressMpa.toFixed(2)} MPa</strong></td>
-          <td>Stress redistribution around arch</td>
-        </tr>
-        <tr>
-          <td><strong>FEM Continuum Factor of Safety (FoS_FEM)</strong></td>
-          <td>ratio</td>
-          <td>${result.femBefore.continuumFactorOfSafety.toFixed(2)} (${result.femBefore.stabilityStatus})</td>
-          <td><strong>${result.femAfter.continuumFactorOfSafety.toFixed(2)} (${result.femAfter.stabilityStatus})</strong></td>
-          <td>+${(result.femAfter.continuumFactorOfSafety - result.femBefore.continuumFactorOfSafety).toFixed(2)}</td>
-        </tr>
-        <tr>
-          <td><strong>DEM Critical Key-Block Factor of Safety (FoS_DEM)</strong></td>
-          <td>ratio</td>
-          <td>${result.demKeyBlocks.length > 0 ? result.minBlockFosBefore.toFixed(2) : 'N/A (No Joints)'}</td>
-          <td><strong>${result.demKeyBlocks.length > 0 ? result.minBlockFosAfter.toFixed(2) : 'N/A (No Joints)'}</strong></td>
-          <td>${result.demKeyBlocks.length > 0 ? `+${(result.minBlockFosAfter - result.minBlockFosBefore).toFixed(2)}` : 'No DEM wedges'}</td>
-        </tr>
-      </tbody>
-    </table>
-
-    <table>
-      <thead>
-        <tr>
-          <th>Severity</th>
-          <th>Calculated Criticality / Stability Reason</th>
-          <th>Governing Formula &amp; Deficit Calculation</th>
-          <th>Engineering Explanation</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${critReasonsHtml}
-      </tbody>
-    </table>
-
-    ${recPlanHtml}
-
-    <h2>6. Per-Support After-Support Mechanics Relation (FEM &amp; DEM Breakdown)</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Support System</th>
-          <th>Configured Specification</th>
-          <th>Pressure / Stiffness / DEM</th>
-          <th>Formula &amp; Coupled FEM / DEM Action</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${supportRelHtml}
-      </tbody>
-    </table>
-
-    <h2>7. Automated Engineering Verification Matrix</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Verification Criterion</th>
-          <th>Result</th>
-          <th>Measured Live Value</th>
-          <th>Target Criterion &amp; Method</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${verifyHtml}
-      </tbody>
-    </table>
-
-    <h2>8. DEM Discrete Key-Block &amp; Wedge Limit-Equilibrium Assessment</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Key Block / Wedge ID</th>
-          <th>Controlling Joint Sets &amp; Mode</th>
-          <th>Apex Depth / Weight</th>
-          <th>FoS (Before Support)</th>
-          <th>FoS (After ESWA Support)</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${blockRowsHtml}
-      </tbody>
-    </table>
-
-    <h2>9. Material Properties, Logged-Data Reference Sources &amp; Parameter Provenance</h2>
-    <p style="font-size:9pt;color:#475569;">
-      Reference values are dynamically synthesized from the round's area-weighted logged lithologies (${lithoSharesHtml}), UCS/strength ratings, and mapped discontinuity sets/traces/faults.
-    </p>
-    <table>
-      <thead>
-        <tr>
-          <th>Parameter</th>
-          <th>Used Value</th>
-          <th>Applicable Range</th>
-          <th>Data Provenance</th>
-          <th>Reference Source &amp; Correlation</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${paramRowsHtml}
-      </tbody>
-    </table>
-  </body>
-  </html>`;
-
-  const blob = new Blob(['\ufeff', html], {
-    type: 'application/msword;charset=utf-8',
-  });
-  const cleanChain = result.chainageLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
-  triggerSafeBlobDownload(blob, `ESWA_FEM_DEM_Analysis_${cleanChain}.doc`);
+  round: FieldExcavationRound,
+  captures?: FemDemReportSvgCaptures
+): Promise<void> {
+  return exportCompleteFemDemWordReport(result, round, captures);
 }
 
 registerFemDemExportSummaryResolver((project, location, round, mappingDomain, surfaceParams) => {
