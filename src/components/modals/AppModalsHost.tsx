@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlarmClock, Compass, RefreshCw, Shield } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import {
   IndustryMode,
   Joint,
@@ -25,7 +25,6 @@ import { NatmRockMechanicsAndLookAheadHub } from '../NatmRockMechanicsAndLookAhe
 import { ContinuousTunnelLogSetupModal } from '../ContinuousTunnelLogSetupModal';
 import { A3ContinuousTunnelLogModal } from '../A3ContinuousTunnelLogModal';
 import { GlobalSettingsModal } from '../GlobalSettingsModal';
-import { AdvancedBruntonCompassModal } from '../AdvancedBruntonCompassModal';
 import { AdvancedShiftReminderAlarmModal } from '../AdvancedShiftReminderAlarmModal';
 import { SupportAndGeotechnicalReferenceModal } from '../SupportAndGeotechnicalReferenceModal';
 import {
@@ -118,8 +117,6 @@ export interface AppModalsHostProps {
 
   // Bottom 3 Toggles
   showBottomThreeToggles?: boolean;
-  isBruntonCompassOpen: boolean;
-  setIsBruntonCompassOpen: (v: boolean) => void;
   isShiftReminderOpen: boolean;
   setIsShiftReminderOpen: (v: boolean) => void;
   isSupportReferenceOpen: boolean;
@@ -178,8 +175,6 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
   setPendingTargetMode,
   confirmAndSwitchIndustryMode,
   showBottomThreeToggles = true,
-  isBruntonCompassOpen,
-  setIsBruntonCompassOpen,
   isShiftReminderOpen,
   setIsShiftReminderOpen,
   isSupportReferenceOpen,
@@ -368,16 +363,6 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
       {/* 6. Main Window Modals */}
       {showBottomThreeToggles && (
         <>
-          <AdvancedBruntonCompassModal
-            isOpen={isBruntonCompassOpen}
-            onClose={() => setIsBruntonCompassOpen(false)}
-            onApplyOrientation={(dipDir, dipAngle) => {
-              setStatusMessage(
-                `Field Brunton Reading Applied: Dip Direction ${dipDir}° / Dip ${dipAngle}°. Logged to geotechnical dataset.`
-              );
-            }}
-          />
-
           <AdvancedShiftReminderAlarmModal
             isOpen={isShiftReminderOpen}
             onClose={() => setIsShiftReminderOpen(false)}

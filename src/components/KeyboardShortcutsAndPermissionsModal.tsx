@@ -30,7 +30,6 @@ interface KeyboardShortcutsAndPermissionsModalProps {
   onRedo?: () => void;
   onSave?: () => void;
   onToggleFieldMode?: () => void;
-  onToggleCompass?: () => void;
 }
 
 interface ShortcutItem {
@@ -65,12 +64,6 @@ const SHORTCUT_LIST: ShortcutItem[] = [
     action: 'Toggle Field Mapping',
     category: 'NAVIGATION',
     description: 'Instantly launch or exit full-screen rugged Field Mapping Mode.',
-  },
-  {
-    keys: ['C'],
-    action: 'Brunton Geological Compass',
-    category: 'NAVIGATION',
-    description: 'Open full-screen interactive Brunton compass for Dip / Dip Direction attitude.',
   },
   {
     keys: ['N'],
@@ -248,7 +241,7 @@ export const KeyboardShortcutsAndPermissionsModal: React.FC<KeyboardShortcutsAnd
                 <Search className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="Search shortcuts (e.g. undo, compass, esc, pan)..."
+                  placeholder="Search shortcuts (e.g. undo, esc, pan)..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="w-full rounded-xl border border-slate-800 bg-slate-950 py-2 pl-10 pr-4 text-xs text-slate-200 placeholder-slate-500 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
@@ -361,7 +354,7 @@ export const KeyboardShortcutsAndPermissionsModal: React.FC<KeyboardShortcutsAnd
                     </div>
 
                     <p className="mt-2 text-[11px] text-slate-400">
-                      Used for live tunnel face capture, photogrammetry feature tracing, and optical tilt detection.
+                      Used for live tunnel face capture and photogrammetry feature tracing.
                     </p>
 
                     {cameraTestSuccess === true && (

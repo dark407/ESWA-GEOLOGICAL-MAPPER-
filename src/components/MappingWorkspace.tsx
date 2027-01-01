@@ -397,7 +397,6 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
   // Tablet Stylus & Palm Rejection Telemetry State
   const [stylusTelemetry, setStylusTelemetry] = useState<StylusTelemetry | null>(null);
   const [radialMenuPos, setRadialMenuPos] = useState<{ x: number; y: number } | null>(null);
-  const [applyStylusTiltToDip, setApplyStylusTiltToDip] = useState<boolean>(true);
   const [palmRejectionMode, setPalmRejectionMode] = useState<PalmRejectionMode>('auto');
   const palmRejectionRef = useRef<PalmRejectionController>(new PalmRejectionController('auto'));
   const lastStylusTelemetryRef = useRef<StylusTelemetry | null>(null);
@@ -2068,24 +2067,13 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
           : null;
 
       const tele = lastStylusTelemetryRef.current;
-      const effectiveDip =
-        applyStylusTiltToDip && tele?.hasHardwareTilt
-          ? tele.inferredDipAngle
-          : crownResolvedForNew
-          ? crownResolvedForNew.dipDeg
-          : orient.dip;
-      const effectiveDipDirection =
-        applyStylusTiltToDip && tele?.hasHardwareTilt
-          ? tele.inferredDipDirection
-          : crownResolvedForNew
-          ? crownResolvedForNew.dipDirectionDeg
-          : orient.dipDirection;
-      const effectiveStrike =
-        applyStylusTiltToDip && tele?.hasHardwareTilt
-          ? tele.strikeAzimuth
-          : crownResolvedForNew
-          ? crownResolvedForNew.strikeDeg
-          : orient.strike;
+      const effectiveDip = crownResolvedForNew ? crownResolvedForNew.dipDeg : orient.dip;
+      const effectiveDipDirection = crownResolvedForNew
+        ? crownResolvedForNew.dipDirectionDeg
+        : orient.dipDirection;
+      const effectiveStrike = crownResolvedForNew
+        ? crownResolvedForNew.strikeDeg
+        : orient.strike;
       const effectiveAperture =
         tele?.hasHardwarePressure
           ? `${tele.inferredApertureMm} (${Math.round(tele.pressure * 100)}%)`
@@ -2178,7 +2166,6 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
       draftFeatureType,
       draftSetId,
       onUpdateStatusMessage,
-      applyStylusTiltToDip,
     ]
   );
 
@@ -2334,8 +2321,7 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
       return;
     }
 
-    const driveAzimuth = settings.driveDirection ?? 0;
-    const telemetry = extractStylusTelemetry(e.nativeEvent, driveAzimuth);
+    const telemetry = extractStylusTelemetry(e.nativeEvent);
     lastStylusTelemetryRef.current = telemetry;
     setStylusTelemetry(telemetry);
 
@@ -2363,8 +2349,7 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
       return;
     }
 
-    const driveAzimuth = settings.driveDirection ?? 0;
-    const telemetry = extractStylusTelemetry(e.nativeEvent, driveAzimuth);
+    const telemetry = extractStylusTelemetry(e.nativeEvent);
     lastStylusTelemetryRef.current = telemetry;
     if (telemetry.pointerType === 'pen') {
       setStylusTelemetry(telemetry);
@@ -2401,27 +2386,6 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
         break;
       case 'lithology_contact':
         setActiveTool('lithology');
-        break;
-      case 'lock_3d_dip':
-      case 'lock_pen_tilt':
-        if (lastStylusTelemetryRef.current?.hasHardwareTilt && selectedJointId) {
-          const t = lastStylusTelemetryRef.current;
-          onUpdateJointsWithHistory(
-            joints.map((j) =>
-              j.id === selectedJointId
-                ? {
-                    ...j,
-                    dip: t.inferredDipAngle,
-                    dipDirection: t.inferredDipDirection,
-                    strike: t.strikeAzimuth,
-                  }
-                : j
-            )
-          );
-          onUpdateStatusMessage?.(
-            `Locked 3D Stylus Tilt Dip to selected joint: ${t.inferredDipAngle}° → ${t.inferredDipDirection}°`
-          );
-        }
         break;
       case 'channel_sample':
         setActiveTool('control_point');
@@ -7825,8 +7789,6 @@ export const MappingWorkspace: React.FC<MappingWorkspaceProps> = React.memo(({
             radialMenuPos={radialMenuPos}
             onCloseRadialMenu={() => setRadialMenuPos(null)}
             onSelectRadialAction={handleRadialAction}
-            applyStylusTiltToDip={applyStylusTiltToDip}
-            onToggleApplyStylusTiltToDip={() => setApplyStylusTiltToDip((prev) => !prev)}
             palmRejectionMode={palmRejectionMode}
             onChangePalmRejectionMode={setPalmRejectionMode}
           />

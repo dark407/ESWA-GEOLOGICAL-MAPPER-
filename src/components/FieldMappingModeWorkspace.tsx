@@ -429,7 +429,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
   // Tablet Stylus & Palm Rejection Telemetry State
   const [stylusTelemetry, setStylusTelemetry] = useState<StylusTelemetry | null>(null);
   const [radialMenuPos, setRadialMenuPos] = useState<{ x: number; y: number } | null>(null);
-  const [applyStylusTiltToDip, setApplyStylusTiltToDip] = useState<boolean>(true);
   const [palmRejectionMode, setPalmRejectionMode] = useState<PalmRejectionMode>('auto');
   const palmRejectionRef = useRef<PalmRejectionController>(new PalmRejectionController('auto'));
   const lastStylusTelemetryRef = useRef<StylusTelemetry | null>(null);
@@ -3670,8 +3669,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
       return;
     }
 
-    const driveAzimuth = activeRound.tunnelDriveDirection ?? 0;
-    const telemetry = extractStylusTelemetry(e.nativeEvent, driveAzimuth);
+    const telemetry = extractStylusTelemetry(e.nativeEvent);
     lastStylusTelemetryRef.current = telemetry;
     setStylusTelemetry(telemetry);
 
@@ -4014,8 +4012,7 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
     }
 
     if (activeRound) {
-      const driveAzimuth = activeRound.tunnelDriveDirection ?? 0;
-      const telemetry = extractStylusTelemetry(e.nativeEvent, driveAzimuth);
+      const telemetry = extractStylusTelemetry(e.nativeEvent);
       lastStylusTelemetryRef.current = telemetry;
       if (telemetry.pointerType === 'pen') {
         setStylusTelemetry(telemetry);
@@ -5263,33 +5260,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         setActiveTool('1_lithology');
         setStatusMessage('Active tool: Lithology Contact');
         break;
-      case 'lock_3d_dip':
-      case 'lock_pen_tilt':
-        if (lastStylusTelemetryRef.current?.hasHardwareTilt) {
-          const t = lastStylusTelemetryRef.current;
-          setLiveDipDirection(t.inferredDipDirection);
-          setLiveDipAmount(t.inferredDipAngle);
-          if (selectedTraceId) {
-            updateActiveRound((r) => ({
-              ...r,
-              jointTraces: r.jointTraces.map((tr) =>
-                tr.id === selectedTraceId
-                  ? {
-                      ...tr,
-                      dipDirection: t.inferredDipDirection,
-                      dipAmount: t.inferredDipAngle,
-                      strike: t.strikeAzimuth,
-                      editedByCompass: true,
-                    }
-                  : tr
-              ),
-            }));
-          }
-          setStatusMessage(`Locked dip from stylus tilt: ${t.inferredDipAngle}° / ${t.inferredDipDirection}°`);
-        } else {
-          setStatusMessage('Stylus tilt-to-dip toggled (requires hardware tilt pen to capture dip)');
-        }
-        break;
       case 'channel_sample':
         setIsCanvasPanMode(false);
         setActiveTool('2_vein_foliation');
@@ -5738,24 +5708,9 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         activeLocation.heightM
       );
       const tele = lastStylusTelemetryRef.current;
-      const useStylusTilt = Boolean(applyStylusTiltToDip && tele?.hasHardwareTilt);
-      const effectiveDipDir =
-        useStylusTilt && tele?.inferredDipDirection !== undefined
-          ? tele.inferredDipDirection
-          : liveDipDirection;
-      const effectiveDipAmt =
-        useStylusTilt && tele?.inferredDipAngle !== undefined
-          ? tele.inferredDipAngle
-          : liveDipAmount;
-      const effectiveStrike =
-        useStylusTilt && tele?.strikeAzimuth !== undefined
-          ? tele.strikeAzimuth
-          : ((effectiveDipDir - 90 + 360) % 360);
-
-      if (useStylusTilt) {
-        setLiveDipDirection(effectiveDipDir);
-        setLiveDipAmount(effectiveDipAmt);
-      }
+      const effectiveDipDir = liveDipDirection;
+      const effectiveDipAmt = liveDipAmount;
+      const effectiveStrike = (effectiveDipDir - 90 + 360) % 360;
 
       const newTrace: FieldJointTrace = {
         id: `jtr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -5767,8 +5722,8 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
         strike: effectiveStrike,
         crownDipSign: liveCrownSign,
         setId: 'unassigned',
-        editedByCompass: useStylusTilt,
-        orientationMeasured: useStylusTilt,
+        editedByCompass: false,
+        orientationMeasured: false,
         traceLengthM,
         metricPoints: computePhysicalMetricPoints(smoothed, targetPanel, activeLocation, activeRound),
         strokeWidthPx:
@@ -16111,8 +16066,6 @@ export const FieldMappingModeWorkspace: React.FC<FieldMappingModeWorkspaceProps>
                 radialMenuPos={radialMenuPos}
                 onCloseRadialMenu={() => setRadialMenuPos(null)}
                 onSelectRadialAction={handleRadialAction}
-                applyStylusTiltToDip={applyStylusTiltToDip}
-                onToggleApplyStylusTiltToDip={() => setApplyStylusTiltToDip((prev) => !prev)}
                 palmRejectionMode={palmRejectionMode}
                 onChangePalmRejectionMode={setPalmRejectionMode}
               />

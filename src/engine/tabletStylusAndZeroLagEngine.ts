@@ -2,12 +2,11 @@
  * TABLET STYLUS & 120FPS ZERO-LAG GEOLOGICAL MAPPING ENGINE
  *
  * Implements:
- * 1. Hardware Stylus & Pointer Telemetry (Pressure, 3D Tilt, Twist, Barrel Button, Eraser Tip)
- * 2. 3D Stylus Tilt-to-Geological Dip & Dip Direction Solver
- * 3. Pressure-to-Stroke Width & Joint Aperture / Roughness Classifier
- * 4. Multi-Level Palm Rejection Arbiter with 2-Finger Pinch-Zoom Gesture Recognition
- * 5. 240Hz Coalesced & Zero-Latency Predicted Ink Catmull-Rom Spline Renderer
- * 6. Non-Blocking Async Frame-Safe Storage Scheduler
+ * 1. Hardware Stylus & Pointer Telemetry (Pressure, Twist, Barrel Button, Eraser Tip)
+ * 2. Pressure-to-Stroke Width & Joint Aperture / Roughness Classifier
+ * 3. Multi-Level Palm Rejection Arbiter with 2-Finger Pinch-Zoom Gesture Recognition
+ * 4. 240Hz Coalesced & Zero-Latency Predicted Ink Catmull-Rom Spline Renderer
+ * 5. Non-Blocking Async Frame-Safe Storage Scheduler
  */
 
 export type PalmRejectionMode = 'auto' | 'stylus_only' | 'stylus_and_touch';
@@ -16,20 +15,11 @@ export interface StylusTelemetry {
   pointerType: 'pen' | 'touch' | 'mouse';
   pressure: number; // 0.0 to 1.0
   rawPressure: number;
-  tiltX: number; // -90 to +90
-  tiltY: number; // -90 to +90
   twist: number; // 0 to 359
   isEraserTip: boolean;
   isBarrelButton: boolean;
   isHovering: boolean;
-  hasHardwareTilt: boolean;
   hasHardwarePressure: boolean;
-  // 3D Geological Orientation Inferred from Physical Pen Tilt
-  inferredDipAngle: number; // 5° to 89°
-  inferredDipDirection: number; // 0° to 359°
-  strikeAzimuth: number; // 0° to 359°
-  altitudeDeg: number; // 0° to 90° (angle above horizontal)
-  penAzimuthDeg: number; // 0° to 359° (compass pointing direction of stylus)
   // Joint Properties Inferred from Pressure
   strokeWidthPx: number;
   inferredApertureMm: string;
@@ -40,18 +30,15 @@ export interface StylusStrokePoint {
   x: number; // Canvas coordinate X
   y: number; // Canvas coordinate Y
   pressure: number;
-  tiltX: number;
-  tiltY: number;
   timestamp: number;
   isPredicted?: boolean;
 }
 
 /**
- * Extract comprehensive stylus hardware telemetry and solve 3D geological dip/dip-direction
+ * Extract stylus hardware telemetry (pressure, twist, barrel button, eraser tip)
  */
 export function extractStylusTelemetry(
   e: PointerEvent,
-  driveAzimuth: number = 0,
   minStrokeWidthPx: number = 2.0,
   maxStrokeWidthPx: number = 8.0
 ): StylusTelemetry {
@@ -67,10 +54,7 @@ export function extractStylusTelemetry(
     ? 0.5
     : 0;
 
-  const tiltX = typeof e.tiltX === 'number' ? e.tiltX : 0;
-  const tiltY = typeof e.tiltY === 'number' ? e.tiltY : 0;
   const twist = typeof e.twist === 'number' ? e.twist : 0;
-  const hasHardwareTilt = isPen && (Math.abs(tiltX) > 0.5 || Math.abs(tiltY) > 0.5);
 
   // Hardware eraser tail detection
   const isEraserTip = Boolean(
@@ -84,41 +68,6 @@ export function extractStylusTelemetry(
 
   // Hovering detection (stylus hovering over screen without touching down)
   const isHovering = Boolean(isPen && e.buttons === 0 && pressure === 0);
-
-  // =========================================================================
-  // 3D STYLUS TILT-TO-GEOLOGICAL DIP & DIP DIRECTION VECTOR SOLVER
-  // =========================================================================
-  // The stylus tilt vector defines a line in 3D camera/canvas space:
-  // vx = tan(tiltX), vy = tan(tiltY).
-  const radX = (tiltX * Math.PI) / 180;
-  const radY = (tiltY * Math.PI) / 180;
-  const vx = Math.tan(radX);
-  const vy = Math.tan(radY);
-
-  const horizontalProjection = Math.max(0.0001, Math.hypot(vx, vy));
-  // altitudeDeg is inclination above horizontal plane (90° = vertical upright pen)
-  const altitudeDeg =
-    Math.atan(1 / horizontalProjection) * (180 / Math.PI);
-
-  // Compass azimuth of pen tip direction relative to canvas top
-  // In screen space: vx points right (+X), vy points down (+Y) or towards user (-tiltY)
-  let penAzimuthDeg = (Math.atan2(vx, -vy) * (180 / Math.PI) + 360) % 360;
-  if (!hasHardwareTilt) {
-    penAzimuthDeg = 0;
-  }
-
-  // Dip of geological discontinuity represented by stylus angle:
-  // When stylus lies flat (altitude near 0°), dip is shallow (~15-25°).
-  // When stylus is angled steeply, dip is steep.
-  const inferredDipAngle = Math.round(
-    Math.min(89, Math.max(5, 90 - altitudeDeg))
-  );
-
-  // Dip direction incorporates tunnel/face drive direction azimuth
-  const inferredDipDirection = Math.round(
-    (driveAzimuth + penAzimuthDeg + 360) % 360
-  );
-  const strikeAzimuth = (inferredDipDirection - 90 + 360) % 360;
 
   // =========================================================================
   // PRESSURE-TO-STROKE WIDTH & JOINT APERTURE / ROUGHNESS MAPPER
@@ -148,19 +97,11 @@ export function extractStylusTelemetry(
     pointerType,
     pressure,
     rawPressure,
-    tiltX,
-    tiltY,
     twist,
     isEraserTip,
     isBarrelButton,
     isHovering,
-    hasHardwareTilt,
     hasHardwarePressure,
-    inferredDipAngle,
-    inferredDipDirection,
-    strikeAzimuth,
-    altitudeDeg: Math.round(altitudeDeg),
-    penAzimuthDeg: Math.round(penAzimuthDeg),
     strokeWidthPx: Number(strokeWidthPx.toFixed(1)),
     inferredApertureMm,
     inferredRoughness,
@@ -322,8 +263,6 @@ export function getHighFrequencyStrokePoints(
     x: (ev.clientX - canvasRect.left - pan.x) / safeZoom,
     y: (ev.clientY - canvasRect.top - pan.y) / safeZoom,
     pressure: typeof ev.pressure === 'number' && ev.pressure > 0 ? ev.pressure : 0.5,
-    tiltX: ev.tiltX || 0,
-    tiltY: ev.tiltY || 0,
     timestamp: ev.timeStamp || Date.now(),
     isPredicted: false,
   }));
@@ -339,8 +278,6 @@ export function getHighFrequencyStrokePoints(
       x: (ev.clientX - canvasRect.left - pan.x) / safeZoom,
       y: (ev.clientY - canvasRect.top - pan.y) / safeZoom,
       pressure: typeof ev.pressure === 'number' && ev.pressure > 0 ? ev.pressure : 0.5,
-      tiltX: ev.tiltX || 0,
-      tiltY: ev.tiltY || 0,
       timestamp: ev.timeStamp || Date.now(),
       isPredicted: true,
     })

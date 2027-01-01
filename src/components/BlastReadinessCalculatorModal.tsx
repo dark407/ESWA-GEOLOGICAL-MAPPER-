@@ -742,31 +742,11 @@ export const BlastReadinessCalculatorModal: React.FC<BlastReadinessCalculatorMod
                   <h2 className="text-sm sm:text-base font-bold tracking-tight text-slate-50 truncate">
                     Next-Blast Clearance &amp; Stand-Up Time Calculator
                   </h2>
-                  <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono font-semibold text-cyan-300 uppercase whitespace-nowrap">
-                    RMR89 + Barton Q-ESR + Hoek-Brown CCM + LG/Rib
-                  </span>
                 </div>
-                <p className="text-[11px] font-mono text-slate-400 truncate">
-                  {input.scenarioLabel} · {input.chainageLabel} · Span {input.geometry.width.toFixed(2)}m ×{' '}
-                  {input.geometry.height.toFixed(2)}m · Cover H={input.overburdenM}m (P₀={result.inSituVerticalStressMpa} MPa) · Q={result.qIndex} · RMR={result.rmr89} · Cap{' '}
-                  {result.totalInstalledCapacityKpa} kPa
-                </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setActiveTab('result')}
-                className={`hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap ${verdictTheme.border} ${verdictTheme.bg} ${verdictTheme.text}`}
-                title="Jump to Clearance Verdict & Calculation Report"
-              >
-                <VerdictIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>{verdictTheme.tag}</span>
-                <span className="text-slate-400">·</span>
-                <span className="tabular-nums">FoS {result.postBlastFos.toFixed(2)}</span>
-              </button>
-
               <button
                 type="button"
                 onClick={() => setIsHistoryOpen((prev) => !prev)}
@@ -833,20 +813,6 @@ export const BlastReadinessCalculatorModal: React.FC<BlastReadinessCalculatorMod
 
             <div className="ml-auto hidden lg:flex items-center gap-4 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
               <span>
-                Barton D_max:{' '}
-                <strong className="text-cyan-300">{result.maxUnsupportedSpanDmaxM}m</strong>
-              </span>
-              <span>
-                Strain:{' '}
-                <strong className="text-slate-200">{result.postBlastTunnelStrainPct}%</strong>
-              </span>
-              <span>
-                Stand-Up (No Supp):{' '}
-                <strong className="text-amber-300">
-                  {formatStandUpTime(result.unsupportedStandUpPostBlastHrs)}
-                </strong>
-              </span>
-              <span>
                 Stand-Up (Installed):{' '}
                 <strong className="text-emerald-300">
                   {formatStandUpTime(result.supportedStandUpPostBlastHrs)}
@@ -873,11 +839,6 @@ export const BlastReadinessCalculatorModal: React.FC<BlastReadinessCalculatorMod
                             <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-emerald-300">
                               Remembered Tunnel Shapes Vault
                             </h3>
-                            <p className="text-[11px] text-slate-400">
-                              {restoredLastShapeAt
-                                ? `Auto-restored last used shape (${new Date(restoredLastShapeAt).toLocaleString()}). Any edit is remembered automatically.`
-                                : 'Every shape you design or resize is auto-remembered across sessions.'}
-                            </p>
                           </div>
                         </div>
                         {shapeNotice && (
@@ -985,9 +946,6 @@ export const BlastReadinessCalculatorModal: React.FC<BlastReadinessCalculatorMod
                           <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-cyan-300">
                             Tunnel Profile Geometry &amp; Custom Designer
                           </h3>
-                          <p className="text-[11px] text-slate-400">
-                            Select a standard shape or customize exact coordinates via Custom Tunnel Designer.
-                          </p>
                         </div>
                         <button
                           type="button"

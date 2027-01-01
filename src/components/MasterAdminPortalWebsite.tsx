@@ -2,21 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AccessRequestRecord,
   approveRequestAndCreateLicense,
-  CURRENT_SOFTWARE_VERSION,
   deleteSoftwareLicenseAdmin,
-  deleteSoftwareReleaseAdmin,
-  extractGoogleDriveFileId,
   generateOnePcLicenseKey,
-  getGoogleDriveSyncConfig,
-  GoogleDrivePermanentSyncConfig,
-  overwriteAllGoogleDriveInstallersInPlace,
-  publishSoftwareUpdateRelease,
-  recallAllLiveSoftwareBroadcastsAdmin,
   rejectAccessRequestAdmin,
-  saveGoogleDriveSyncConfig,
   setLocalMasterPcBypass,
   SoftwareLicenseRecord,
-  SoftwareReleaseRecord,
   subscribeAdminLicensingData,
   updateSoftwareLicenseAdmin,
   verifyMasterAdminWithServer,
@@ -30,30 +20,15 @@ import {
 } from '../engine/userFeedbackEngine';
 import { googleSignIn, initAuth, logout } from '../firebase';
 import {
-  downloadMasterAndroidApk,
-  downloadMasterEditionDesktopExe,
-  downloadUserAndroidApk,
-  downloadUserEditionDesktopExe,
-  prepareAndroidApkBlobUrl,
-  prepareWindowsExeBlobUrl,
-} from '../engine/windowsDesktopEngine';
-import {
   ArrowLeft,
   Bell,
-  CheckCircle2,
-  Download,
   Eye,
-  EyeOff,
   KeyRound,
-  Lock,
   LogOut,
-  Mail,
   MessageSquare,
-  Monitor,
   RefreshCw,
   Search,
   ShieldCheck,
-  Smartphone,
   Trash2,
   UserCheck,
   UserX,
@@ -108,13 +83,12 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
     return () => unsubAuth();
   }, []);
 
-  // 2. Navigation Tabs: Manage Users, User Feedback, and Auto-Updates & Google Drive Sync
-  const [activeTab, setActiveTab] = useState<'users' | 'feedback' | 'updates_drive'>('users');
+  // 2. Navigation Tabs: Manage Users and User Feedback
+  const [activeTab, setActiveTab] = useState<'users' | 'feedback'>('users');
 
   // 3. User Access Management State
   const [requests, setRequests] = useState<AccessRequestRecord[]>([]);
   const [licenses, setLicenses] = useState<SoftwareLicenseRecord[]>([]);
-  const [releases, setReleases] = useState<SoftwareReleaseRecord[]>([]);
   const [userSearchTerm, setUserSearchTerm] = useState<string>('');
   const [userFilterStatus, setUserFilterStatus] = useState<'all' | 'pending' | 'approved' | 'revoked'>('all');
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
@@ -142,94 +116,13 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
   const [feedbackFilterStatus, setFeedbackFilterStatus] = useState<'all' | 'new' | 'reviewed' | 'resolved'>('all');
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
 
-  // 5. 1-Click Auto-Update Broadcast & Permanent Google Drive Sync State
-  const [newRelVersion, setNewRelVersion] = useState<string>(() => {
-    const parts = CURRENT_SOFTWARE_VERSION.split('.').map((n) => parseInt(n, 10) || 0);
-    return `${parts[0] || 2}.${parts[1] || 8}.${(parts[2] || 0) + 1}`;
-  });
-  const [newRelTitle, setNewRelTitle] = useState<string>(
-    '3D Joint Trace Hinge Precision & Live Auto-Update Release'
-  );
-  const [newRelNotes, setNewRelNotes] = useState<string>(
-    '• Restored 3D Joint Inspection stationary trace hinge with pre-change Dip/Strike warning modal\n• Added Main Screen Update Notification Toggle & 1-Click In-Place Auto-Updater'
-  );
-  const [publishingRel, setPublishingRel] = useState<boolean>(false);
-  const [recallingRel, setRecallingRel] = useState<boolean>(false);
-  const [driveCfg, setDriveCfg] = useState<GoogleDrivePermanentSyncConfig>(() =>
-    getGoogleDriveSyncConfig()
-  );
-  const [driveAccessToken, setDriveAccessToken] = useState<string>('');
-  const [driveSyncStatus, setDriveSyncStatus] = useState<string>('');
-  const [driveSyncBusy, setDriveSyncBusy] = useState<boolean>(false);
-  const [confirmDriveOverwriteOpen, setConfirmDriveOverwriteOpen] = useState<boolean>(false);
-  const [binaryDownloadInfo, setBinaryDownloadInfo] = useState<{
-    status: 'downloading' | 'completed';
-    fileName: string;
-    sizeMb?: string;
-    blobUrl?: string;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!isVerified) return;
-    void prepareWindowsExeBlobUrl('user');
-    void prepareWindowsExeBlobUrl('master');
-    void prepareAndroidApkBlobUrl('user');
-    const onBinaryStatus = (e: Event) => {
-      const detail = (
-        e as CustomEvent<{
-          status: 'downloading' | 'completed';
-          fileName: string;
-          sizeMb?: string;
-          blobUrl?: string;
-        }>
-      ).detail;
-      if (detail) {
-        setBinaryDownloadInfo(detail);
-      }
-    };
-    window.addEventListener('eswa-binary-download-status', onBinaryStatus);
-    return () => {
-      window.removeEventListener('eswa-binary-download-status', onBinaryStatus);
-    };
-  }, [isVerified]);
-
-  // Subscribe to Licensing, User Access requests & Published Releases
+  // Subscribe to Licensing & User Access requests
   useEffect(() => {
     if (!isVerified) return;
     const unsub = subscribeAdminLicensingData({
       onRequests: (reqList) => setRequests(reqList || []),
       onLicenses: (licList) => setLicenses(licList || []),
-      onReleases: (relList) => {
-        const list = relList || [];
-        setReleases(list);
-        const latestGd = getGoogleDriveSyncConfig();
-        setDriveCfg((prev) =>
-          !prev.userApkFileId &&
-          !prev.userExeFileId &&
-          (latestGd.userApkFileId || latestGd.userExeFileId)
-            ? latestGd
-            : prev
-        );
-        // Auto-increment target version above highest published release so each broadcast is a fresh version
-        const highestPublished = list.find(
-          (r) =>
-            r.status === 'PUBLISHED' &&
-            r.adminAuthSig === 'ESWA_MASTER_ADMIN_SIG_v1' &&
-            !r.releaseId.startsWith('rel_ci_')
-        );
-        if (highestPublished?.version) {
-          const parts = highestPublished.version.replace(/^[vV]+/, '').split('.');
-          const lastNum = Number.parseInt(parts[parts.length - 1] || '105', 10);
-          if (Number.isFinite(lastNum)) {
-            const nextVer = [...parts.slice(0, -1), String(lastNum + 1)].join('.');
-            setNewRelVersion((prev) =>
-              prev.replace(/^[vV]+/, '') === highestPublished.version.replace(/^[vV]+/, '')
-                ? nextVer
-                : prev
-            );
-          }
-        }
-      },
+      onReleases: () => {},
       onMasterPcs: () => {},
     });
     return () => unsub();
@@ -751,7 +644,7 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
           </div>
         </div>
 
-        {/* 3 Primary Tabs: Users, Feedback & Auto-Update / Google Drive Sync */}
+        {/* 2 Primary Tabs: Users & Feedback */}
         <div className="flex items-center gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800">
           <button
             type="button"
@@ -791,19 +684,6 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
             >
               {filteredFeedback.length}
             </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('updates_drive')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'updates_drive'
-                ? 'bg-emerald-500 text-slate-950 shadow-md font-black'
-                : 'text-emerald-300 hover:text-white'
-            }`}
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Auto-Updates &amp; Drive Sync</span>
           </button>
         </div>
 
@@ -1170,453 +1050,6 @@ export const MasterAdminPortalWebsite: React.FC<MasterAdminPortalWebsiteProps> =
           </div>
         )}
 
-        {/* =================================================================== */}
-        {/* TAB 3: TWO-CHANNEL UPDATE CONTROL (MASTER LIVE BROADCAST vs DRIVE)  */}
-        {/* =================================================================== */}
-        {activeTab === 'updates_drive' && (
-          <div className="space-y-5">
-            {driveSyncStatus && (
-              <div className="p-3.5 rounded-xl bg-emerald-950/60 border border-emerald-500/50 text-emerald-200 text-xs font-mono flex items-center justify-between gap-2">
-                <span>{driveSyncStatus}</span>
-                <button
-                  type="button"
-                  onClick={() => setDriveSyncStatus('')}
-                  className="text-emerald-300 hover:text-white cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-
-            {/* CHANNEL 1: LIVE USERS IN-APP BROADCAST (Master Application Controlled Only) */}
-            <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <h3 className="text-sm font-black text-emerald-300 tracking-wide">
-                    01. Channel 1 — Live Users In-App Update Broadcast (Master Controlled Only)
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-                    Existing live users on Android phones and Windows PCs receive an in-app update notification <strong>only</strong> when you click <strong>Broadcast Live Update to Existing Users</strong> below. Users can install in 1 click (keeping 100% of their data) or click <strong>Later (Use Current)</strong> to keep working on their current version.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => downloadUserAndroidApk()}
-                    disabled={
-                      binaryDownloadInfo?.status === 'downloading' &&
-                      binaryDownloadInfo.fileName.includes('User-Android.apk')
-                    }
-                    className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/50 text-xs font-bold text-emerald-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-60"
-                    title="Download standalone User Android App (.APK)"
-                  >
-                    {binaryDownloadInfo?.status === 'downloading' &&
-                    binaryDownloadInfo.fileName.includes('User-Android.apk') ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-300" />
-                    ) : (
-                      <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
-                    )}
-                    <span>
-                      {binaryDownloadInfo?.status === 'downloading' &&
-                      binaryDownloadInfo.fileName.includes('User-Android.apk')
-                        ? 'Preparing User .APK...'
-                        : 'Download User .APK'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => downloadUserEditionDesktopExe()}
-                    className="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/50 text-xs font-bold text-cyan-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-                    title="Download standalone User Windows Desktop Software (.EXE)"
-                  >
-                    <Monitor className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Download User .EXE</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => downloadMasterAndroidApk()}
-                    disabled={
-                      binaryDownloadInfo?.status === 'downloading' &&
-                      binaryDownloadInfo.fileName.includes('Master-Android.apk')
-                    }
-                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-amber-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-60"
-                    title="Download standalone Master Android App (.APK)"
-                  >
-                    <Download className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Master .APK</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => downloadMasterEditionDesktopExe()}
-                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-amber-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-                    title="Download standalone Master Windows Desktop Software (.EXE)"
-                  >
-                    <Download className="w-3.5 h-3.5 text-amber-300" />
-                    <span>Master .EXE</span>
-                  </button>
-                  {binaryDownloadInfo?.status === 'completed' && binaryDownloadInfo.blobUrl && (
-                    <a
-                      href={binaryDownloadInfo.blobUrl}
-                      download={binaryDownloadInfo.fileName}
-                      className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-md shadow-emerald-500/20 whitespace-nowrap"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Save {binaryDownloadInfo.fileName}</span>
-                    </a>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                    Target Live Version (e.g. 2.8.105)
-                  </label>
-                  <input
-                    type="text"
-                    value={newRelVersion}
-                    onChange={(e) => setNewRelVersion(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono tabular-nums text-emerald-300 font-bold focus:outline-none focus:border-emerald-400"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                    Update Headline Shown on Live User Screen
-                  </label>
-                  <input
-                    type="text"
-                    value={newRelTitle}
-                    onChange={(e) => setNewRelTitle(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-emerald-400"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                  Release Notes / What&apos;s New for Live Users
-                </label>
-                <textarea
-                  rows={2}
-                  value={newRelNotes}
-                  onChange={(e) => setNewRelNotes(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
-                />
-              </div>
-
-              {(() => {
-                const activeMasterReleases = releases.filter(
-                  (r) =>
-                    r.status === 'PUBLISHED' &&
-                    r.adminAuthSig === 'ESWA_MASTER_ADMIN_SIG_v1' &&
-                    !r.releaseId.startsWith('rel_ci_')
-                );
-                const latestActive = activeMasterReleases[0] || null;
-                return (
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <div className="text-xs font-mono tabular-nums text-slate-300">
-                      {latestActive ? (
-                        <span>
-                          Active Live Broadcast:{' '}
-                          <strong className="text-emerald-300">v{latestActive.version}</strong> ·{' '}
-                          <span className="text-slate-400">{latestActive.title}</span>
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">
-                          No Active Live Broadcast · Live users are working uninterrupted
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {activeMasterReleases.length > 0 && (
-                        <button
-                          type="button"
-                          disabled={recallingRel}
-                          onClick={async () => {
-                            setRecallingRel(true);
-                            try {
-                              const count = await recallAllLiveSoftwareBroadcastsAdmin();
-                              setDriveSyncStatus(
-                                `Stopped ${count} active live broadcast(s). Live users will not see any update popup until you broadcast again.`
-                              );
-                            } finally {
-                              setRecallingRel(false);
-                            }
-                          }}
-                          className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-bold text-xs cursor-pointer whitespace-nowrap disabled:opacity-50"
-                        >
-                          {recallingRel ? 'Stopping Broadcast...' : 'Stop / Recall Active Broadcast'}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={publishingRel || !newRelVersion.trim()}
-                        onClick={async () => {
-                          setPublishingRel(true);
-                          try {
-                            const targetVer = newRelVersion.trim();
-                            const rec = await publishSoftwareUpdateRelease({
-                              version: targetVer,
-                              title: newRelTitle.trim() || `ESWA Update v${targetVer}`,
-                              releaseNotes: newRelNotes.trim(),
-                              downloadUrl: driveCfg.userExeFileId
-                                ? `https://drive.google.com/uc?export=download&id=${driveCfg.userExeFileId}`
-                                : 'GITHUB_USER_EXE',
-                              targetScope: 'ALL_PCS',
-                              targetIdentifierCsv: 'ALL',
-                              isMandatory: false,
-                            });
-                            const parts = targetVer.replace(/^[vV]+/, '').split('.');
-                            const lastNum = Number.parseInt(parts[parts.length - 1] || '105', 10);
-                            if (Number.isFinite(lastNum)) {
-                              setNewRelVersion([...parts.slice(0, -1), String(lastNum + 1)].join('.'));
-                            }
-                            setDriveSyncStatus(
-                              `✓ Channel 1 Live Broadcast v${rec.version} sent to all existing live users! Every active user on Android or PC will see the 1-click in-app update banner within 4 seconds (with Zero Data Loss and zero re-login).`
-                            );
-                          } finally {
-                            setPublishingRel(false);
-                          }
-                        }}
-                        className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer whitespace-nowrap disabled:opacity-50"
-                      >
-                        <RefreshCw className={`w-4 h-4 ${publishingRel ? 'animate-spin' : ''}`} />
-                        <span>Broadcast Live Update v{newRelVersion} to Existing Users</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {releases.length > 0 && (
-                <div className="pt-3 border-t border-slate-800 space-y-2">
-                  <div className="text-[11px] font-bold text-slate-400">
-                    Master Broadcast History &amp; Live User Version Status
-                  </div>
-                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                    {releases.slice(0, 5).map((r) => {
-                      const isMasterLive =
-                        r.status === 'PUBLISHED' &&
-                        r.adminAuthSig === 'ESWA_MASTER_ADMIN_SIG_v1' &&
-                        !r.releaseId.startsWith('rel_ci_');
-                      const usersOnThisVer = licenses.filter(
-                        (l) => (l.installedVersion || '').replace(/^[vV]+/, '') === r.version.replace(/^[vV]+/, '')
-                      ).length;
-                      return (
-                        <div
-                          key={r.releaseId}
-                          className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 text-xs"
-                        >
-                          <div className="truncate font-mono tabular-nums">
-                            <span className="font-bold text-emerald-300">v{r.version}</span>
-                            <span className="mx-1.5 text-slate-600">·</span>
-                            <span className="font-sans text-slate-200 font-semibold">{r.title}</span>
-                            <span className="mx-1.5 text-slate-600">·</span>
-                            <span className={isMasterLive ? 'text-emerald-400' : 'text-slate-500'}>
-                              {isMasterLive ? 'Active Master Broadcast' : 'Archived'}
-                            </span>
-                            <span className="mx-1.5 text-slate-600">·</span>
-                            <span className="text-cyan-300">{usersOnThisVer} user(s) on version</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => void deleteSoftwareReleaseAdmin(r.releaseId)}
-                            className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
-                            title="Delete release record"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* CHANNEL 2: CONTINUOUS GOOGLE DRIVE INSTALLER SYNC FOR NEW USERS (No Live Popup) */}
-            <div className="bg-slate-900 border border-cyan-500/40 rounded-2xl p-5 space-y-4">
-              <div>
-                <h3 className="text-sm font-black text-cyan-300 tracking-wide">
-                  02. Channel 2 — Continuous Google Drive Installer Updates (For New Users Only · Zero Live Popups)
-                </h3>
-                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                  Your permanent <strong>User Android App (.APK)</strong> and <strong>User Windows Software (.EXE)</strong> Google Drive File IDs below are automatically updated in-place on regular builds and when you click <strong>Sync Installers to Google Drive Only</strong>. New users downloading from LinkedIn or your website always get the latest installer, while existing live users are <strong>never</strong> interrupted by popups.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                    User Android App (.APK) — Drive Link or File ID
-                  </label>
-                  <input
-                    type="text"
-                    value={driveCfg.userApkFileId}
-                    onChange={(e) =>
-                      setDriveCfg((prev) => ({
-                        ...prev,
-                        userApkFileId: extractGoogleDriveFileId(e.target.value),
-                      }))
-                    }
-                    placeholder="Paste Drive link or File ID (GDRIVE_USER_APK_FILE_ID)"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-cyan-300 focus:outline-none focus:border-cyan-400"
-                  />
-                  {driveCfg.userApkFileId && (
-                    <div className="mt-1 text-[10px] font-mono text-slate-400 truncate">
-                      Permanent Link: https://drive.google.com/file/d/{driveCfg.userApkFileId}/view?usp=sharing
-                    </div>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                    User Windows Software (.EXE) — Drive Link or File ID
-                  </label>
-                  <input
-                    type="text"
-                    value={driveCfg.userExeFileId}
-                    onChange={(e) =>
-                      setDriveCfg((prev) => ({
-                        ...prev,
-                        userExeFileId: extractGoogleDriveFileId(e.target.value),
-                      }))
-                    }
-                    placeholder="Paste Drive link or File ID (GDRIVE_USER_EXE_FILE_ID)"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-cyan-300 focus:outline-none focus:border-cyan-400"
-                  />
-                  {driveCfg.userExeFileId && (
-                    <div className="mt-1 text-[10px] font-mono text-slate-400 truncate">
-                      Permanent Link: https://drive.google.com/file/d/{driveCfg.userExeFileId}/view?usp=sharing
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-end">
-                <div className="lg:col-span-2 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="block text-[11px] font-bold text-slate-300">
-                      Optional Google Drive OAuth Token (Manual Paste Only)
-                    </label>
-                  </div>
-                  <input
-                    type="password"
-                    value={driveAccessToken}
-                    onChange={(e) => setDriveAccessToken(e.target.value)}
-                    placeholder="Paste Google Drive OAuth token if overwriting Drive installers manually"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-white focus:outline-none focus:border-cyan-400"
-                  />
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const saved = saveGoogleDriveSyncConfig(driveCfg);
-                      setDriveCfg(saved);
-                      setDriveSyncStatus(
-                        'Saved Permanent User Google Drive File IDs (.APK & .EXE) to Cloud! Continuous builds will update these Drive files automatically for new users without popping up on live users.'
-                      );
-                    }}
-                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-white cursor-pointer whitespace-nowrap"
-                  >
-                    Save Drive File IDs
-                  </button>
-                  <button
-                    type="button"
-                    disabled={driveSyncBusy}
-                    onClick={() => setConfirmDriveOverwriteOpen(true)}
-                    className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${driveSyncBusy ? 'animate-spin' : ''}`} />
-                    <span>Sync to Drive Only (New Users)</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Confirmation Modal before mutating/overwriting Google Drive installer files */}
-            {confirmDriveOverwriteOpen && (
-              <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/80 backdrop-blur-xs p-4">
-                <div className="max-w-md w-full bg-slate-900 border border-cyan-500/60 rounded-2xl p-5 shadow-2xl space-y-4 text-slate-100">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h3 className="text-sm sm:text-base font-bold text-white">
-                        Confirm Google Drive Installer Overwrite
-                      </h3>
-                      <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                        This will update your permanent Google Drive installer file(s) in-place for new users downloading v{newRelVersion} without sending any update popup to existing live users.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDriveOverwriteOpen(false)}
-                      className="p-1 text-slate-400 hover:text-white rounded cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono space-y-1 text-slate-300">
-                    <div>
-                      User .APK File ID:{' '}
-                      <span className="text-cyan-300">{driveCfg.userApkFileId || 'Not set'}</span>
-                    </div>
-                    <div>
-                      User .EXE File ID:{' '}
-                      <span className="text-cyan-300">{driveCfg.userExeFileId || 'Not set'}</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-end gap-2.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDriveOverwriteOpen(false)}
-                      className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setConfirmDriveOverwriteOpen(false);
-                        setDriveSyncBusy(true);
-                        try {
-                          const saved = saveGoogleDriveSyncConfig({
-                            ...driveCfg,
-                            lastSyncedVersion: newRelVersion,
-                            lastSyncedAtIso: new Date().toISOString(),
-                          });
-                          setDriveCfg(saved);
-
-                          const activeToken = driveAccessToken.trim();
-                          if (activeToken) {
-                            const res = await overwriteAllGoogleDriveInstallersInPlace({
-                              config: saved,
-                              accessToken: activeToken,
-                              version: newRelVersion.trim(),
-                            });
-                            setDriveSyncStatus(
-                              `${res.summary} (Updated Google Drive for new users only — no popup sent to live users).`
-                            );
-                          } else {
-                            setDriveSyncStatus(
-                              `Saved permanent Google Drive File IDs locally for v${newRelVersion}. Paste a Google Drive OAuth token above if you want to push binaries manually.`
-                            );
-                          }
-                        } finally {
-                          setDriveSyncBusy(false);
-                        }
-                      }}
-                      className="px-5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black cursor-pointer shadow-lg"
-                    >
-                      Confirm Drive Sync
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
       </main>
 
       {/* Confirm Delete User Modal (Ask OK Button before deleting user) */}

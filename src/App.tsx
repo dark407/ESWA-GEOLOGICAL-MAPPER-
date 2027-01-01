@@ -234,7 +234,6 @@ import { ProbeHoleDrillingModal } from './components/ProbeHoleDrillingModal';
 import { GroutingAnalysisModal } from './components/GroutingAnalysisModal';
 import { MiningStopeFaceInspectorModal } from './components/MiningStopeFaceInspectorModal';
 import { TbmShieldInspectorModal } from './components/TbmShieldInspectorModal';
-import { AdvancedBruntonCompassModal } from './components/AdvancedBruntonCompassModal';
 import { AdvancedShiftReminderAlarmModal } from './components/AdvancedShiftReminderAlarmModal';
 import { SupportAndGeotechnicalReferenceModal } from './components/SupportAndGeotechnicalReferenceModal';
 import { KeyboardShortcutsAndPermissionsModal } from './components/KeyboardShortcutsAndPermissionsModal';
@@ -364,7 +363,6 @@ export default function App({
   const [isTunnelMonitoringOpen, setIsTunnelMonitoringOpen] = useState<boolean>(false);
   const [isProbeHoleDrillingOpen, setIsProbeHoleDrillingOpen] = useState<boolean>(false);
   const [isGroutingModalOpen, setIsGroutingModalOpen] = useState<boolean>(false);
-  const [isBruntonCompassOpen, setIsBruntonCompassOpen] = useState<boolean>(false);
   const [isShiftReminderOpen, setIsShiftReminderOpen] = useState<boolean>(false);
   const [isSupportReferenceOpen, setIsSupportReferenceOpen] = useState<boolean>(false);
   const [isBlastCalculatorOpen, setIsBlastCalculatorOpen] = useState<boolean>(false);
@@ -3022,12 +3020,6 @@ export default function App({
   }, [isTbmInspectorOpen]);
 
   useEffect(() => {
-    if (isBruntonCompassOpen) {
-      return registerStepBackHandler('brunton_compass', () => setIsBruntonCompassOpen(false), 100, 'Close Brunton Compass');
-    }
-  }, [isBruntonCompassOpen]);
-
-  useEffect(() => {
     if (isShiftReminderOpen) {
       return registerStepBackHandler('shift_reminder', () => setIsShiftReminderOpen(false), 100, 'Close Shift Alarm');
     }
@@ -3159,7 +3151,6 @@ export default function App({
       isProjectConfigModalOpen ||
       isProjectMemoryModalOpen ||
       isTunnelMonitoringOpen ||
-      isBruntonCompassOpen ||
       isShiftReminderOpen ||
       isSupportReferenceOpen ||
       isBlastCalculatorOpen ||
@@ -3185,7 +3176,6 @@ export default function App({
       isProjectConfigModalOpen ||
       isProjectMemoryModalOpen ||
       isTunnelMonitoringOpen ||
-      isBruntonCompassOpen ||
       isShiftReminderOpen ||
       isSupportReferenceOpen ||
       isBlastCalculatorOpen ||
@@ -3324,18 +3314,6 @@ export default function App({
       },
     });
 
-    const unreg7 = registerKeyboardShortcut({
-      id: 'toggle_compass',
-      keyCombo: 'c',
-      label: 'Brunton Compass',
-      category: 'NAVIGATION',
-      description: 'Open full-screen digital Brunton Compass',
-      when: isNatmTopLevelReady,
-      action: () => {
-        setIsBruntonCompassOpen((prev) => !prev);
-      },
-    });
-
     const unreg8 = registerKeyboardShortcut({
       id: 'toggle_rock_mechanics',
       keyCombo: 'n',
@@ -3405,7 +3383,6 @@ export default function App({
       unreg4();
       unreg5();
       unreg6();
-      unreg7();
       unreg8();
       unreg9();
       unreg10();
@@ -4395,17 +4372,9 @@ export default function App({
     </div>
   ) : null;
 
-  // Main Window Bottom-Left 3 Small Toggles (Brunton Compass, Shift Reminder Alarms, Ground Support Reference)
+  // Main Window Bottom-Left Small Toggles (Shift Reminder Alarms, Ground Support Reference)
   const bottomThreeTogglesNode = (
     <>
-      <AdvancedBruntonCompassModal
-        isOpen={isBruntonCompassOpen}
-        onClose={() => setIsBruntonCompassOpen(false)}
-        onApplyOrientation={(dipDir, dipAngle) => {
-          setStatusMessage(`Field Brunton Reading Applied: Dip Direction ${dipDir}° / Dip ${dipAngle}°. Logged to geotechnical dataset.`);
-        }}
-      />
-
       <AdvancedShiftReminderAlarmModal
         isOpen={isShiftReminderOpen}
         onClose={() => setIsShiftReminderOpen(false)}
@@ -4430,7 +4399,6 @@ export default function App({
       onRedo={handleRedo}
       onSave={handleSaveOfflineDraft}
       onToggleFieldMode={() => setIsFieldMappingModeOpen((p) => !p)}
-      onToggleCompass={() => setIsBruntonCompassOpen((p) => !p)}
     />
   );
 
